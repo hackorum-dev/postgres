@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "branch": "t260772_1",
+  "run_id": 51485316501,
+  "run_attempt": 1,
+  "head_sha": "79af7fe5a6d083e02df0aecf92d3501155ba1703",
+  "base_sha": "3ef1427c5d46e9ab07c67a18c21d96c67796b49f",
+  "pg_major": 20,
+  "status": "tests_failed",
+  "build": {
+    "ok": true,
+    "seconds": 139
+  },
+  "tests": {
+    "ok": false,
+    "seconds": 9,
+    "timed_out": false,
+    "failed": [],
+    "executed": []
+  },
+  "ccache": {
+    "hit": 78,
+    "miss": 6461
+  },
+  "image": {
+    "ref": "ghcr.io/hackorum-dev/postgres-patch:t260772",
+    "digest": "sha256:e61aa503aae0ae4e022876b16a99c51cb82fc6e522d7937687f72841b8a8de89"
+  }
+}
