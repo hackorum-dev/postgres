@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "branch": "t253752_1",
+  "run_id": 46208004658,
+  "run_attempt": 1,
+  "head_sha": "7b66a2b3282bbeded3b72a80902c26a5a1b4c205",
+  "base_sha": "9b0d1a3539796582fd97b0855bb9afce5b0ad97d",
+  "pg_major": 20,
+  "status": "tests_timeout",
+  "build": {
+    "ok": true,
+    "seconds": 120
+  },
+  "tests": {
+    "ok": false,
+    "seconds": 1200,
+    "timed_out": true,
+    "failed": [
+      "libpq/003_load_balance_host_list",
+      "postmaster/002_connection_limits",
+      "postmaster/004_negotiate",
+      "authentication/006_login_trigger"
+    ],
+    "executed": [
+      "preproc/001_ecpg_err_warn_msg",
+      "preproc/002_ecpg_err_warn_msg_informix",
+      "libpq/001_uri",
+      "libpq/002_api",
+      "libpq/003_load_balance_host_list",
+      "postmaster/001_basic",
+      "postmaster/002_connection_limits",
+      "postmaster/003_start_stop",
+      "postmaster/004_negotiate",
+      "authentication/006_login_trigger"
+    ]
+  },
+  "ccache": {
+    "hit": 78,
+    "miss": 6540
+  },
+  "image": {
+    "ref": "ghcr.io/hackorum-dev/postgres-patch:t253752",
+    "digest": "sha256:42ff61d0cf586f59588cede9dfa4f60ee1dda03a1bb45f5f882ef1e7beeda4ba"
+  }
+}
