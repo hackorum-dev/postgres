@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "branch": "t253752_1",
+  "run_id": 46550090410,
+  "run_attempt": 1,
+  "head_sha": "926cb773b2e8f40e22bfa2c7db3e882a4259b660",
+  "base_sha": "b7822f9992216f9aa85422337c15f1e7a8d6db72",
+  "pg_major": 20,
+  "status": "tests_failed",
+  "build": {
+    "ok": true,
+    "seconds": 136
+  },
+  "tests": {
+    "ok": false,
+    "seconds": 298,
+    "timed_out": false,
+    "failed": [
+      "authentication/001_password",
+      "authentication/004_file_inclusion",
+      "authentication/006_login_trigger"
+    ],
+    "executed": [
+      "libpq/001_uri",
+      "libpq/002_api",
+      "libpq/003_load_balance_host_list",
+      "libpq/004_load_balance_dns",
+      "libpq/005_negotiate_encryption",
+      "libpq/006_service",
+      "preproc/001_ecpg_err_warn_msg",
+      "preproc/002_ecpg_err_warn_msg_informix",
+      "postmaster/001_basic",
+      "postmaster/002_connection_limits",
+      "postmaster/003_start_stop",
+      "postmaster/004_negotiate",
+      "authentication/001_password",
+      "authentication/002_saslprep",
+      "authentication/003_peer",
+      "authentication/004_file_inclusion",
+      "authentication/005_sspi",
+      "authentication/006_login_trigger",
+      "authentication/007_pre_auth"
+    ]
+  },
+  "ccache": {
+    "hit": 78,
+    "miss": 6540
+  },
+  "image": {
+    "ref": "ghcr.io/hackorum-dev/postgres-patch:t253752",
+    "digest": "sha256:1d2ad9a4b05ff92abd0fce7ff23b444cc970a161cf3e0a8d3bf96b79a03a4371"
+  }
+}
