@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "branch": "t44283_22",
+  "run_id": 51701845075,
+  "run_attempt": 1,
+  "head_sha": "955e1215e66dabd1f3383eae0abcb1b94520cfc5",
+  "base_sha": "a176886ac10cf1309e532a0429000635b26ee9bd",
+  "pg_major": 20,
+  "status": "build_failed",
+  "build": {
+    "ok": false,
+    "seconds": 182
+  },
+  "tests": {
+    "ok": false,
+    "seconds": 0,
+    "timed_out": false,
+    "failed": [],
+    "executed": []
+  },
+  "ccache": {
+    "hit": 78,
+    "miss": 6418
+  },
+  "image": null
+}
