@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "branch": "t51455_1",
+  "run_id": 46496246461,
+  "run_attempt": 1,
+  "head_sha": "bd8e42df166a07d9c4baacf3ea766cc0c0f8bf7f",
+  "base_sha": "ca492a9197a449bca3953f7e287c9aee6d295c6d",
+  "pg_major": 20,
+  "status": "build_failed",
+  "build": {
+    "ok": false,
+    "seconds": 0
+  },
+  "tests": {
+    "ok": false,
+    "seconds": 0,
+    "timed_out": false,
+    "failed": [],
+    "executed": []
+  },
+  "ccache": {
+    "hit": 0,
+    "miss": 0
+  },
+  "image": null
+}
