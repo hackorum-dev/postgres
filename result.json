@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "status": "infra_error",
+  "build": {
+    "ok": false,
+    "seconds": 0
+  },
+  "tests": {
+    "ok": false,
+    "seconds": 0,
+    "timed_out": false,
+    "failed": []
+  },
+  "ccache": {
+    "hit": 0,
+    "miss": 0
+  },
+  "run_id": 48584675530,
+  "run_attempt": 1,
+  "head_sha": "7a4c679dea1b14110228fea022202d5f4ea345e9",
+  "base_sha": "a5dafd064aab96d46c55ddaea2b9ce84cadd770e",
+  "branch": "t254401_23",
+  "pg_major": 20,
+  "image": null
+}
