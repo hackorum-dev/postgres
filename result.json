@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "branch": "t248675_1",
+  "run_id": 47879434499,
+  "run_attempt": 1,
+  "head_sha": "31100704d6ec81aa07b57404f8e0c1f5b04329fa",
+  "base_sha": "0c9486b3236da3b55a8e1fd546d0ce32de55a41d",
+  "pg_major": 20,
+  "status": "build_failed",
+  "build": {
+    "ok": false,
+    "seconds": 102
+  },
+  "tests": {
+    "ok": false,
+    "seconds": 0,
+    "timed_out": false,
+    "failed": [],
+    "executed": []
+  },
+  "ccache": {
+    "hit": 78,
+    "miss": 5758
+  },
+  "image": null
+}
