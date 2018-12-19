@@ -71,6 +71,7 @@
 #include "commands/typecmds.h"
 #include "commands/user.h"
 #include "commands/vacuum.h"
+#include "commands/explain_format.h"
 #include "common/int.h"
 #include "executor/executor.h"
 #include "foreign/fdwapi.h"
@@ -194,6 +195,10 @@ typedef struct AlteredTableInfo
 	List	   *afterStmts;		/* List of utility command parsetrees */
 	bool		verify_new_notnull; /* T if we should recheck NOT NULL */
 	int			rewrite;		/* Reason for forced rewrite, if any */
+	int			validate;		/* If no rewrite then validation scan required */
+	/* These two are only allowed to be set in Phase 1 Prep* functions */
+	int			planned_rewrite;
+	int			planned_validate;
 	bool		chgAccessMethod;	/* T if SET ACCESS METHOD is used */
 	Oid			newAccessMethod;	/* new access method; 0 means no change,
 									 * if above is true */
@@ -215,6 +220,12 @@ typedef struct AlteredTableInfo
 	List	   *changedStatisticsOwners;	/* owners of same */
 	List	   *changedStatisticsTargets;	/* stxstattarget of same, or NULL */
 } AlteredTableInfo;
+
+#define AT_VALIDATE_CHECK_CONSTRAINT	0x01
+#define AT_VALIDATE_NEW_NOTNULL			0x02
+#define AT_VALIDATE_PARTITION			0x04
+
+/*#define DEBUG1 INFO*/
 
 /* Struct describing one new constraint to check in Phase 3 scan */
 /* Note: new not-null constraints are handled elsewhere */
@@ -480,6 +491,10 @@ static void CheckAlterTableIsSafe(Relation rel);
 static void ATController(AlterTableStmt *parsetree,
 						 Relation rel, List *cmds, bool recurse, LOCKMODE lockmode,
 						 AlterTableUtilityContext *context);
+static void ATControllerDryRun(AlterTableStmt *parsetree,
+							   Relation rel, List *cmds, bool recurse,
+							   LOCKMODE lockmode, ExplainState *es,
+							   AlterTableUtilityContext *context);
 static void ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 					  bool recurse, bool recursing, LOCKMODE lockmode,
 					  AlterTableUtilityContext *context);
@@ -4577,7 +4592,11 @@ AlterTableLookupRelation(AlterTableStmt *stmt, LOCKMODE lockmode)
  * ADD COLUMN.  Therefore phase 1 divides the subcommands into multiple
  * lists, one for each logical "pass" of phase 2.
  *
- * ATRewriteTables performs phase 3 for those tables that need it.
+ * ATRewriteTables performs phase 3 for those tables that need it based on the
+ * AlteredTableInfo->rewrite bitset. Ideally this flag should be set in Phase
+ * 1 so that EXPLAIN ALTER TABLE can provide accurate information. It also
+ * performs validation of constraints based on the ??? AlteredTableinfo->???
+ * flag.
  *
  * For most subcommand types, phases 2 and 3 do no explicit recursion,
  * since phase 1 already does it.  However, for certain subcommand types
@@ -4611,6 +4630,42 @@ AlterTable(AlterTableStmt *stmt, LOCKMODE lockmode,
 	CheckAlterTableIsSafe(rel);
 
 	ATController(stmt, rel, stmt->cmds, stmt->relation->inh, lockmode, context);
+}
+
+/*
+ * AlterTableDryRun
+ *
+ * This is used to impelement EXPLAIN ALTER TABLE
+ *
+ * It does not require the table be already locked and does not reject tables
+ * that are already open. It performs the preparatory stages of building the
+ * work queue and preparing the commands but does not do any catalog changes
+ * or rewrite any tables.
+ */
+
+void
+AlterTableDryRun(Oid relid, AlterTableStmt *stmt, ExplainState *es,
+				 const char *queryString)
+{
+	Relation	rel;
+	AlterTableUtilityContext context = {0};
+
+/*	LOCKMODE	lockmode = AlterTableGetLockLevel(stmt->cmds);*/
+
+	/*
+	 * We get the lock level but we ignore it and use the weak AccessShareLock
+	 * since we're not actually going to modify any catalogs
+	 */
+
+	rel = relation_open(relid, AccessShareLock);
+
+	context.queryString = queryString;
+	context.relid = relid;
+	context.pstmt = makeNode(PlannedStmt);
+	context.pstmt->commandType = CMD_UTILITY;
+	context.pstmt->utilityStmt = (Node *) stmt;
+	ATControllerDryRun(stmt, rel, stmt->cmds, stmt->relation->inh,
+					   AccessShareLock, es, &context);
 }
 
 /*
@@ -4961,6 +5016,99 @@ ATController(AlterTableStmt *parsetree,
 	ATRewriteTables(parsetree, &wqueue, lockmode, context);
 }
 
+static void
+ATControllerDryRun(AlterTableStmt *parsetree,
+				   Relation rel, List *cmds, bool recurse, LOCKMODE lockmode,
+				   ExplainState *es, AlterTableUtilityContext *context)
+{
+	List	   *wqueue = NIL;
+	ListCell   *lcmd,
+			   *ltab;
+
+	/* Phase 1: preliminary examination of commands, create work queue */
+	foreach(lcmd, cmds)
+	{
+		AlterTableCmd *cmd = (AlterTableCmd *) lfirst(lcmd);
+
+		ATPrepCmd(&wqueue, rel, cmd, recurse, false, lockmode, context);
+	}
+
+	/* Go through each table that needs to be processed */
+	foreach(ltab, wqueue)
+	{
+		AlteredTableInfo *tab = (AlteredTableInfo *) lfirst(ltab);
+		Relation	rel;
+		int			pass;
+		bool		ops_found = false;
+
+		rel = relation_open(tab->relid, NoLock);
+		ExplainPropertyText("Relation", RelationGetRelationName(rel), es);
+		relation_close(rel, NoLock);
+
+		for (pass = 0; pass < AT_NUM_PASSES; pass++)
+		{
+			List	   *subcmds = tab->subcmds[pass];
+
+			if (subcmds == NIL)
+				continue;
+			foreach(lcmd, subcmds)
+			{
+				AlterTableCmd *subcmd = castNode(AlterTableCmd, lfirst(lcmd));
+
+				if (subcmd->subtype == AT_AddIndex)
+				{
+					if (!tab->planned_rewrite)
+						ExplainPropertyText("Index Build", "immediate", es);
+					else
+						ExplainPropertyText("Index Build", "delayed until rewrite", es);
+				}
+				ops_found = true;
+			}
+		}
+		if (!ops_found)
+			continue;
+
+		if (tab->planned_rewrite == 0)
+		{
+			ExplainPropertyText("Rewrite", "none", es);
+		}
+		if (tab->planned_rewrite & AT_REWRITE_ALTER_PERSISTENCE)
+		{
+			ExplainPropertyText("Rewrite", "Due to ALTER PERSISTENCE", es);
+		}
+		if (tab->planned_rewrite & AT_REWRITE_DEFAULT_VAL)
+		{
+			ExplainPropertyText("Rewrite", "Due to default value change", es);
+		}
+		if (tab->planned_rewrite & AT_REWRITE_COLUMN_REWRITE)
+		{
+			ExplainPropertyText("Rewrite", "Due to column rewrite", es);
+		}
+
+		if (tab->planned_validate == 0)
+		{
+			ExplainPropertyText("Validate", "none", es);
+		}
+		if (tab->planned_validate & AT_VALIDATE_CHECK_CONSTRAINT)
+		{
+			ExplainPropertyText("Validate", "Due to CHECK constraint", es);
+		}
+		if (tab->planned_validate & AT_VALIDATE_NEW_NOTNULL)
+		{
+			ExplainPropertyText("Validate", "Due to new NOT NULL constraint", es);
+		}
+		if (tab->planned_validate & AT_VALIDATE_PARTITION)
+		{
+			ExplainPropertyText("Validate", "Due to default partition constraint change", es);
+		}
+	}
+
+	/* Close the relation, but keep lock until commit */
+	relation_close(rel, NoLock);
+
+}
+
+
 /*
  * ATPrepCmd
  *
@@ -5017,6 +5165,20 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 								ATT_COMPOSITE_TYPE | ATT_FOREIGN_TABLE);
 			ATPrepAddColumn(wqueue, rel, recurse, recursing, false, cmd,
 							lockmode, context);
+			{
+				Oid			typeid;
+				int32		typmod;
+				ColumnDef  *coldef = castNode(ColumnDef, cmd->def);
+
+				typenameTypeIdAndMod(NULL, coldef->typeName, &typeid, &typmod);
+				if (coldef->identitySequence ||
+					!NewDefaultMissingOk(rel, coldef->raw_default, NULL) ||
+					DomainHasConstraints(typeid, NULL))
+				{
+					tab->rewrite |= AT_REWRITE_DEFAULT_VAL;
+					tab->planned_rewrite |= AT_REWRITE_DEFAULT_VAL;
+				}
+			}
 			/* Recursion occurs during execution phase */
 			pass = AT_PASS_ADD_COL;
 			break;
@@ -5092,6 +5254,8 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			/* Set up recursion for phase 2; no other prep needed */
 			if (recurse)
 				cmd->recurse = true;
+			tab->validate |= AT_VALIDATE_NEW_NOTNULL;
+			tab->planned_validate |= AT_VALIDATE_NEW_NOTNULL;
 			pass = AT_PASS_COL_ATTRS;
 			break;
 		case AT_SetExpression:	/* ALTER COLUMN SET EXPRESSION */
@@ -5162,6 +5326,11 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 				(void) find_all_inheritors(RelationGetRelid(rel), lockmode, NULL);
 				cmd->recurse = true;
 			}
+			if (!castNode(Constraint, cmd->def)->skip_validation)
+			{
+				tab->validate |= AT_VALIDATE_CHECK_CONSTRAINT;
+				tab->planned_validate |= AT_VALIDATE_CHECK_CONSTRAINT;
+			}
 			pass = AT_PASS_ADD_CONSTR;
 			break;
 		case AT_AddIndexConstraint: /* ADD CONSTRAINT USING INDEX */
@@ -5220,6 +5389,8 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("cannot change persistence setting twice")));
 			ATPrepChangePersistence(tab, rel, cmd->subtype == AT_SetLogged);
+			if (tab->chgPersistence)
+				tab->planned_rewrite |= AT_REWRITE_ALTER_PERSISTENCE;
 			pass = AT_PASS_MISC;
 			break;
 		case AT_DropOids:		/* SET WITHOUT OIDS */
@@ -5335,6 +5506,8 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			ATSimplePermissions(cmd->subtype, rel,
 								ATT_PARTITIONED_TABLE | ATT_PARTITIONED_INDEX);
 			/* No command-specific prep needed */
+			tab->validate |= AT_VALIDATE_PARTITION;
+			tab->planned_validate |= AT_VALIDATE_PARTITION;
 			pass = AT_PASS_MISC;
 			break;
 		case AT_DetachPartition:
@@ -15678,7 +15851,10 @@ ATPrepAlterColumnType(List **wqueue,
 
 		tab->newvals = lappend(tab->newvals, newval);
 		if (ATColumnChangeRequiresRewrite(transform, attnum))
+		{
 			tab->rewrite |= AT_REWRITE_COLUMN_REWRITE;
+			tab->planned_rewrite |= AT_REWRITE_COLUMN_REWRITE;
+		}
 	}
 	else if (transform)
 		ereport(ERROR,

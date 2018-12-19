@@ -20,6 +20,8 @@
 #include "nodes/parsenodes.h"
 #include "storage/lockdefs.h"
 #include "utils/relcache.h"
+/* For ExplainState parameter of AlterTableDryRun() */
+#include "commands/explain.h"
 
 typedef struct AlterTableUtilityContext AlterTableUtilityContext;	/* avoid including
 																	 * tcop/utility.h here */
@@ -36,6 +38,8 @@ extern Oid	AlterTableLookupRelation(AlterTableStmt *stmt, LOCKMODE lockmode);
 
 extern void AlterTable(AlterTableStmt *stmt, LOCKMODE lockmode,
 					   AlterTableUtilityContext *context);
+extern void AlterTableDryRun(Oid relid, AlterTableStmt *stmt, ExplainState *es,
+							 const char *queryString);
 
 extern LOCKMODE AlterTableGetLockLevel(List *cmds);
 

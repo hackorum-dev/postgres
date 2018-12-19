@@ -116,6 +116,10 @@ extern void InsertPgClassTuple(Relation pg_class_desc,
 							   Datum relacl,
 							   Datum reloptions);
 
+extern bool NewDefaultMissingOk(Relation rel,
+								Node *raw_default,
+								const char *queryString);
+
 extern List *AddRelationNewConstraints(Relation rel,
 									   List *newColDefaults,
 									   List *newConstraints,

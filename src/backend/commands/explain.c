@@ -23,6 +23,7 @@
 #include "commands/explain_format.h"
 #include "commands/explain_state.h"
 #include "commands/prepare.h"
+#include "commands/tablecmds.h"
 #include "foreign/fdwapi.h"
 #include "jit/jit.h"
 #include "libpq/pqformat.h"
@@ -32,8 +33,10 @@
 #include "nodes/nodeFuncs.h"
 #include "parser/analyze.h"
 #include "parser/parsetree.h"
+#include "parser/parse_utilcmd.h"
 #include "rewrite/rewriteHandler.h"
 #include "storage/bufmgr.h"
+#include "storage/lock.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
 #include "utils/guc_tables.h"
@@ -64,6 +67,8 @@ explain_per_node_hook_type explain_per_node_hook = NULL;
  */
 #define BYTES_TO_KILOBYTES(b) (((b) + 1023) / 1024)
 
+static void ExplainAlterTable(AlterTableStmt *atstmt, ExplainState *es,
+							  ParseState *pstate);
 static void ExplainOneQuery(Query *query, int cursorOptions,
 							IntoClause *into, ExplainState *es,
 							ParseState *pstate, ParamListInfo params);
@@ -469,6 +474,8 @@ ExplainOneUtility(Node *utilityStmt, IntoClause *into, ExplainState *es,
 	else if (IsA(utilityStmt, ExecuteStmt))
 		ExplainExecuteQuery((ExecuteStmt *) utilityStmt, into, es,
 							pstate, params);
+	else if (IsA(utilityStmt, AlterTableStmt))
+		ExplainAlterTable((AlterTableStmt *) utilityStmt, es, pstate);
 	else if (IsA(utilityStmt, NotifyStmt))
 	{
 		if (es->format == EXPLAIN_FORMAT_TEXT)
@@ -484,6 +491,93 @@ ExplainOneUtility(Node *utilityStmt, IntoClause *into, ExplainState *es,
 		else
 			ExplainDummyGroup("Utility Statement", NULL, es);
 	}
+}
+
+static void
+ExplainAlterTable(AlterTableStmt *atstmt, ExplainState *es, ParseState *pstate)
+{
+	Oid			relid;
+	List	   *stmts;
+	List	   *beforeStmts;
+	List	   *afterStmts;
+	ListCell   *l;
+	LOCKMODE	lockmode;
+
+	lockmode = AlterTableGetLockLevel(atstmt->cmds);
+	/* We're not actually going to do the work, so a sharelock is sufficient */
+	relid = AlterTableLookupRelation(atstmt, AccessShareLock);
+
+	ExplainOpenGroup("Alter Table", NULL, true, es);
+
+	ExplainPropertyText("Lock Level", GetLockmodeName(DEFAULT_LOCKMETHOD, lockmode), es);
+
+	if (!OidIsValid(relid))
+	{
+		elog(ERROR, "could not find relation");
+	}
+
+	/* Run parse analysis which can produce a list of statements */
+	atstmt = transformAlterTableStmt(relid, atstmt, pstate->p_sourcetext,
+									 &beforeStmts, &afterStmts);
+	stmts = list_concat(beforeStmts, list_make1(atstmt));
+	stmts = list_concat(stmts, afterStmts);
+
+	/*
+	 * Then loop over each one. For non-AlterTable nodes (creating sequences
+	 * and indexes) we just print one line briefly listing the action. For
+	 * alter table we delegate to tablecmds.c function so it can see the
+	 * contents of the struct AlteredTableInfo
+	 */
+
+	foreach(l, stmts)
+	{
+		Node	   *stmt_node = (Node *) lfirst(l);
+
+		if (IsA(stmt_node, AlterTableStmt))
+		{
+			appendStringInfoSpaces(es->str, es->indent * 2);
+			appendStringInfo(es->str,
+							 "ALTER TABLE: %s\n",
+							 ((AlterTableStmt *) stmt_node)->relation->relname);
+			es->indent += 1;
+			AlterTableDryRun(relid, (AlterTableStmt *) stmt_node, es,
+							 pstate->p_sourcetext);
+			es->indent -= 1;
+		}
+		else if (IsA(stmt_node, AlterSeqStmt))
+		{
+			appendStringInfoSpaces(es->str, es->indent * 2);
+			appendStringInfo(es->str,
+							 "ALTER SEQUENCE: %s\n",
+							 ((AlterSeqStmt *) stmt_node)->sequence->relname);
+		}
+		else if (IsA(stmt_node, CreateSeqStmt))
+		{
+			appendStringInfoSpaces(es->str, es->indent * 2);
+			appendStringInfo(es->str,
+							 "CREATE SEQUENCE: %s\n",
+							 ((CreateSeqStmt *) stmt_node)->sequence->relname);
+		}
+		else if (IsA(stmt_node, IndexStmt))
+		{
+			appendStringInfoSpaces(es->str, es->indent * 2);
+			appendStringInfo(es->str,
+							 "CREATE INDEX: %s on %s\n",
+							 ((IndexStmt *) stmt_node)->idxname,
+							 ((IndexStmt *) stmt_node)->relation->relname);
+		}
+		else
+		{
+			appendStringInfoSpaces(es->str, es->indent * 2);
+			appendStringInfo(es->str,
+							 "Unexpected Statement Node Type: %d (%s)\n",
+							 stmt_node->type,
+							 nodeToString(stmt_node));
+		}
+	}
+
+	ExplainCloseGroup("Alter Table", NULL, true, es);
+
 }
 
 /*

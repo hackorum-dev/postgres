@@ -12349,7 +12349,8 @@ ExplainStmt:
 		;
 
 ExplainableStmt:
-			SelectStmt
+			  AlterTableStmt				/* Only DDL Supported currently */
+			| SelectStmt
 			| InsertStmt
 			| UpdateStmt
 			| DeleteStmt
