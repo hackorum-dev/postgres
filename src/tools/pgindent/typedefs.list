@@ -3316,6 +3316,8 @@ UINT
 ULARGE_INTEGER
 ULONG
 ULONG_PTR
+ULogDescData
+ULogRecord
 UV
 UVersionInfo
 UnicodeNormalizationForm
