@@ -3212,8 +3212,13 @@ index_build(Relation heapRelation,
 	if (indexRelation->rd_rel->relpersistence == RELPERSISTENCE_UNLOGGED &&
 		!smgrexists(RelationGetSmgr(indexRelation), INIT_FORKNUM))
 	{
-		smgrcreate(RelationGetSmgr(indexRelation), INIT_FORKNUM, false);
-		log_smgrcreate(&indexRelation->rd_locator, INIT_FORKNUM);
+		/*
+		 * For this relation, non-main forks are created only as part of MAIN
+		 * fork creation, so they need not be undo-logged individually. Their
+		 * cleanup is handled as part of cleanup of the MAIN fork.
+		 */
+		RelationCreateFork(RelationGetSmgr(indexRelation),
+						   INIT_FORKNUM, true, false);
 		indexRelation->rd_indam->ambuildempty(indexRelation);
 	}
 
