@@ -4410,6 +4410,8 @@ uint8x16_t
 uint_fast64_t
 uintmax_t
 uintptr_t
+ul_smgr_create
+ul_smgr_preserve
 unicodeStyleBorderFormat
 unicodeStyleColumnFormat
 unicodeStyleFormat
