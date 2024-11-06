@@ -18571,16 +18571,18 @@ index_copy_data(Relation rel, RelFileLocator newrlocator)
 	{
 		if (smgrexists(RelationGetSmgr(rel), forkNum))
 		{
-			smgrcreate(dstrel, forkNum, false);
+			bool wal_log = RelationIsPermanent(rel) |
+				(rel->rd_rel->relpersistence == RELPERSISTENCE_UNLOGGED &&
+				 forkNum == INIT_FORKNUM);
 
 			/*
-			 * WAL log creation if the relation is persistent, or this is the
-			 * init fork of an unlogged relation.
+			 * For this relation, non-main forks are created only as part of
+			 * MAIN fork creation, so they need not be undo-logged
+			 * individually. Their cleanup is handled as part of cleanup of the
+			 * MAIN fork.
 			 */
-			if (RelationIsPermanent(rel) ||
-				(rel->rd_rel->relpersistence == RELPERSISTENCE_UNLOGGED &&
-				 forkNum == INIT_FORKNUM))
-				log_smgrcreate(&newrlocator, forkNum);
+			RelationCreateFork(dstrel, forkNum, wal_log,
+							   forkNum == MAIN_FORKNUM);
 			RelationCopyStorage(RelationGetSmgr(rel), dstrel, forkNum,
 								rel->rd_rel->relpersistence, false);
 		}

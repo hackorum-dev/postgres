@@ -101,6 +101,23 @@ ok( pump_until(
 $killme_stdout = '';
 $killme_stderr = '';
 
+#also, create a table whose storage should *not* survive.
+$killme_stdin .= q[
+CREATE TABLE should_not_survive (a int);
+SELECT pg_relation_filepath('should_not_survive');
+];
+ok( pump_until(
+		$killme, $psql_timeout, \$killme_stdout,
+		qr/base\/[[:digit:]\/]+[\r\n]$/m),
+	'created a table');
+my $relfilerelpath = $killme_stdout;
+chomp($relfilerelpath);
+$killme_stdout = '';
+$killme_stderr = '';
+
+my $relfilepath = $node->data_dir . "/" . $relfilerelpath;
+ok( -e $relfilepath,
+	"failed to create a storage file that would be cleaned up");
 
 # Start longrunning query in second session; its failure will signal that
 # crash-restart has occurred.  The initial wait for the trivial select is to
@@ -166,6 +183,8 @@ my $stats_reset_after = $node->safe_psql('postgres',
 cmp_ok($stats_reset, 'ne', $stats_reset_after,
 	"pg_stat_statements was reset by restart");
 
+ok( ! -e $relfilepath,
+	"orphaned storage file is correctly removed");
 
 # Acquire pid of new backend
 $killme_stdin .= q[
@@ -275,6 +294,68 @@ is( $node->safe_psql(
 	),
 	'after-orderly-restart',
 	'can still write after orderly restart');
+
+### undolog surely spills to on-disk files
+my $datadir = $node->data_dir;
+my $sess = $node->interactive_psql('postgres');
+$sess->set_query_timer_restart();
+$sess->query('BEGIN');
+
+# create file path of the ulog file
+my $xidret = $sess->query('SELECT txid_current()');
+ok ($xidret =~ /[\n\r](\d+)[\n\r]/s, "xid result is parsed: $1");
+my $xid = $1;
+my $ulogfile = sprintf("%s/pg_ulog/%016x", $datadir, $xid);
+
+# create tables until undolog is spilled into disk
+my $t_id = 0;
+while (! -e $ulogfile)
+{
+	$sess->query(sprintf('CREATE TABLE t%d (a int)', $t_id));
+	if  ($t_id++ > 100)
+	{
+		fail("too many tables create before undolog is spilled");
+		last;
+	}
+}
+
+note("undo log is spilled after $t_id tables are created");
+
+$node->stop('immediate');
+$sess->quit;
+
+$node->start;
+ok (!-e $ulogfile, "undo log file has been consumed");
+
+### undolog information survives a checkpoint
+$sess = $node->interactive_psql('postgres');
+$sess->set_query_timer_restart();
+$sess->query('BEGIN');
+$sess->query('CREATE TABLE t0 (a int)');
+
+my $relidret = $sess->query('SELECT pg_relation_filepath(\'t0\')');
+ok ($relidret =~ /[\n\r](base\/\d+\/\d+)[\n\r]/s, "relpath result is parsed: $1");
+
+# undolog for this storage will be on-disk
+my $relpath1 = "$datadir/$1";
+
+# flush out the in-memory undo log up to this point
+$node->psql('postgres', 'CHECKPOINT');
+
+$sess->query('CREATE TABLE t1 (a int)');
+$relidret = $sess->query('SELECT pg_relation_filepath(\'t1\')');
+ok ($relidret =~ /[\n\r](base\/\d+\/\d+)[\n\r]/s, "relpath result is parsed: $1");
+
+# undolog for this storage is in-memory (but wal-logged)
+my $relpath2 = "$datadir/$1";
+
+$node->stop('immediate');
+$sess->quit;
+
+$node->start;
+
+# the following test verifies whether the undo log was in effect
+ok(!-e $relpath1 && !-e $relpath2, "undolog survives a checkpoint");
 
 $node->stop();
 
