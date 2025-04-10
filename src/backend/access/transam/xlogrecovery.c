@@ -32,6 +32,7 @@
 
 #include "access/timeline.h"
 #include "access/transam.h"
+#include "access/undolog.h"
 #include "access/xact.h"
 #include "access/xlog_internal.h"
 #include "access/xlogarchive.h"
