@@ -55,6 +55,7 @@
 #include "access/timeline.h"
 #include "access/transam.h"
 #include "access/twophase.h"
+#include "access/undolog.h"
 #include "access/xact.h"
 #include "access/xlog_internal.h"
 #include "access/xlogarchive.h"
@@ -6639,7 +6640,11 @@ StartupXLOG(void)
 		 * details).
 		 */
 		if (!reachedConsistency)
+		{
+			UndoLogCleanup();
 			ResetUnloggedRelations(UNLOGGED_RELATION_CLEANUP);
+		}
+
 		ResetUnloggedRelations(UNLOGGED_RELATION_INIT);
 	}
 
@@ -8191,6 +8196,12 @@ CreateCheckPoint(int flags)
 	END_CRIT_SECTION();
 
 	/*
+	 * Now that the new redo pointer is durable, remove checkpoint-lifetime
+	 * undo logs that are no longer needed.
+	 */
+	RemoveOldUndoLogs(checkPoint.redo);
+
+	/*
 	 * WAL summaries end when the next XLOG_CHECKPOINT_REDO or
 	 * XLOG_CHECKPOINT_SHUTDOWN record is reached. This is the first point
 	 * where (a) we're not inside of a critical section and (b) we can be
@@ -8432,6 +8443,7 @@ CheckPointGuts(XLogRecPtr checkPointRedo, int flags)
 {
 	CheckPointRelationMap();
 	CheckPointReplicationOrigin();
+	CheckPointUndoLog();
 
 	/* Write out all dirty data in SLRUs and the main buffer pool */
 	TRACE_POSTGRESQL_BUFFER_CHECKPOINT_START(flags);
@@ -8530,6 +8542,7 @@ CreateRestartPoint(int flags)
 	uint32		checksum_state;
 	XLogRecPtr	checksum_lsn;
 	bool		checksum_is_local;
+	bool		redo_lsn_updated = false;
 
 	/* Concurrent checkpoint/restartpoint cannot happen */
 	Assert(!IsUnderPostmaster || MyBackendType == B_CHECKPOINTER);
@@ -8618,10 +8631,19 @@ CreateRestartPoint(int flags)
 				ControlFile->data_checksum_is_local = checksum_is_local;
 			}
 			UpdateControlFile();
+			redo_lsn_updated = false;
+
 			LWLockRelease(ControlFileLock);
 		}
 		return false;
 	}
+
+	/*
+	 * Remove checkpoint-lifetime undo logs that are no longer needed
+	 * for recovery.
+	 */
+	if (redo_lsn_updated)
+		RemoveOldUndoLogs(lastCheckPoint.redo);
 
 	/*
 	 * Update the shared RedoRecPtr so that the startup process can calculate
@@ -8748,6 +8770,12 @@ CreateRestartPoint(int flags)
 		SpinLockRelease(&XLogCtl->info_lck);
 
 		UpdateControlFile();
+
+		/*
+		 * Now that the new redo pointer is durable, remove checkpoint-lifetime
+		 * undo logs that are no longer needed.
+		 */
+		RemoveOldUndoLogs(lastCheckPoint.redo);
 	}
 	LWLockRelease(ControlFileLock);
 
