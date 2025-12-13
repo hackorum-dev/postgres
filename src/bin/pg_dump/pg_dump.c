@@ -2502,6 +2502,7 @@ dumpTableData_copy(Archive *fout, const void *dcontext)
 	if (ret == -2)
 	{
 		/* copy data transfer failed */
+		ExitIfCancelRequested();
 		pg_log_error("Dumping the contents of table \"%s\" failed: PQgetCopyData() failed.", classname);
 		pg_log_error_detail("Error message from server: %s", PQerrorMessage(conn));
 		pg_log_error_detail("Command was: %s", q->data);
@@ -2512,6 +2513,7 @@ dumpTableData_copy(Archive *fout, const void *dcontext)
 	res = PQgetResult(conn);
 	if (PQresultStatus(res) != PGRES_COMMAND_OK)
 	{
+		ExitIfCancelRequested();
 		pg_log_error("Dumping the contents of table \"%s\" failed: PQgetResult() failed.", classname);
 		pg_log_error_detail("Error message from server: %s", PQerrorMessage(conn));
 		pg_log_error_detail("Command was: %s", q->data);
@@ -4188,8 +4190,11 @@ dumpLOs(Archive *fout, const void *arg)
 		/* Open the LO */
 		loFd = lo_open(conn, loOid, INV_READ);
 		if (loFd == -1)
+		{
+			ExitIfCancelRequested();
 			pg_fatal("could not open large object %u: %s",
 					 loOid, PQerrorMessage(conn));
+		}
 
 		StartLO(fout, loOid);
 
@@ -4198,8 +4203,11 @@ dumpLOs(Archive *fout, const void *arg)
 		{
 			cnt = lo_read(conn, loFd, buf, LOBBUFSIZE);
 			if (cnt < 0)
+			{
+				ExitIfCancelRequested();
 				pg_fatal("error reading large object %u: %s",
 						 loOid, PQerrorMessage(conn));
+			}
 
 			WriteData(fout, buf, cnt);
 		} while (cnt > 0);
