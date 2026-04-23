@@ -804,10 +804,11 @@ pg_prepared_xact(PG_FUNCTION_ARGS)
  *		specified by XID
  *
  * If lock_held is set to true, TwoPhaseStateLock will not be taken, so the
- * caller had better hold it.
+ * caller had better hold it. If noerror is true, returns NULL if the global
+ * transaction does not exist.
  */
 static GlobalTransaction
-TwoPhaseGetGXact(FullTransactionId fxid, bool lock_held)
+TwoPhaseGetGXact(FullTransactionId fxid, bool lock_held, bool noerror)
 {
 	GlobalTransaction result = NULL;
 	int			i;
@@ -841,9 +842,14 @@ TwoPhaseGetGXact(FullTransactionId fxid, bool lock_held)
 	if (!lock_held)
 		LWLockRelease(TwoPhaseStateLock);
 
-	if (result == NULL)			/* should not happen */
-		elog(ERROR, "failed to find GlobalTransaction for xid %u",
-			 XidFromFullTransactionId(fxid));
+	if (result == NULL)
+	{
+		if (!noerror)			/* should not happen */
+			elog(ERROR, "failed to find GlobalTransaction for xid %u",
+				 XidFromFullTransactionId(fxid));
+
+		return NULL;
+	}
 
 	cached_fxid = fxid;
 	cached_gxact = result;
@@ -914,7 +920,7 @@ TwoPhaseGetXidByVirtualXID(VirtualTransactionId vxid,
 ProcNumber
 TwoPhaseGetDummyProcNumber(FullTransactionId fxid, bool lock_held)
 {
-	GlobalTransaction gxact = TwoPhaseGetGXact(fxid, lock_held);
+	GlobalTransaction gxact = TwoPhaseGetGXact(fxid, lock_held, false);
 
 	return gxact->pgprocno;
 }
@@ -929,9 +935,22 @@ TwoPhaseGetDummyProcNumber(FullTransactionId fxid, bool lock_held)
 PGPROC *
 TwoPhaseGetDummyProc(FullTransactionId fxid, bool lock_held)
 {
-	GlobalTransaction gxact = TwoPhaseGetGXact(fxid, lock_held);
+	GlobalTransaction gxact = TwoPhaseGetGXact(fxid, lock_held, false);
 
 	return GetPGProcByNumber(gxact->pgprocno);
+}
+
+/*
+ * TwoPhaseXidExists
+ *		Returns whether the prepared transaction specified by XID exists
+ *
+ * If lock_held is set to true, TwoPhaseStateLock will not be taken, so the
+ * caller had better hold it.
+ */
+bool
+TwoPhaseXidExists(FullTransactionId fxid, bool lock_held)
+{
+	return TwoPhaseGetGXact(fxid, lock_held, true) != NULL;
 }
 
 /************************************************************************/
