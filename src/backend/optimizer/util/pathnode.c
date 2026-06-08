@@ -439,7 +439,9 @@ set_cheapest(RelOptInfo *parent_rel)
  *	  memory consumption.  We dare not try to free the substructure of a Path,
  *	  since much of it may be shared with other Paths or the query tree itself;
  *	  but just recycling discarded Path nodes is a very useful savings in
- *	  a large join tree.
+ *	  a large join tree.  The one exception is a rejected new merge join path
+ *	  of this rel, whose clause and pathkey lists are private to it, so we
+ *	  free those too.
  *
  *	  As noted in optimizer/README, deleting a previously-accepted Path is
  *	  safe because we know that Paths of this rel cannot yet be referenced
@@ -633,7 +635,12 @@ add_path(RelOptInfo *parent_rel, Path *new_path)
 		{
 			parent_rel->pathlist = foreach_delete_current(parent_rel->pathlist,
 														  p1);
-			/* Delete the old path, if it's safe; see header comment */
+
+			/*
+			 * Delete the old path, if it's safe; see header comment.  Unlike
+			 * for a rejected new path (see below), we must not free the lists
+			 * of a join path here, because it may have been copied.
+			 */
 			if (!IsA(old_path, IndexPath) &&
 				old_path->parent == parent_rel)
 				pfree(old_path);
@@ -667,6 +674,38 @@ add_path(RelOptInfo *parent_rel, Path *new_path)
 	}
 	else
 	{
+		/*
+		 * Free the lists of a rejected merge join path.  They belong to the
+		 * path alone: create_mergejoin_path() makes copies of them, and
+		 * nothing can have seen a path that never made it into the pathlist.
+		 *
+		 * We don't do this for old paths removed from the pathlist above.
+		 * While a path is in the pathlist, other code may make a shallow copy
+		 * of it, which shares these lists.  In particular, postgres_fdw's
+		 * postgresGetForeignJoinPaths() calls GetExistingLocalJoinPath() to
+		 * get a local join path for EPQ rechecks of a pushed-down join.  That
+		 * is a flat copy of a path from the joinrel's pathlist, and
+		 * createplan.c builds the EPQ plan from the copy, lists included,
+		 * even if the original path has been removed in the meantime.
+		 *
+		 * For the same reason, leave the lists of other rels' paths alone.
+		 * Some callers pass us a path that is still in its own rel's
+		 * pathlist; for example, create_ordered_paths() adds input paths that
+		 * are already sorted.
+		 */
+		if (new_path->parent == parent_rel)
+		{
+			if (IsA(new_path, MergePath))
+			{
+				MergePath  *mjpath = (MergePath *) new_path;
+
+				list_free(mjpath->path_mergeclauses);
+				list_free(mjpath->innersortkeys);
+				list_free(mjpath->outersortkeys);
+				list_free(mjpath->jpath.path.pathkeys);
+			}
+		}
+
 		/* Reject and recycle the new path, if it's safe */
 		if (!IsA(new_path, IndexPath) &&
 			new_path->parent == parent_rel)
@@ -882,7 +921,11 @@ add_partial_path(RelOptInfo *parent_rel, Path *new_path)
 		{
 			parent_rel->partial_pathlist =
 				foreach_delete_current(parent_rel->partial_pathlist, p1);
-			/* Delete the old path, if it's safe; see header comment */
+
+			/*
+			 * Delete the old path, if it's safe; see header comment.  As in
+			 * add_path, don't free the lists of a join path here.
+			 */
 			if (old_path->parent == parent_rel)
 				pfree(old_path);
 		}
@@ -915,9 +958,25 @@ add_partial_path(RelOptInfo *parent_rel, Path *new_path)
 	}
 	else
 	{
-		/* Reject and recycle the new path, if it's safe */
+		/*
+		 * Reject and recycle the new path, if it's safe; see header comment.
+		 * As in add_path, free the lists of a merge join path too; see the
+		 * comments there.
+		 */
 		if (new_path->parent == parent_rel)
+		{
+			if (IsA(new_path, MergePath))
+			{
+				MergePath  *mjpath = (MergePath *) new_path;
+
+				list_free(mjpath->path_mergeclauses);
+				list_free(mjpath->innersortkeys);
+				list_free(mjpath->outersortkeys);
+				list_free(mjpath->jpath.path.pathkeys);
+			}
+
 			pfree(new_path);
+		}
 	}
 }
 
@@ -2509,15 +2568,15 @@ create_mergejoin_path(PlannerInfo *root,
 		outer_path->parallel_safe && inner_path->parallel_safe;
 	/* This is a foolish way to estimate parallel_workers, but for now... */
 	pathnode->jpath.path.parallel_workers = outer_path->parallel_workers;
-	pathnode->jpath.path.pathkeys = pathkeys;
+	pathnode->jpath.path.pathkeys = list_copy(pathkeys);
 	pathnode->jpath.jointype = jointype;
 	pathnode->jpath.inner_unique = extra->inner_unique;
 	pathnode->jpath.outerjoinpath = outer_path;
 	pathnode->jpath.innerjoinpath = inner_path;
 	pathnode->jpath.joinrestrictinfo = restrict_clauses;
-	pathnode->path_mergeclauses = mergeclauses;
-	pathnode->outersortkeys = outersortkeys;
-	pathnode->innersortkeys = innersortkeys;
+	pathnode->path_mergeclauses = list_copy(mergeclauses);
+	pathnode->outersortkeys = list_copy(outersortkeys);
+	pathnode->innersortkeys = list_copy(innersortkeys);
 	pathnode->outer_presorted_keys = outer_presorted_keys;
 	/* pathnode->skip_mark_restore will be set by final_cost_mergejoin */
 	/* pathnode->materialize_inner will be set by final_cost_mergejoin */
