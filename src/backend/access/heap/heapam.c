@@ -134,6 +134,13 @@ static const struct
 }			tupleLockExtraInfo[] =
 
 {
+	[LockTupleNoLock] = {
+		.hwlock = NoLock,
+		/* equivalent to LockTupleKeyShare */
+		.lockstatus = MultiXactStatusForKeyShare,
+		/* NoLock does not allow updating tuples */
+		.updstatus = -1
+	},
 	[LockTupleKeyShare] = {
 		.hwlock = AccessShareLock,
 		.lockstatus = MultiXactStatusForKeyShare,
@@ -4902,6 +4909,7 @@ l3:
 			{
 				switch (mode)
 				{
+					case LockTupleNoLock:
 					case LockTupleKeyShare:
 						Assert(HEAP_XMAX_IS_KEYSHR_LOCKED(infomask) ||
 							   HEAP_XMAX_IS_SHR_LOCKED(infomask) ||
@@ -4941,8 +4949,12 @@ l3:
 		 * this can be turned off.
 		 */
 		require_sleep = true;
-		if (mode == LockTupleKeyShare)
+		if (mode == LockTupleKeyShare || mode == LockTupleNoLock)
 		{
+			/* LockTupleNoLock will never need to lock the tuple */
+			if (mode == LockTupleNoLock)
+				skip_tuple_lock = true;
+
 			/*
 			 * If we're requesting KeyShare, and there's no update present, we
 			 * don't need to wait.  Even if there is an update, we can still
@@ -5223,7 +5235,8 @@ l3:
 			}
 
 			/* if there are updates, follow the update chain */
-			if (follow_updates && !HEAP_XMAX_IS_LOCKED_ONLY(infomask) &&
+			if (follow_updates &&
+				!HEAP_XMAX_IS_LOCKED_ONLY(infomask) &&
 				!ItemPointerEquals(&tuple->t_self, &t_ctid))
 			{
 				TM_Result	res;
@@ -5308,6 +5321,15 @@ failed:
 			tmfd->cmax = HeapTupleHeaderGetCmax(tuple->t_data);
 		else
 			tmfd->cmax = InvalidCommandId;
+		goto out_locked;
+	}
+
+	/*
+	 * If we're not locking the tuple, skip past the updates to the page.
+	 */
+	if (mode == LockTupleNoLock)
+	{
+		Assert(result == TM_Ok);
 		goto out_locked;
 	}
 
@@ -5545,6 +5567,7 @@ compute_new_xmax_infomask(TransactionId xmax, uint16 old_infomask,
 				new_infomask2;
 
 	Assert(TransactionIdIsCurrentTransactionId(add_to_xmax));
+	Assert(mode != LockTupleNoLock);
 
 l5:
 	new_infomask = 0;
@@ -5822,6 +5845,14 @@ test_lockmode_for_conflict(MultiXactStatus status, TransactionId xid,
 	MultiXactStatus wantedstatus;
 
 	*needwait = false;
+
+	/*
+	 * LockTupleNoLock doesn't register a lock, but it must conflict with the
+	 * same operations that LockTupleKeyShare conflicts with.
+	 */
+	if (mode == LockTupleNoLock)
+		mode = LockTupleKeyShare;
+
 	wantedstatus = get_mxact_status_for_lock(mode, false);
 
 	/*
@@ -6158,6 +6189,12 @@ l4:
 			}
 		}
 
+		/*
+		 * Skip updating the tuple header if we're not going to lock it.
+		 */
+		if (mode == LockTupleNoLock)
+			goto next;
+
 		/* compute the new Xmax and infomask values for the tuple ... */
 		compute_new_xmax_infomask(xmax, old_infomask, mytup.t_data->t_infomask2,
 								  xid, mode, false,
@@ -6305,8 +6342,11 @@ heap_lock_updated_tuple(Relation rel,
 		 * even if we end up just using our own TransactionId below, since
 		 * some other backend could incorporate our XID into a MultiXact
 		 * immediately afterwards.)
+		 *
+		 * Not needed if we're not going to actually lock the tuple.
 		 */
-		MultiXactIdSetOldestMember();
+		if (mode != LockTupleNoLock)
+			MultiXactIdSetOldestMember();
 
 		prior_xmax = (prior_infomask & HEAP_XMAX_IS_MULTI) ?
 			MultiXactIdGetUpdateXid(prior_raw_xmax, prior_infomask) : prior_raw_xmax;

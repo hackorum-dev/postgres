@@ -2846,6 +2846,9 @@ select_rowmark_type(RangeTblEntry *rte, LockClauseStrength strength)
 				 */
 				return ROW_MARK_REFERENCE;
 				break;
+			case LCS_FORNOLOCK:
+				return ROW_MARK_NOLOCK;
+				break;
 			case LCS_FORKEYSHARE:
 				return ROW_MARK_KEYSHARE;
 				break;

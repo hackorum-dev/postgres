@@ -20,6 +20,12 @@ teardown
   DROP TABLE parent, child;
 }
 
+session s0
+step s0 {
+  ALTER TABLE child DROP CONSTRAINT child_parent_key_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_key_fkey FOREIGN KEY (parent_key) REFERENCES parent LOCK KEY INDEX;
+}
+
 session s1
 step s1b  { BEGIN; }
 step s1i { INSERT INTO child VALUES (1, 1); }
@@ -42,15 +48,21 @@ step s3c { COMMIT; }
 step s3s { SELECT * FROM child; }
 
 # fail
-permutation s2b s2ukey s1b s1i s2c s1c s2s s1s
+permutation    s2b s2ukey s1b s1i s2c s1c s2s s1s
+permutation s0 s2b s2ukey s1b s1i s2c s1c s2s s1s
 # ok
-permutation s2b s2uaux s1b s1i s2c s1c s2s s1s
+permutation    s2b s2uaux s1b s1i s2c s1c s2s s1s
+permutation s0 s2b s2uaux s1b s1i s2c s1c s2s s1s
 # ok
-permutation s2b s2ukey s1b s1i s2ukey2 s2c s1c s2s s1s
+permutation    s2b s2ukey s1b s1i s2ukey2 s2c s1c s2s s1s
+permutation s0 s2b s2ukey s1b s1i s2ukey2 s2c s1c s2s s1s
 
 # RR: key update -> serialization failure
-permutation s2b s2ukey s3b s3i s2c s3c s2s s3s
+permutation    s2b s2ukey s3b s3i s2c s3c s2s s3s
+permutation s0 s2b s2ukey s3b s3i s2c s3c s2s s3s
 # RR: key delete -> serialization failure
-permutation s2b s2dkey s3b s3i s2c s3c s2s s3s
+permutation    s2b s2dkey s3b s3i s2c s3c s2s s3s
+permutation s0 s2b s2dkey s3b s3i s2c s3c s2s s3s
 # RR: non-key update -> old version visible via transaction snapshot
-permutation s2b s2uaux s3b s3i s2c s3c s2s s3s
+permutation    s2b s2uaux s3b s3i s2c s3c s2s s3s
+permutation s0 s2b s2uaux s3b s3i s2c s3c s2s s3s

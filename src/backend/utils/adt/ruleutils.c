@@ -2294,6 +2294,9 @@ pg_get_constraintdef_worker(Oid constraintId, bool fullCommand,
 
 				appendStringInfoChar(&buf, ')');
 
+				if (conForm->conflockkeyindex)
+					appendStringInfoString(&buf, " LOCK KEY INDEX");
+
 				/* Add match type */
 				switch (conForm->confmatchtype)
 				{
@@ -6043,6 +6046,8 @@ get_lock_clause_strength(LockClauseStrength strength)
 			elog(ERROR, "unrecognized LockClauseStrength %d",
 				 (int) strength);
 			break;
+		case LCS_FORNOLOCK:
+			return " FOR NO LOCK";
 		case LCS_FORKEYSHARE:
 			return " FOR KEY SHARE";
 		case LCS_FORSHARE:

@@ -29,6 +29,12 @@ teardown
   DROP TABLE fkct_fk, fkct_pk, fkct_fk_same, fkct_pk_same;
 }
 
+session s0
+step s0 {
+  ALTER TABLE fkct_fk DROP CONSTRAINT fkct_fk_t_fkey;
+  ALTER TABLE fkct_fk ADD CONSTRAINT fkct_fk_t_fkey FOREIGN KEY (t) REFERENCES fkct_pk LOCK KEY INDEX;
+}
+
 session s1
 step s1b      { BEGIN; }
 step s1away   { UPDATE fkct_pk SET k = '2020-06-01' WHERE payload = 'p1'; }
@@ -44,11 +50,14 @@ step s2ins    { INSERT INTO fkct_fk SELECT g, '2020-01-01'::timestamp FROM gener
 step s2inss   { INSERT INTO fkct_fk_same SELECT g, '2020-01-01'::timestamp FROM generate_series(1,2) g; }
 step s2sel    { SELECT k FROM fkct_pk; }
 
-permutation s1b s1away s1back s2ins s1c s2sel
+permutation    s1b s1away s1back s2ins s1c s2sel
+permutation s0 s1b s1away s1back s2ins s1c s2sel
 
 # The mirror image: s1 leaves the key where it moved it, so the INSERT must
 # fail.  Making the re-check accept every concurrently updated tuple would
 # satisfy the permutation above while breaking this one.
-permutation s1b s1away s2ins s1c s2sel
+permutation    s1b s1away s2ins s1c s2sel
+permutation s0 s1b s1away s2ins s1c s2sel
 
-permutation s1b s1aways s1backs s2inss s1c
+permutation    s1b s1aways s1backs s2inss s1c
+permutation s0 s1b s1aways s1backs s2inss s1c

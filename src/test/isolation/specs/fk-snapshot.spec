@@ -28,6 +28,24 @@ teardown
   DROP TABLE pk_noparted, fk_parted_pk, fk_noparted, fk_noparted_sn;
 }
 
+session s0
+step s0 {
+  ALTER TABLE fk_parted_pk DROP CONSTRAINT fk_parted_pk_a_fkey;
+  ALTER TABLE fk_parted_pk ADD CONSTRAINT fk_parted_pk_a_fkey
+    FOREIGN KEY (a) REFERENCES pk_noparted (a)
+      LOCK KEY INDEX ON DELETE CASCADE;
+
+  ALTER TABLE fk_noparted DROP CONSTRAINT fk_noparted_a_fkey;
+  ALTER TABLE fk_noparted ADD CONSTRAINT fk_noparted_a_fkey
+    FOREIGN KEY (a) REFERENCES fk_parted_pk (a)
+      LOCK KEY INDEX ON DELETE NO ACTION INITIALLY DEFERRED;
+
+  ALTER TABLE fk_noparted_sn DROP CONSTRAINT fk_noparted_sn_a_fkey;
+  ALTER TABLE fk_noparted_sn ADD CONSTRAINT fk_noparted_sn_a_fkey
+    FOREIGN KEY (a) REFERENCES pk_noparted (a)
+      LOCK KEY INDEX ON DELETE SET NULL;
+}
+
 session s1
 step s1brr	{ BEGIN ISOLATION LEVEL REPEATABLE READ; }
 step s1brc	{ BEGIN ISOLATION LEVEL READ COMMITTED; }
@@ -52,25 +70,32 @@ step s2sfn	{ SELECT * FROM fk_noparted; }
 
 # inserting into referencing tables in transaction-snapshot mode
 # PK table is non-partitioned
-permutation s1brr s2brc s2ip2 s1sp s2c s1sp s1ifp2 s1c s1sfp
+permutation    s1brr s2brc s2ip2 s1sp s2c s1sp s1ifp2 s1c s1sfp
+permutation s0 s1brr s2brc s2ip2 s1sp s2c s1sp s1ifp2 s1c s1sfp
 # PK table is partitioned: buggy, because s2's serialization transaction can
 # see the uncommitted row thanks to the latest snapshot taken for
 # partition lookup to work correctly also ends up getting used by the PK index
 # scan
-permutation s2ip2 s2brr s1brc s1ifp2 s2sfp s1c s2sfp s2ifn2 s2c s2sfn
+permutation    s2ip2 s2brr s1brc s1ifp2 s2sfp s1c s2sfp s2ifn2 s2c s2sfn
+permutation s0 s2ip2 s2brr s1brc s1ifp2 s2sfp s1c s2sfp s2ifn2 s2c s2sfn
 
 # inserting into referencing tables in up-to-date snapshot mode
-permutation s1brc s2brc s2ip2 s1sp s2c s1sp s1ifp2 s2brc s2sfp s1c s1sfp s2ifn2 s2c s2sfn
+permutation    s1brc s2brc s2ip2 s1sp s2c s1sp s1ifp2 s2brc s2sfp s1c s1sfp s2ifn2 s2c s2sfn
+permutation s0 s1brc s2brc s2ip2 s1sp s2c s1sp s1ifp2 s2brc s2sfp s1c s1sfp s2ifn2 s2c s2sfn
 
 # deleting a referenced row and then inserting again in the same transaction; works
 # the same no matter the snapshot mode
-permutation s1brr s1dfp s1ifp1 s1c s1sfn
-permutation s1brc s1dfp s1ifp1 s1c s1sfn
+permutation    s1brr s1dfp s1ifp1 s1c s1sfn
+permutation s0 s1brr s1dfp s1ifp1 s1c s1sfn
+permutation    s1brc s1dfp s1ifp1 s1c s1sfn
+permutation s0 s1brc s1dfp s1ifp1 s1c s1sfn
 
 # trying to delete a row through DELETE CASCADE, whilst that row is deleted
 # in a concurrent transaction
-permutation s2ip2 s1brr s1ifp2 s2brr s2dp2 s1c s2c
+permutation    s2ip2 s1brr s1ifp2 s2brr s2dp2 s1c s2c
+permutation s0 s2ip2 s1brr s1ifp2 s2brr s2dp2 s1c s2c
 
 # trying to update a row through DELETE SET NULL, whilst that row is deleted
 # in a concurrent transaction
-permutation s2ip2 s1brr s1ifn2 s2brr s2dp2 s1c s2c
+permutation    s2ip2 s1brr s1ifn2 s2brr s2dp2 s1c s2c
+permutation s0 s2ip2 s1brr s1ifn2 s2brr s2dp2 s1c s2c

@@ -172,6 +172,9 @@ lnext:
 			case ROW_MARK_KEYSHARE:
 				lockmode = LockTupleKeyShare;
 				break;
+			case ROW_MARK_NOLOCK:
+				lockmode = LockTupleNoLock;
+				break;
 			default:
 				elog(ERROR, "unsupported rowmark type");
 				lockmode = LockTupleNoKeyExclusive; /* keep compiler quiet */

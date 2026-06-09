@@ -3381,6 +3381,8 @@ LCS_asString(LockClauseStrength strength)
 		case LCS_NONE:
 			Assert(false);
 			break;
+		case LCS_FORNOLOCK:
+			return "FOR NO LOCK";
 		case LCS_FORKEYSHARE:
 			return "FOR KEY SHARE";
 		case LCS_FORSHARE:

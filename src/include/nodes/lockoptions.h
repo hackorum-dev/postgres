@@ -22,6 +22,7 @@ typedef enum LockClauseStrength
 {
 	LCS_NONE,					/* no such clause - only used in PlanRowMark
 								 * and ON CONFLICT DO SELECT */
+	LCS_FORNOLOCK,				/* FOR NO LOCK */
 	LCS_FORKEYSHARE,			/* FOR KEY SHARE */
 	LCS_FORSHARE,				/* FOR SHARE */
 	LCS_FORNOKEYUPDATE,			/* FOR NO KEY UPDATE */
@@ -49,6 +50,8 @@ typedef enum LockWaitPolicy
  */
 typedef enum LockTupleMode
 {
+	/* SELECT FOR NO LOCK */
+	LockTupleNoLock,
 	/* SELECT FOR KEY SHARE */
 	LockTupleKeyShare,
 	/* SELECT FOR SHARE */

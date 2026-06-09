@@ -4142,6 +4142,10 @@
   proname => 'RI_FKey_noaction_upd', provolatile => 'v',
   prorettype => 'trigger', proargtypes => '',
   prosrc => 'RI_FKey_noaction_upd' },
+{ oid => '9001', descr => 'referential integrity LOCK KEY INDEX',
+  proname => 'RI_FKey_Action_lock', provolatile => 'v',
+  prorettype => 'trigger', proargtypes => '',
+  prosrc => 'RI_FKey_Action_lock' },
 
 { oid => '1666',
   proname => 'varbiteq', proleakproof => 't', prorettype => 'bool',

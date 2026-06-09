@@ -3149,6 +3149,9 @@ CreateCommandTag(Node *parsetree)
 							/* not 100% but probably close enough */
 							switch (((PlanRowMark *) linitial(stmt->rowMarks))->strength)
 							{
+								case LCS_FORNOLOCK:
+									tag = CMDTAG_SELECT_FOR_NO_LOCK;
+									break;
 								case LCS_FORKEYSHARE:
 									tag = CMDTAG_SELECT_FOR_KEY_SHARE;
 									break;
@@ -3212,6 +3215,9 @@ CreateCommandTag(Node *parsetree)
 							/* not 100% but probably close enough */
 							switch (((RowMarkClause *) linitial(stmt->rowMarks))->strength)
 							{
+								case LCS_FORNOLOCK:
+									tag = CMDTAG_SELECT_FOR_NO_LOCK;
+									break;
 								case LCS_FORKEYSHARE:
 									tag = CMDTAG_SELECT_FOR_KEY_SHARE;
 									break;

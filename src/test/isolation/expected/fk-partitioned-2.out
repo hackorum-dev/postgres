@@ -1,6 +1,20 @@
-Parsed test spec with 2 sessions
+Parsed test spec with 3 sessions
 
 starting permutation: s1b s1d s2b s2i s1c s2c
+step s1b: begin;
+step s1d: delete from ppk where a = 1;
+step s2b: begin;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk_a_fkey"
+step s2c: commit;
+
+starting permutation: s0 s1b s1d s2b s2i s1c s2c
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
 step s1b: begin;
 step s1d: delete from ppk where a = 1;
 step s2b: begin;
@@ -25,7 +39,40 @@ step s2i: <... completed>
 ERROR:  could not serialize access due to concurrent delete
 step s2c: commit;
 
+starting permutation: s0 s1b s1d s2bs s2i s1c s2c
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s1d: delete from ppk where a = 1;
+step s2bs: begin isolation level serializable; select 1;
+?column?
+--------
+       1
+(1 row)
+
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk_a_fkey"
+step s2c: commit;
+
 starting permutation: s1b s2b s1d s2i s1c s2c
+step s1b: begin;
+step s2b: begin;
+step s1d: delete from ppk where a = 1;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk_a_fkey"
+step s2c: commit;
+
+starting permutation: s0 s1b s2b s1d s2i s1c s2c
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
 step s1b: begin;
 step s2b: begin;
 step s1d: delete from ppk where a = 1;
@@ -50,7 +97,40 @@ step s2i: <... completed>
 ERROR:  could not serialize access due to concurrent delete
 step s2c: commit;
 
+starting permutation: s0 s1b s2bs s1d s2i s1c s2c
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s2bs: begin isolation level serializable; select 1;
+?column?
+--------
+       1
+(1 row)
+
+step s1d: delete from ppk where a = 1;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk_a_fkey"
+step s2c: commit;
+
 starting permutation: s1b s2b s2i s1d s2c s1c
+step s1b: begin;
+step s2b: begin;
+step s2i: insert into pfk values (1);
+step s1d: delete from ppk where a = 1; <waiting ...>
+step s2c: commit;
+step s1d: <... completed>
+ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk_a_fkey_1" on table "pfk"
+step s1c: commit;
+
+starting permutation: s0 s1b s2b s2i s1d s2c s1c
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
 step s1b: begin;
 step s2b: begin;
 step s2i: insert into pfk values (1);
@@ -74,3 +154,416 @@ step s2c: commit;
 step s1d: <... completed>
 ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk_a_fkey_1" on table "pfk"
 step s1c: commit;
+
+starting permutation: s0 s1b s2bs s2i s1d s2c s1c
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s2bs: begin isolation level serializable; select 1;
+?column?
+--------
+       1
+(1 row)
+
+step s2i: insert into pfk values (1);
+step s1d: delete from ppk where a = 1; <waiting ...>
+step s2c: commit;
+step s1d: <... completed>
+ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk_a_fkey_1" on table "pfk"
+step s1c: commit;
+
+starting permutation: s1b s1dl s2b s2i s1c s2c s2s
+step s1b: begin;
+step s1dl: delete from ppk1 where a = 1;
+step s2b: begin;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk_a_fkey"
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s0 s1b s1dl s2b s2i s1c s2c s2s
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s1dl: delete from ppk1 where a = 1;
+step s2b: begin;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk_a_fkey"
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s1b s1dl s2bs s2i s1c s2c s2s
+step s1b: begin;
+step s1dl: delete from ppk1 where a = 1;
+step s2bs: begin isolation level serializable; select 1;
+?column?
+--------
+       1
+(1 row)
+
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s0 s1b s1dl s2bs s2i s1c s2c s2s
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s1dl: delete from ppk1 where a = 1;
+step s2bs: begin isolation level serializable; select 1;
+?column?
+--------
+       1
+(1 row)
+
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk_a_fkey"
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s1b s2b s1dl s2i s1c s2c s2s
+step s1b: begin;
+step s2b: begin;
+step s1dl: delete from ppk1 where a = 1;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk_a_fkey"
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s0 s1b s2b s1dl s2i s1c s2c s2s
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s2b: begin;
+step s1dl: delete from ppk1 where a = 1;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk_a_fkey"
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s1b s2bs s1dl s2i s1c s2c s2s
+step s1b: begin;
+step s2bs: begin isolation level serializable; select 1;
+?column?
+--------
+       1
+(1 row)
+
+step s1dl: delete from ppk1 where a = 1;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s0 s1b s2bs s1dl s2i s1c s2c s2s
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s2bs: begin isolation level serializable; select 1;
+?column?
+--------
+       1
+(1 row)
+
+step s1dl: delete from ppk1 where a = 1;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk_a_fkey"
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s1b s2b s2i s1dl s2c s1c s2s
+step s1b: begin;
+step s2b: begin;
+step s2i: insert into pfk values (1);
+step s1dl: delete from ppk1 where a = 1; <waiting ...>
+step s2c: commit;
+step s1dl: <... completed>
+ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk_a_fkey_1" on table "pfk"
+step s1c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+1|t     
+(1 row)
+
+
+starting permutation: s0 s1b s2b s2i s1dl s2c s1c s2s
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s2b: begin;
+step s2i: insert into pfk values (1);
+step s1dl: delete from ppk1 where a = 1; <waiting ...>
+step s2c: commit;
+step s1dl: <... completed>
+ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk_a_fkey_1" on table "pfk"
+step s1c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+1|t     
+(1 row)
+
+
+starting permutation: s1b s2bs s2i s1dl s2c s1c s2s
+step s1b: begin;
+step s2bs: begin isolation level serializable; select 1;
+?column?
+--------
+       1
+(1 row)
+
+step s2i: insert into pfk values (1);
+step s1dl: delete from ppk1 where a = 1; <waiting ...>
+step s2c: commit;
+step s1dl: <... completed>
+ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk_a_fkey_1" on table "pfk"
+step s1c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+1|t     
+(1 row)
+
+
+starting permutation: s0 s1b s2bs s2i s1dl s2c s1c s2s
+step s0: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s2bs: begin isolation level serializable; select 1;
+?column?
+--------
+       1
+(1 row)
+
+step s2i: insert into pfk values (1);
+step s1dl: delete from ppk1 where a = 1; <waiting ...>
+step s2c: commit;
+step s1dl: <... completed>
+ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk_a_fkey_1" on table "pfk"
+step s1c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+1|t     
+(1 row)
+
+
+starting permutation: s0r s1b s1d s2b s2i s1c s2c s2s
+step s0r: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk1 ADD CONSTRAINT pfk1_a_fkey FOREIGN KEY (a) REFERENCES ppk (a);
+
+step s1b: begin;
+step s1d: delete from ppk where a = 1;
+step s2b: begin;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk1_a_fkey"
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s0p s1b s1d s2b s2i s1c s2c s2s
+step s0p: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk1 ADD CONSTRAINT pfk1_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s1d: delete from ppk where a = 1;
+step s2b: begin;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk1_a_fkey"
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s0r s1b s2b s2i s1d s2c s1c s2s
+step s0r: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk1 ADD CONSTRAINT pfk1_a_fkey FOREIGN KEY (a) REFERENCES ppk (a);
+
+step s1b: begin;
+step s2b: begin;
+step s2i: insert into pfk values (1);
+step s1d: delete from ppk where a = 1; <waiting ...>
+step s2c: commit;
+step s1d: <... completed>
+ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk1_a_fkey_1" on table "pfk1"
+step s1c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+1|t     
+(1 row)
+
+
+starting permutation: s0p s1b s2b s2i s1d s2c s1c s2s
+step s0p: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk1 ADD CONSTRAINT pfk1_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s2b: begin;
+step s2i: insert into pfk values (1);
+step s1d: delete from ppk where a = 1; <waiting ...>
+step s2c: commit;
+step s1d: <... completed>
+ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk1_a_fkey_1" on table "pfk1"
+step s1c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+1|t     
+(1 row)
+
+
+starting permutation: s0r s1b s1dl s2b s2i s1c s2c s2s
+step s0r: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk1 ADD CONSTRAINT pfk1_a_fkey FOREIGN KEY (a) REFERENCES ppk (a);
+
+step s1b: begin;
+step s1dl: delete from ppk1 where a = 1;
+step s2b: begin;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk1_a_fkey"
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s0p s1b s1dl s2b s2i s1c s2c s2s
+step s0p: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk1 ADD CONSTRAINT pfk1_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s1dl: delete from ppk1 where a = 1;
+step s2b: begin;
+step s2i: insert into pfk values (1); <waiting ...>
+step s1c: commit;
+step s2i: <... completed>
+ERROR:  insert or update on table "pfk1" violates foreign key constraint "pfk1_a_fkey"
+step s2c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+(0 rows)
+
+
+starting permutation: s0r s1b s2b s2i s1dl s2c s1c s2s
+step s0r: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk1 ADD CONSTRAINT pfk1_a_fkey FOREIGN KEY (a) REFERENCES ppk (a);
+
+step s1b: begin;
+step s2b: begin;
+step s2i: insert into pfk values (1);
+step s1dl: delete from ppk1 where a = 1; <waiting ...>
+step s2c: commit;
+step s1dl: <... completed>
+ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk1_a_fkey_1" on table "pfk1"
+step s1c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+1|t     
+(1 row)
+
+
+starting permutation: s0p s1b s2b s2i s1dl s2c s1c s2s
+step s0p: 
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk1 ADD CONSTRAINT pfk1_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+
+step s1b: begin;
+step s2b: begin;
+step s2i: insert into pfk values (1);
+step s1dl: delete from ppk1 where a = 1; <waiting ...>
+step s2c: commit;
+step s1dl: <... completed>
+ERROR:  update or delete on table "ppk1" violates foreign key constraint "pfk1_a_fkey_1" on table "pfk1"
+step s1c: commit;
+step s2s: select f.a, exists (select from ppk p where p.a = f.a) as has_pk from pfk f;
+a|has_pk
+-+------
+1|t     
+(1 row)
+

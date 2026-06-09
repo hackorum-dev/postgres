@@ -41,6 +41,7 @@ injection_points_isolation = [
   'repack_toast',
   'ri_fastpath_reindex',
   'ri_fastpath_snapshot',
+  'ri_lock_key_index_reindex',
   'syscache-update-pruned',
   'heap_lock_update',
   'on_conflict_probe_window',

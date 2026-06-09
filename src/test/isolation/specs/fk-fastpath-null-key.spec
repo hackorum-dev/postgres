@@ -25,6 +25,12 @@ teardown
   DROP TABLE fktable, pktable;
 }
 
+session s0
+step s0 {
+  ALTER TABLE fktable DROP CONSTRAINT fktable_a_fkey;
+  ALTER TABLE fktable ADD CONSTRAINT fktable_a_fkey FOREIGN KEY (a) REFERENCES pktable (u) LOCK KEY INDEX;
+}
+
 session s1
 step s1b		{ BEGIN; }
 step s1upd_null	{ UPDATE pktable SET u = NULL WHERE u = 5; }
@@ -36,5 +42,7 @@ step s2ins		{ INSERT INTO fktable VALUES (5); }
 # multi-row single-column batch -> SK_SEARCHARRAY flush path
 step s2ins_arr	{ INSERT INTO fktable VALUES (5), (6); }
 
-permutation s1b s1upd_null s2ins s1c
-permutation s1b s1upd_null s2ins_arr s1c
+permutation    s1b s1upd_null s2ins s1c
+permutation s0 s1b s1upd_null s2ins s1c
+permutation    s1b s1upd_null s2ins_arr s1c
+permutation s0 s1b s1upd_null s2ins_arr s1c

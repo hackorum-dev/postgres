@@ -20,6 +20,13 @@ setup
 
 teardown { DROP TABLE parent, child; }
 
+session s0
+step s0 {
+  ALTER TABLE child DROP CONSTRAINT child_parent_id_valid_at_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_id_valid_at_fkey
+    FOREIGN KEY (parent_id, PERIOD valid_at) REFERENCES parent LOCK KEY INDEX;
+}
+
 session s1
 step s1rc	{ BEGIN ISOLATION LEVEL READ COMMITTED; }
 step s1rr	{ BEGIN ISOLATION LEVEL REPEATABLE READ; }
@@ -39,44 +46,62 @@ step s2ins	{
 step s2c	{ COMMIT; }
 
 # Violates referential integrity unless we use an up-to-date crosscheck snapshot:
-permutation s1rr s2rr s2ins s1del s2c s1c
+permutation    s1rr s2rr s2ins s1del s2c s1c
+permutation s0 s1rr s2rr s2ins s1del s2c s1c
 
 # Raises a can't-serialize exception
 # when the INSERT trigger does SELECT FOR KEY SHARE:
-permutation s1rr s2rr s1del s2ins s1c s2c
+permutation    s1rr s2rr s1del s2ins s1c s2c
+permutation s0 s1rr s2rr s1del s2ins s1c s2c
 
 # Test the same scenarios in READ COMMITTED:
 # A crosscheck snapshot is not required here.
-permutation s1rc s2rc s2ins s1del s2c s1c
-permutation s1rc s2rc s1del s2ins s1c s2c
+permutation    s1rc s2rc s2ins s1del s2c s1c
+permutation s0 s1rc s2rc s2ins s1del s2c s1c
+permutation    s1rc s2rc s1del s2ins s1c s2c
+permutation s0 s1rc s2rc s1del s2ins s1c s2c
 
 # Test the same scenarios in SERIALIZABLE:
 # We should report the FK violation:
-permutation s1ser s2ser s2ins s1del s2c s1c
+permutation    s1ser s2ser s2ins s1del s2c s1c
+permutation s0 s1ser s2ser s2ins s1del s2c s1c
 # We raise a concurrent update error
 # which is good enough:
-permutation s1ser s2ser s1del s2ins s1c s2c
+permutation    s1ser s2ser s1del s2ins s1c s2c
+permutation s0 s1ser s2ser s1del s2ins s1c s2c
 
 # Also check updating the valid time (without violating RI):
 
 # ...with READ COMMITTED:
-permutation s1rc s2rc s2ins s1upok s2c s1c
-permutation s1rc s2rc s1upok s2ins s1c s2c
+permutation    s1rc s2rc s2ins s1upok s2c s1c
+permutation s0 s1rc s2rc s2ins s1upok s2c s1c
+permutation    s1rc s2rc s1upok s2ins s1c s2c
+permutation s0 s1rc s2rc s1upok s2ins s1c s2c
 # ...with REPEATABLE READ:
-permutation s1rr s2rr s2ins s1upok s2c s1c
-permutation s1rr s2rr s1upok s2ins s1c s2c
+permutation    s1rr s2rr s2ins s1upok s2c s1c
+permutation s0 s1rr s2rr s2ins s1upok s2c s1c
+permutation    s1rr s2rr s1upok s2ins s1c s2c
+permutation s0 s1rr s2rr s1upok s2ins s1c s2c
 # ...with SERIALIZABLE:
-permutation s1ser s2ser s2ins s1upok s2c s1c
-permutation s1ser s2ser s1upok s2ins s1c s2c
+permutation    s1ser s2ser s2ins s1upok s2c s1c
+permutation s0 s1ser s2ser s2ins s1upok s2c s1c
+permutation    s1ser s2ser s1upok s2ins s1c s2c
+permutation s0 s1ser s2ser s1upok s2ins s1c s2c
 
 # Also check updating the valid time (while violating RI):
 
 # ...with READ COMMITTED:
-permutation s1rc s2rc s2ins s1upbad s2c s1c
-permutation s1rc s2rc s1upbad s2ins s1c s2c
+permutation    s1rc s2rc s2ins s1upbad s2c s1c
+permutation s0 s1rc s2rc s2ins s1upbad s2c s1c
+permutation    s1rc s2rc s1upbad s2ins s1c s2c
+permutation s0 s1rc s2rc s1upbad s2ins s1c s2c
 # ...with REPEATABLE READ:
-permutation s1rr s2rr s2ins s1upbad s2c s1c
-permutation s1rr s2rr s1upbad s2ins s1c s2c
+permutation    s1rr s2rr s2ins s1upbad s2c s1c
+permutation s0 s1rr s2rr s2ins s1upbad s2c s1c
+permutation    s1rr s2rr s1upbad s2ins s1c s2c
+permutation s0 s1rr s2rr s1upbad s2ins s1c s2c
 # ...with SERIALIZABLE:
-permutation s1ser s2ser s2ins s1upbad s2c s1c
-permutation s1ser s2ser s1upbad s2ins s1c s2c
+permutation    s1ser s2ser s2ins s1upbad s2c s1c
+permutation s0 s1ser s2ser s2ins s1upbad s2c s1c
+permutation    s1ser s2ser s1upbad s2ins s1c s2c
+permutation s0 s1ser s2ser s1upbad s2ins s1c s2c

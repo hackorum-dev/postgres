@@ -407,6 +407,7 @@ static bool ATExecAlterFKConstrEnforceability(List **wqueue, ATAlterConstraint *
 											  HeapTuple contuple, LOCKMODE lockmode,
 											  Oid ReferencedParentDelTrigger,
 											  Oid ReferencedParentUpdTrigger,
+											  Oid ReferencedParentLckTrigger,
 											  Oid ReferencingParentInsTrigger,
 											  Oid ReferencingParentUpdTrigger);
 static bool ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
@@ -430,6 +431,7 @@ static void AlterFKConstrEnforceabilityRecurse(List **wqueue, ATAlterConstraint 
 											   HeapTuple contuple, LOCKMODE lockmode,
 											   Oid ReferencedParentDelTrigger,
 											   Oid ReferencedParentUpdTrigger,
+											   Oid ReferencedParentLckTrigger,
 											   Oid ReferencingParentInsTrigger,
 											   Oid ReferencingParentUpdTrigger);
 static void AlterCheckConstrEnforceabilityRecurse(List **wqueue, ATAlterConstraint *cmdcon,
@@ -612,7 +614,7 @@ static void addFkRecurseReferenced(Constraint *fkconstraint,
 								   int numfkdelsetcols, int16 *fkdelsetcols,
 								   bool old_check_ok,
 								   Oid parentDelTrigger, Oid parentUpdTrigger,
-								   bool with_period);
+								   Oid parentLckTrigger, bool with_period);
 static void addFkRecurseReferencing(List **wqueue, Constraint *fkconstraint,
 									Relation rel, Relation pkrel, Oid indexOid, Oid parentConstr,
 									int numfks, int16 *pkattnum, int16 *fkattnum,
@@ -635,7 +637,9 @@ static void createForeignKeyActionTriggers(Oid myRelOid, Oid refRelOid,
 										   Constraint *fkconstraint, Oid constraintOid,
 										   Oid indexOid,
 										   Oid parentDelTrigger, Oid parentUpdTrigger,
-										   Oid *deleteTrigOid, Oid *updateTrigOid);
+										   Oid parentLckTrigger,
+										   Oid *deleteTrigOid, Oid *updateTrigOid,
+										   Oid *lockTrigOid);
 static bool tryAttachPartitionForeignKey(List **wqueue,
 										 ForeignKeyCacheInfo *fk,
 										 Relation partition,
@@ -656,7 +660,8 @@ static void DropForeignKeyConstraintTriggers(Relation trigrel, Oid conoid,
 static void GetForeignKeyActionTriggers(Relation trigrel,
 										Oid conoid, Oid confrelid, Oid conrelid,
 										Oid *deleteTriggerOid,
-										Oid *updateTriggerOid);
+										Oid *updateTriggerOid,
+										Oid *lockTriggerOid);
 static void GetForeignKeyCheckTriggers(Relation trigrel,
 									   Oid conoid, Oid confrelid, Oid conrelid,
 									   Oid *insertTriggerOid,
@@ -749,6 +754,7 @@ static ObjectAddress ATExecAttachPartition(List **wqueue, Relation rel,
 										   PartitionCmd *cmd,
 										   AlterTableUtilityContext *context);
 static void AttachPartitionEnsureIndexes(List **wqueue, Relation rel, Relation attachrel);
+static void AttachPartitionCheckLockKeyIndexFKs(Relation attachrel);
 static void QueuePartitionConstraintValidation(List **wqueue, Relation scanrel,
 											   List *partConstraint,
 											   bool validate_default);
@@ -10812,6 +10818,21 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 				 errmsg("referenced relation \"%s\" is not a table",
 						RelationGetRelationName(pkrel))));
 
+	/*
+	 * LOCK KEY INDEX relies on the referenced side taking its constraint lock
+	 * in a BEFORE STATEMENT trigger.  Statement triggers only fire on the
+	 * table named in the statement, so DML that reaches a referenced
+	 * partition through one of its ancestors wouldn't fire the trigger, and
+	 * so wouldn't take the lock.  Enforce that the constraint must reference
+	 * the root partition of a hierarchy to avoid this issue.
+	 */
+	if (fkconstraint->fk_lockkeyindex && pkrel->rd_rel->relispartition)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("foreign key with LOCK KEY INDEX cannot reference partition \"%s\"",
+						RelationGetRelationName(pkrel)),
+				 errhint("Reference the table's root partition instead, or use LOCK ROWS.")));
+
 	if (IsConflictLogTableClass(pkrel->rd_rel))
 		ereport(ERROR,
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
@@ -11308,7 +11329,7 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 						   fkdelsetcols,
 						   old_check_ok,
 						   InvalidOid, InvalidOid,
-						   with_period);
+						   InvalidOid, with_period);
 
 	/* Lastly create the check triggers at the referencing side and recurse */
 	addFkRecurseReferencing(wqueue, fkconstraint, rel, pkrel,
@@ -11507,6 +11528,7 @@ addFkConstraint(addFkConstraintSides fkside,
 									  numfks,
 									  fkconstraint->fk_upd_action,
 									  fkconstraint->fk_del_action,
+									  fkconstraint->fk_lockkeyindex,
 									  fkdelsetcols,
 									  numfkdelsetcols,
 									  fkconstraint->fk_matchtype,
@@ -11606,10 +11628,11 @@ addFkRecurseReferenced(Constraint *fkconstraint, Relation rel,
 					   int numfkdelsetcols, int16 *fkdelsetcols,
 					   bool old_check_ok,
 					   Oid parentDelTrigger, Oid parentUpdTrigger,
-					   bool with_period)
+					   Oid parentLckTrigger, bool with_period)
 {
 	Oid			deleteTriggerOid = InvalidOid,
-				updateTriggerOid = InvalidOid;
+				updateTriggerOid = InvalidOid,
+				lockTriggerOid = InvalidOid;
 
 	Assert(CheckRelationLockedByMe(pkrel, ShareRowExclusiveLock, true));
 	Assert(CheckRelationLockedByMe(rel, ShareRowExclusiveLock, true));
@@ -11624,7 +11647,9 @@ addFkRecurseReferenced(Constraint *fkconstraint, Relation rel,
 									   fkconstraint,
 									   parentConstr, indexOid,
 									   parentDelTrigger, parentUpdTrigger,
-									   &deleteTriggerOid, &updateTriggerOid);
+									   parentLckTrigger,
+									   &deleteTriggerOid, &updateTriggerOid,
+									   &lockTriggerOid);
 
 	/*
 	 * If the referenced table is partitioned, recurse on ourselves to handle
@@ -11684,7 +11709,7 @@ addFkRecurseReferenced(Constraint *fkconstraint, Relation rel,
 								   numfkdelsetcols, fkdelsetcols,
 								   old_check_ok,
 								   deleteTriggerOid, updateTriggerOid,
-								   with_period);
+								   lockTriggerOid, with_period);
 
 			/* Done -- clean up (but keep the lock) */
 			table_close(partRel, NoLock);
@@ -12017,7 +12042,8 @@ CloneFkReferenced(Relation parentRel, Relation partitionRel)
 		Constraint *fkconstraint;
 		ObjectAddress address;
 		Oid			deleteTriggerOid = InvalidOid,
-					updateTriggerOid = InvalidOid;
+					updateTriggerOid = InvalidOid,
+					lockTriggerOid = InvalidOid;
 
 		tuple = SearchSysCache1(CONSTROID, ObjectIdGetDatum(constrOid));
 		if (!HeapTupleIsValid(tuple))
@@ -12063,6 +12089,7 @@ CloneFkReferenced(Relation parentRel, Relation partitionRel)
 		fkconstraint->fk_matchtype = constrForm->confmatchtype;
 		fkconstraint->fk_upd_action = constrForm->confupdtype;
 		fkconstraint->fk_del_action = constrForm->confdeltype;
+		fkconstraint->fk_lockkeyindex = constrForm->conflockkeyindex;
 		fkconstraint->fk_del_set_cols = NIL;
 		fkconstraint->old_conpfeqop = NIL;
 		fkconstraint->old_pktable_oid = InvalidOid;
@@ -12099,7 +12126,8 @@ CloneFkReferenced(Relation parentRel, Relation partitionRel)
 		if (constrForm->conenforced)
 			GetForeignKeyActionTriggers(trigrel, constrOid,
 										constrForm->confrelid, constrForm->conrelid,
-										&deleteTriggerOid, &updateTriggerOid);
+										&deleteTriggerOid, &updateTriggerOid,
+										&lockTriggerOid);
 
 		/* Add this constraint ... */
 		address = addFkConstraint(addFkReferencedSide,
@@ -12126,6 +12154,7 @@ CloneFkReferenced(Relation parentRel, Relation partitionRel)
 							   true,
 							   deleteTriggerOid,
 							   updateTriggerOid,
+							   lockTriggerOid,
 							   constrForm->conperiod);
 
 		table_close(fkRel, NoLock);
@@ -12326,6 +12355,7 @@ CloneFkReferencing(List **wqueue, Relation parentRel, Relation partRel)
 		fkconstraint->fk_matchtype = constrForm->confmatchtype;
 		fkconstraint->fk_upd_action = constrForm->confupdtype;
 		fkconstraint->fk_del_action = constrForm->confdeltype;
+		fkconstraint->fk_lockkeyindex = constrForm->conflockkeyindex;
 		fkconstraint->fk_del_set_cols = NIL;
 		fkconstraint->old_conpfeqop = NIL;
 		fkconstraint->old_pktable_oid = InvalidOid;
@@ -12466,7 +12496,8 @@ tryAttachPartitionForeignKey(List **wqueue,
 		partConstr->condeferred != parentConstr->condeferred ||
 		partConstr->confupdtype != parentConstr->confupdtype ||
 		partConstr->confdeltype != parentConstr->confdeltype ||
-		partConstr->confmatchtype != parentConstr->confmatchtype)
+		partConstr->confmatchtype != parentConstr->confmatchtype ||
+		partConstr->conflockkeyindex != parentConstr->conflockkeyindex)
 	{
 		ReleaseSysCache(parentConstrTup);
 		ReleaseSysCache(partcontup);
@@ -12743,7 +12774,8 @@ DropForeignKeyConstraintTriggers(Relation trigrel, Oid conoid, Oid confrelid,
 			   trgform->tgfoid == F_RI_FKEY_SETDEFAULT_DEL ||
 			   trgform->tgfoid == F_RI_FKEY_SETDEFAULT_UPD ||
 			   trgform->tgfoid == F_RI_FKEY_NOACTION_DEL ||
-			   trgform->tgfoid == F_RI_FKEY_NOACTION_UPD);
+			   trgform->tgfoid == F_RI_FKEY_NOACTION_UPD ||
+			   trgform->tgfoid == F_RI_FKEY_ACTION_LOCK);
 
 		/*
 		 * The constraint is originally set up to contain this trigger as an
@@ -12776,13 +12808,15 @@ static void
 GetForeignKeyActionTriggers(Relation trigrel,
 							Oid conoid, Oid confrelid, Oid conrelid,
 							Oid *deleteTriggerOid,
-							Oid *updateTriggerOid)
+							Oid *updateTriggerOid,
+							Oid *lockTriggerOid)
 {
 	ScanKeyData key;
 	SysScanDesc scan;
 	HeapTuple	trigtup;
 
-	*deleteTriggerOid = *updateTriggerOid = InvalidOid;
+	/* The lock trigger only exists for LOCK KEY INDEX foreign keys. */
+	*deleteTriggerOid = *updateTriggerOid = *lockTriggerOid = InvalidOid;
 	ScanKeyInit(&key,
 				Anum_pg_trigger_tgconstraint,
 				BTEqualStrategyNumber, F_OIDEQ,
@@ -12801,19 +12835,30 @@ GetForeignKeyActionTriggers(Relation trigrel,
 		/* Only ever look at "action" triggers on the PK side. */
 		if (RI_FKey_trigger_type(trgform->tgfoid) != RI_TRIGGER_PK)
 			continue;
-		if (TRIGGER_FOR_DELETE(trgform->tgtype))
+
+		if (TRIGGER_FOR_BEFORE(trgform->tgtype))
+		{
+			Assert(*lockTriggerOid == InvalidOid);
+			Assert(TRIGGER_FOR_DELETE(trgform->tgtype));
+			Assert(TRIGGER_FOR_UPDATE(trgform->tgtype));
+			*lockTriggerOid = trgform->oid;
+		}
+		else if (TRIGGER_FOR_DELETE(trgform->tgtype))
 		{
 			Assert(*deleteTriggerOid == InvalidOid);
+			Assert(TRIGGER_FOR_AFTER(trgform->tgtype));
 			*deleteTriggerOid = trgform->oid;
 		}
 		else if (TRIGGER_FOR_UPDATE(trgform->tgtype))
 		{
 			Assert(*updateTriggerOid == InvalidOid);
+			Assert(TRIGGER_FOR_AFTER(trgform->tgtype));
 			*updateTriggerOid = trgform->oid;
 		}
 #ifndef USE_ASSERT_CHECKING
 		/* In an assert-enabled build, continue looking to find duplicates */
-		if (OidIsValid(*deleteTriggerOid) && OidIsValid(*updateTriggerOid))
+		if (OidIsValid(*deleteTriggerOid) && OidIsValid(*updateTriggerOid) &&
+			OidIsValid(*lockTriggerOid))
 			break;
 #endif
 	}
@@ -13082,7 +13127,8 @@ ATExecAlterConstraintInternal(List **wqueue, ATAlterConstraint *cmdcon,
 														currcon->confrelid,
 														contuple, lockmode,
 														InvalidOid, InvalidOid,
-														InvalidOid, InvalidOid);
+														InvalidOid, InvalidOid,
+														InvalidOid);
 		else if (currcon->contype == CONSTRAINT_CHECK)
 			changed = ATExecAlterCheckConstrEnforceability(wqueue, cmdcon, conrel,
 														   contuple, recurse, false,
@@ -13135,6 +13181,7 @@ ATExecAlterFKConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 								  HeapTuple contuple, LOCKMODE lockmode,
 								  Oid ReferencedParentDelTrigger,
 								  Oid ReferencedParentUpdTrigger,
+								  Oid ReferencedParentLckTrigger,
 								  Oid ReferencingParentInsTrigger,
 								  Oid ReferencingParentUpdTrigger)
 {
@@ -13175,7 +13222,7 @@ ATExecAlterFKConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 			AlterFKConstrEnforceabilityRecurse(wqueue, cmdcon, conrel, tgrel,
 											   fkrelid, pkrelid, contuple,
 											   lockmode, InvalidOid, InvalidOid,
-											   InvalidOid, InvalidOid);
+											   InvalidOid, InvalidOid, InvalidOid);
 
 		/* Drop all the triggers */
 		DropForeignKeyConstraintTriggers(tgrel, conoid, InvalidOid, InvalidOid);
@@ -13184,6 +13231,7 @@ ATExecAlterFKConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 	{
 		Oid			ReferencedDelTriggerOid = InvalidOid,
 					ReferencedUpdTriggerOid = InvalidOid,
+					ReferencedLckTriggerOid = InvalidOid,
 					ReferencingInsTriggerOid = InvalidOid,
 					ReferencingUpdTriggerOid = InvalidOid;
 
@@ -13194,6 +13242,7 @@ ATExecAlterFKConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 		fkconstraint->fk_matchtype = currcon->confmatchtype;
 		fkconstraint->fk_upd_action = currcon->confupdtype;
 		fkconstraint->fk_del_action = currcon->confdeltype;
+		fkconstraint->fk_lockkeyindex = currcon->conflockkeyindex;
 		fkconstraint->deferrable = currcon->condeferrable;
 		fkconstraint->initdeferred = currcon->condeferred;
 
@@ -13206,8 +13255,10 @@ ATExecAlterFKConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 										   currcon->conindid,
 										   ReferencedParentDelTrigger,
 										   ReferencedParentUpdTrigger,
+										   ReferencedParentLckTrigger,
 										   &ReferencedDelTriggerOid,
-										   &ReferencedUpdTriggerOid);
+										   &ReferencedUpdTriggerOid,
+										   &ReferencedLckTriggerOid);
 
 		/* Create referencing triggers */
 		if (currcon->confrelid == pkrelid)
@@ -13258,6 +13309,7 @@ ATExecAlterFKConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 											   lockmode,
 											   ReferencedDelTriggerOid,
 											   ReferencedUpdTriggerOid,
+											   ReferencedLckTriggerOid,
 											   ReferencingInsTriggerOid,
 											   ReferencingUpdTriggerOid);
 	}
@@ -13872,6 +13924,7 @@ AlterFKConstrEnforceabilityRecurse(List **wqueue, ATAlterConstraint *cmdcon,
 								   HeapTuple contuple, LOCKMODE lockmode,
 								   Oid ReferencedParentDelTrigger,
 								   Oid ReferencedParentUpdTrigger,
+								   Oid ReferencedParentLckTrigger,
 								   Oid ReferencingParentInsTrigger,
 								   Oid ReferencingParentUpdTrigger)
 {
@@ -13897,6 +13950,7 @@ AlterFKConstrEnforceabilityRecurse(List **wqueue, ATAlterConstraint *cmdcon,
 										  pkrelid, childtup, lockmode,
 										  ReferencedParentDelTrigger,
 										  ReferencedParentUpdTrigger,
+										  ReferencedParentLckTrigger,
 										  ReferencingParentInsTrigger,
 										  ReferencingParentUpdTrigger);
 
@@ -14955,6 +15009,65 @@ CreateFKCheckTrigger(Oid myRelOid, Oid refRelOid, Constraint *fkconstraint,
 }
 
 /*
+ * CreateFKLockIdxTrigger
+ *		Creates the referenced-side trigger that locks the FK constraint for
+ *		LOCK KEY INDEX foreign keys.  The referencing side takes its lock in
+ *		RI_FKey_check() itself, so it doesn't need a trigger.
+ *
+ * Returns the OID of the so created trigger.
+ */
+static Oid
+CreateFKLockConTrigger(Oid refRelOid, Oid myRelOid, Constraint *fkconstraint,
+					   Oid constraintOid, Oid indexOid, Oid parentTrigOid)
+{
+	ObjectAddress trigAddress;
+	CreateTrigStmt *fk_trigger;
+
+	fk_trigger = makeNode(CreateTrigStmt);
+	fk_trigger->replace = false;
+	fk_trigger->isconstraint = true;
+	fk_trigger->relation = NULL;
+
+	/*
+	 * This takes a SHARE ROW EXCLUSIVE lock for UPDATE/DELETE on the PK side.
+	 * It must be taken before any PK row is touched, so it can't be done in a
+	 * row-level trigger: BEFORE ROW triggers fire after the row has been
+	 * locked, which could deadlock against a referencing transaction that
+	 * holds its ROW EXCLUSIVE lock and waits for that row.
+	 */
+	fk_trigger->trigname = "RI_ConstraintTrigger_a";
+	fk_trigger->funcname = SystemFuncName("RI_FKey_Action_lock");
+	fk_trigger->events = TRIGGER_TYPE_UPDATE | TRIGGER_TYPE_DELETE;
+
+	fk_trigger->args = NIL;
+	fk_trigger->row = false;
+	fk_trigger->timing = TRIGGER_TYPE_BEFORE;
+
+	/*
+	 * XXX:  We can't do column filtering, because BEFORE ... FOR EACH ROW
+	 * -triggers may update columns not mentioned in the update statement.
+	 * UPDATE column triggers only fire when their column is directly
+	 * mentioned, or if the trigger column is a generated column that depends
+	 * on a columns directly updated by the statement.
+	 */
+	fk_trigger->columns = NIL;
+	fk_trigger->whenClause = NULL;
+	fk_trigger->transitionRels = NIL;
+	fk_trigger->deferrable = false;
+	fk_trigger->initdeferred = false;
+	fk_trigger->constrrel = NULL;
+
+	trigAddress = CreateTrigger(fk_trigger, NULL, refRelOid, myRelOid,
+								constraintOid, indexOid, InvalidOid,
+								parentTrigOid, NULL, true, false);
+
+	/* Make changes-so-far visible */
+	CommandCounterIncrement();
+
+	return trigAddress.objectId;
+}
+
+/*
  * createForeignKeyActionTriggers
  *		Create the referenced-side "action" triggers that implement a foreign
  *		key.
@@ -14965,8 +15078,8 @@ CreateFKCheckTrigger(Oid myRelOid, Oid refRelOid, Constraint *fkconstraint,
 static void
 createForeignKeyActionTriggers(Oid myRelOid, Oid refRelOid, Constraint *fkconstraint,
 							   Oid constraintOid, Oid indexOid,
-							   Oid parentDelTrigger, Oid parentUpdTrigger,
-							   Oid *deleteTrigOid, Oid *updateTrigOid)
+							   Oid parentDelTrigger, Oid parentUpdTrigger, Oid parentLckTrigger,
+							   Oid *deleteTrigOid, Oid *updateTrigOid, Oid *lockTrigOid)
 {
 	CreateTrigStmt *fk_trigger;
 	ObjectAddress trigAddress;
@@ -15087,6 +15200,22 @@ createForeignKeyActionTriggers(Oid myRelOid, Oid refRelOid, Constraint *fkconstr
 								parentUpdTrigger, NULL, true, false);
 	if (updateTrigOid)
 		*updateTrigOid = trigAddress.objectId;
+
+	if (fkconstraint->fk_lockkeyindex)
+	{
+		Oid			trigOid;
+
+		/* Make changes-so-far visible */
+		CommandCounterIncrement();
+
+		/* Note: The order of refRelOid/myRelOid is correct here. */
+		trigOid = CreateFKLockConTrigger(refRelOid, myRelOid, fkconstraint,
+										 constraintOid, indexOid,
+										 parentLckTrigger);
+
+		if (lockTrigOid)
+			*lockTrigOid = trigOid;
+	}
 }
 
 /*
@@ -21635,6 +21764,48 @@ QueuePartitionConstraintValidation(List **wqueue, Relation scanrel,
 }
 
 /*
+ * AttachPartitionCheckLockKeyIndexFKs
+ *		Refuse to attach a table that is referenced by a LOCK KEY INDEX
+ *		foreign key.
+ *
+ * Such foreign keys may not reference a partition; see
+ * ATAddForeignKeyConstraint().  Attaching the referenced table would turn it
+ * into one.
+ */
+static void
+AttachPartitionCheckLockKeyIndexFKs(Relation attachrel)
+{
+	Relation	pg_constraint;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tuple;
+
+	pg_constraint = table_open(ConstraintRelationId, AccessShareLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_constraint_confrelid, BTEqualStrategyNumber,
+				F_OIDEQ, ObjectIdGetDatum(RelationGetRelid(attachrel)));
+	ScanKeyInit(&key[1],
+				Anum_pg_constraint_contype, BTEqualStrategyNumber,
+				F_CHAREQ, CharGetDatum(CONSTRAINT_FOREIGN));
+	/* This is a seqscan, as we don't have a usable index ... */
+	scan = systable_beginscan(pg_constraint, InvalidOid, true,
+							  NULL, 2, key);
+	while ((tuple = systable_getnext(scan)) != NULL)
+	{
+		Form_pg_constraint constrForm = (Form_pg_constraint) GETSTRUCT(tuple);
+
+		if (constrForm->conflockkeyindex)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot attach table \"%s\" as a partition because it is referenced by foreign key \"%s\" with LOCK KEY INDEX",
+							RelationGetRelationName(attachrel),
+							NameStr(constrForm->conname))));
+	}
+	systable_endscan(scan);
+	table_close(pg_constraint, AccessShareLock);
+}
+
+/*
  * ALTER TABLE <name> ATTACH PARTITION <partition-name> FOR VALUES
  *
  * Return the address of the newly attached partition.
@@ -21817,6 +21988,9 @@ ATExecAttachPartition(List **wqueue, Relation rel, PartitionCmd *cmd,
 		ereport(ERROR,
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 				 errmsg("cannot attach temporary relation of another session as partition")));
+
+	/* LOCK KEY INDEX foreign keys may not reference a partition */
+	AttachPartitionCheckLockKeyIndexFKs(attachrel);
 
 	/*
 	 * Check if attachrel has any identity columns or any columns that aren't
@@ -22662,6 +22836,7 @@ DetachPartitionFinalize(Relation rel, Relation partRel, bool concurrent,
 			fkconstraint->fk_matchtype = conform->confmatchtype;
 			fkconstraint->fk_upd_action = conform->confupdtype;
 			fkconstraint->fk_del_action = conform->confdeltype;
+			fkconstraint->fk_lockkeyindex = conform->conflockkeyindex;
 			fkconstraint->fk_del_set_cols = NIL;
 			fkconstraint->old_conpfeqop = NIL;
 			fkconstraint->old_pktable_oid = InvalidOid;
@@ -22695,7 +22870,7 @@ DetachPartitionFinalize(Relation rel, Relation partRel, bool concurrent,
 								   confdelsetcols,
 								   true,
 								   InvalidOid, InvalidOid,
-								   conform->conperiod);
+								   InvalidOid, conform->conperiod);
 			table_close(refdRel, NoLock);	/* keep lock till end of xact */
 		}
 

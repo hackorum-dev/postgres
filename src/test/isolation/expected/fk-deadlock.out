@@ -1,6 +1,18 @@
-Parsed test spec with 2 sessions
+Parsed test spec with 3 sessions
 
 starting permutation: s1i s1u s1c s2i s2u s2c
+step s1i: INSERT INTO child VALUES (1, 1);
+step s1u: UPDATE parent SET aux = 'bar';
+step s1c: COMMIT;
+step s2i: INSERT INTO child VALUES (2, 1);
+step s2u: UPDATE parent SET aux = 'baz';
+step s2c: COMMIT;
+
+starting permutation: s0 s1i s1u s1c s2i s2u s2c
+step s0: 
+  ALTER TABLE child DROP CONSTRAINT child_parent_key_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_key_fkey FOREIGN KEY (parent_key) REFERENCES parent LOCK KEY INDEX;
+
 step s1i: INSERT INTO child VALUES (1, 1);
 step s1u: UPDATE parent SET aux = 'bar';
 step s1c: COMMIT;
@@ -13,6 +25,19 @@ step s1i: INSERT INTO child VALUES (1, 1);
 step s1u: UPDATE parent SET aux = 'bar';
 step s2i: INSERT INTO child VALUES (2, 1);
 step s1c: COMMIT;
+step s2u: UPDATE parent SET aux = 'baz';
+step s2c: COMMIT;
+
+starting permutation: s0 s1i s1u s2i s1c s2u s2c
+step s0: 
+  ALTER TABLE child DROP CONSTRAINT child_parent_key_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_key_fkey FOREIGN KEY (parent_key) REFERENCES parent LOCK KEY INDEX;
+
+step s1i: INSERT INTO child VALUES (1, 1);
+step s1u: UPDATE parent SET aux = 'bar';
+step s2i: INSERT INTO child VALUES (2, 1); <waiting ...>
+step s1c: COMMIT;
+step s2i: <... completed>
 step s2u: UPDATE parent SET aux = 'baz';
 step s2c: COMMIT;
 
@@ -42,6 +67,20 @@ step s1c: COMMIT;
 step s2u: <... completed>
 step s2c: COMMIT;
 
+starting permutation: s0 s1i s2i s1u s2u s1c s2c
+step s0: 
+  ALTER TABLE child DROP CONSTRAINT child_parent_key_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_key_fkey FOREIGN KEY (parent_key) REFERENCES parent LOCK KEY INDEX;
+
+step s1i: INSERT INTO child VALUES (1, 1);
+step s2i: INSERT INTO child VALUES (2, 1);
+step s1u: UPDATE parent SET aux = 'bar'; <waiting ...>
+step s2u: UPDATE parent SET aux = 'baz';
+ERROR:  deadlock detected
+step s1u: <... completed>
+step s1c: COMMIT;
+step s2c: COMMIT;
+
 starting permutation: s1i s2i s2u s1u s2c s1c
 step s1i: INSERT INTO child VALUES (1, 1);
 step s2i: INSERT INTO child VALUES (2, 1);
@@ -49,6 +88,20 @@ step s2u: UPDATE parent SET aux = 'baz';
 step s1u: UPDATE parent SET aux = 'bar'; <waiting ...>
 step s2c: COMMIT;
 step s1u: <... completed>
+step s1c: COMMIT;
+
+starting permutation: s0 s1i s2i s2u s1u s2c s1c
+step s0: 
+  ALTER TABLE child DROP CONSTRAINT child_parent_key_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_key_fkey FOREIGN KEY (parent_key) REFERENCES parent LOCK KEY INDEX;
+
+step s1i: INSERT INTO child VALUES (1, 1);
+step s2i: INSERT INTO child VALUES (2, 1);
+step s2u: UPDATE parent SET aux = 'baz'; <waiting ...>
+step s1u: UPDATE parent SET aux = 'bar';
+ERROR:  deadlock detected
+step s2u: <... completed>
+step s2c: COMMIT;
 step s1c: COMMIT;
 
 starting permutation: s1i s2i s2u s2c s1u s1c
@@ -76,6 +129,20 @@ step s1c: COMMIT;
 step s2u: <... completed>
 step s2c: COMMIT;
 
+starting permutation: s0 s2i s1i s1u s2u s1c s2c
+step s0: 
+  ALTER TABLE child DROP CONSTRAINT child_parent_key_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_key_fkey FOREIGN KEY (parent_key) REFERENCES parent LOCK KEY INDEX;
+
+step s2i: INSERT INTO child VALUES (2, 1);
+step s1i: INSERT INTO child VALUES (1, 1);
+step s1u: UPDATE parent SET aux = 'bar'; <waiting ...>
+step s2u: UPDATE parent SET aux = 'baz';
+ERROR:  deadlock detected
+step s1u: <... completed>
+step s1c: COMMIT;
+step s2c: COMMIT;
+
 starting permutation: s2i s1i s2u s1u s2c s1c
 step s2i: INSERT INTO child VALUES (2, 1);
 step s1i: INSERT INTO child VALUES (1, 1);
@@ -83,6 +150,20 @@ step s2u: UPDATE parent SET aux = 'baz';
 step s1u: UPDATE parent SET aux = 'bar'; <waiting ...>
 step s2c: COMMIT;
 step s1u: <... completed>
+step s1c: COMMIT;
+
+starting permutation: s0 s2i s1i s2u s1u s2c s1c
+step s0: 
+  ALTER TABLE child DROP CONSTRAINT child_parent_key_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_key_fkey FOREIGN KEY (parent_key) REFERENCES parent LOCK KEY INDEX;
+
+step s2i: INSERT INTO child VALUES (2, 1);
+step s1i: INSERT INTO child VALUES (1, 1);
+step s2u: UPDATE parent SET aux = 'baz'; <waiting ...>
+step s1u: UPDATE parent SET aux = 'bar';
+ERROR:  deadlock detected
+step s2u: <... completed>
+step s2c: COMMIT;
 step s1c: COMMIT;
 
 starting permutation: s2i s1i s2u s2c s1u s1c
@@ -110,7 +191,32 @@ step s2c: COMMIT;
 step s1u: UPDATE parent SET aux = 'bar';
 step s1c: COMMIT;
 
+starting permutation: s0 s2i s2u s1i s2c s1u s1c
+step s0: 
+  ALTER TABLE child DROP CONSTRAINT child_parent_key_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_key_fkey FOREIGN KEY (parent_key) REFERENCES parent LOCK KEY INDEX;
+
+step s2i: INSERT INTO child VALUES (2, 1);
+step s2u: UPDATE parent SET aux = 'baz';
+step s1i: INSERT INTO child VALUES (1, 1); <waiting ...>
+step s2c: COMMIT;
+step s1i: <... completed>
+step s1u: UPDATE parent SET aux = 'bar';
+step s1c: COMMIT;
+
 starting permutation: s2i s2u s2c s1i s1u s1c
+step s2i: INSERT INTO child VALUES (2, 1);
+step s2u: UPDATE parent SET aux = 'baz';
+step s2c: COMMIT;
+step s1i: INSERT INTO child VALUES (1, 1);
+step s1u: UPDATE parent SET aux = 'bar';
+step s1c: COMMIT;
+
+starting permutation: s0 s2i s2u s2c s1i s1u s1c
+step s0: 
+  ALTER TABLE child DROP CONSTRAINT child_parent_key_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_key_fkey FOREIGN KEY (parent_key) REFERENCES parent LOCK KEY INDEX;
+
 step s2i: INSERT INTO child VALUES (2, 1);
 step s2u: UPDATE parent SET aux = 'baz';
 step s2c: COMMIT;

@@ -657,7 +657,7 @@ CREATE TABLE FKTABLE (
   tid int, id int,
   fk_id_del_set_null int,
   fk_id_del_set_default int DEFAULT 0,
-  FOREIGN KEY (tid, fk_id_del_set_null) REFERENCES PKTABLE ON DELETE SET NULL (fk_id_del_set_null),
+  FOREIGN KEY (tid, fk_id_del_set_null) REFERENCES PKTABLE LOCK KEY INDEX ON DELETE SET NULL (fk_id_del_set_null),
   -- this tests handling of duplicate entries in SET DEFAULT column list
   FOREIGN KEY (tid, fk_id_del_set_default) REFERENCES PKTABLE ON DELETE SET DEFAULT (fk_id_del_set_default, fk_id_del_set_default)
 );
@@ -3345,3 +3345,20 @@ SAVEPOINT s;
 INSERT INTO ri_fk_io VALUES ('2');	-- fails
 ROLLBACK TO SAVEPOINT s;
 ROLLBACK;
+
+-- LOCK KEY INDEX foreign keys cannot reference a partition
+CREATE TABLE lki_pk (a int PRIMARY KEY) PARTITION BY LIST (a);
+CREATE TABLE lki_pk1 PARTITION OF lki_pk FOR VALUES IN (1);
+CREATE TABLE lki_fk (a int);
+ALTER TABLE lki_fk ADD FOREIGN KEY (a) REFERENCES lki_pk1 LOCK KEY INDEX;	-- fails
+ALTER TABLE lki_fk ADD FOREIGN KEY (a) REFERENCES lki_pk1 LOCK ROWS;		-- ok
+ALTER TABLE lki_fk ADD FOREIGN KEY (a) REFERENCES lki_pk LOCK KEY INDEX;	-- ok
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+  WHERE conrelid = 'lki_fk'::regclass ORDER BY conname;
+-- a table referenced by such a foreign key cannot become a partition
+CREATE TABLE lki_pk2 (a int PRIMARY KEY);
+CREATE TABLE lki_fk2 (a int REFERENCES lki_pk2 LOCK KEY INDEX);
+ALTER TABLE lki_pk ATTACH PARTITION lki_pk2 FOR VALUES IN (2);	-- fails
+DROP TABLE lki_fk2;
+ALTER TABLE lki_pk ATTACH PARTITION lki_pk2 FOR VALUES IN (2);	-- ok
+DROP TABLE lki_fk, lki_pk;

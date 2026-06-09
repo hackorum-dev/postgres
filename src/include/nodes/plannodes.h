@@ -1560,11 +1560,14 @@ typedef enum RowMarkType
 	ROW_MARK_NOKEYEXCLUSIVE,	/* obtain no-key exclusive tuple lock */
 	ROW_MARK_SHARE,				/* obtain shared tuple lock */
 	ROW_MARK_KEYSHARE,			/* obtain keyshare tuple lock */
+	ROW_MARK_NOLOCK,			/* fetch TID and check it's not updated, don't
+								 * lock it */
 	ROW_MARK_REFERENCE,			/* just fetch the TID, don't lock it */
 	ROW_MARK_COPY,				/* physically copy the row value */
 } RowMarkType;
 
-#define RowMarkRequiresRowShareLock(marktype)  ((marktype) <= ROW_MARK_KEYSHARE)
+/* Needs a RowShareLock on the relation; not share on the row/tuple */
+#define RowMarkRequiresRowShareLock(marktype)  ((marktype) <= ROW_MARK_NOLOCK)
 
 /*
  * PlanRowMark -

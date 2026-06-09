@@ -15,6 +15,13 @@ setup
 
 teardown { DROP TABLE parent, child; }
 
+session s0
+step s0 {
+  ALTER TABLE child DROP CONSTRAINT child_parent_id_fkey;
+  ALTER TABLE child ADD CONSTRAINT child_parent_id_fkey
+    FOREIGN KEY (parent_id) REFERENCES parent LOCK KEY INDEX;
+}
+
 session s1
 step s1rc	{ BEGIN ISOLATION LEVEL READ COMMITTED; }
 step s1rr	{ BEGIN ISOLATION LEVEL REPEATABLE READ; }
@@ -34,32 +41,41 @@ step s2ins2	{ INSERT INTO child VALUES (2, 2); }
 
 # Violates referential integrity unless we use a crosscheck snapshot,
 # which is up-to-date compared with the transaction's snapshot.
-permutation s1rr s2rr s2ins s1del s2c s1c
+permutation    s1rr s2rr s2ins s1del s2c s1c
+permutation s0 s1rr s2rr s2ins s1del s2c s1c
 
 # Raises a can't-serialize exception
 # when the INSERT trigger does SELECT FOR KEY SHARE:
-permutation s1rr s2rr s1del s2ins s1c s2c
+permutation    s1rr s2rr s1del s2ins s1c s2c
+permutation s0 s1rr s2rr s1del s2ins s1c s2c
 
 # Test the same scenarios in READ COMMITTED:
 # A crosscheck snapshot is not required here.
-permutation s1rc s2rc s2ins s1del s2c s1c
-permutation s1rc s2rc s1del s2ins s1c s2c
+permutation    s1rc s2rc s2ins s1del s2c s1c
+permutation s0 s1rc s2rc s2ins s1del s2c s1c
+permutation    s1rc s2rc s1del s2ins s1c s2c
+permutation s0 s1rc s2rc s1del s2ins s1c s2c
 
 # Test the same scenarios in SERIALIZABLE:
 # We should report the FK violation:
-permutation s1ser s2ser s2ins s1del s2c s1c
+permutation    s1ser s2ser s2ins s1del s2c s1c
+permutation s0 s1ser s2ser s2ins s1del s2c s1c
 # We raise a concurrent update error
 # which is good enough:
-permutation s1ser s2ser s1del s2ins s1c s2c
+permutation    s1ser s2ser s1del s2ins s1c s2c
+permutation s0 s1ser s2ser s1del s2ins s1c s2c
 
 # A parent row committed by another transaction after this one took its
 # snapshot.  RI_FKey_check passes detectNewRows = false, so the check runs
 # under the transaction snapshot rather than a current one, and the row is
 # correctly not visible: referencing it is a violation.  Only the parent-side
 # checks need to see rows committed since the snapshot.
-permutation s1rr s2rr s2sel s1ins s1c s2ins2 s2c
-permutation s1ser s2ser s2sel s1ins s1c s2ins2 s2c
+permutation    s1rr s2rr s2sel s1ins s1c s2ins2 s2c
+permutation s0 s1rr s2rr s2sel s1ins s1c s2ins2 s2c
+permutation    s1ser s2ser s2sel s1ins s1c s2ins2 s2c
+permutation s0 s1ser s2ser s2sel s1ins s1c s2ins2 s2c
 
 # The same order in READ COMMITTED, where the check's snapshot is a fresh one
 # and the parent row is visible.
-permutation s1rc s2rc s2sel s1ins s1c s2ins2 s2c
+permutation    s1rc s2rc s2sel s1ins s1c s2ins2 s2c
+permutation s0 s1rc s2rc s2sel s1ins s1c s2ins2 s2c

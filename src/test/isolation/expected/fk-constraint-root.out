@@ -1,0 +1,46 @@
+Parsed test spec with 3 sessions
+
+starting permutation: warm attach_mid begin_writer insert_leaf delete_pk commit_writer
+step warm: INSERT INTO fcr_leaf VALUES (1);
+step attach_mid: ALTER TABLE fcr_parent ATTACH PARTITION fcr_mid FOR VALUES FROM (0) TO (10);
+step begin_writer: BEGIN;
+step insert_leaf: INSERT INTO fcr_leaf VALUES (1);
+step delete_pk: DELETE FROM fcr_pk WHERE id = 1; <waiting ...>
+step commit_writer: COMMIT;
+step delete_pk: <... completed>
+ERROR:  update or delete on table "fcr_pk" violates foreign key constraint "fcr_parent_id_fkey" on table "fcr_parent"
+
+starting permutation: attach_mid warm detach_mid begin_writer insert_leaf delete_pk commit_writer
+step attach_mid: ALTER TABLE fcr_parent ATTACH PARTITION fcr_mid FOR VALUES FROM (0) TO (10);
+step warm: INSERT INTO fcr_leaf VALUES (1);
+step detach_mid: ALTER TABLE fcr_parent DETACH PARTITION fcr_mid;
+step begin_writer: BEGIN;
+step insert_leaf: INSERT INTO fcr_leaf VALUES (1);
+step delete_pk: DELETE FROM fcr_pk WHERE id = 1; <waiting ...>
+step commit_writer: COMMIT;
+step delete_pk: <... completed>
+ERROR:  update or delete on table "fcr_pk" violates foreign key constraint "fcr_mid_id_fkey" on table "fcr_mid"
+
+starting permutation: attach_mid begin_writer insert_leaf detach_mid commit_writer delete_pk
+step attach_mid: ALTER TABLE fcr_parent ATTACH PARTITION fcr_mid FOR VALUES FROM (0) TO (10);
+step begin_writer: BEGIN;
+step insert_leaf: INSERT INTO fcr_leaf VALUES (1);
+step detach_mid: ALTER TABLE fcr_parent DETACH PARTITION fcr_mid; <waiting ...>
+step commit_writer: COMMIT;
+step detach_mid: <... completed>
+step delete_pk: DELETE FROM fcr_pk WHERE id = 1;
+ERROR:  update or delete on table "fcr_pk" violates foreign key constraint "fcr_mid_id_fkey" on table "fcr_mid"
+
+starting permutation: attach_mid warm begin_ddl detach_mid begin_writer insert_leaf commit_ddl delete_pk commit_writer
+step attach_mid: ALTER TABLE fcr_parent ATTACH PARTITION fcr_mid FOR VALUES FROM (0) TO (10);
+step warm: INSERT INTO fcr_leaf VALUES (1);
+step begin_ddl: BEGIN;
+step detach_mid: ALTER TABLE fcr_parent DETACH PARTITION fcr_mid;
+step begin_writer: BEGIN;
+step insert_leaf: INSERT INTO fcr_leaf VALUES (1); <waiting ...>
+step commit_ddl: COMMIT;
+step insert_leaf: <... completed>
+step delete_pk: DELETE FROM fcr_pk WHERE id = 1; <waiting ...>
+step commit_writer: COMMIT;
+step delete_pk: <... completed>
+ERROR:  update or delete on table "fcr_pk" violates foreign key constraint "fcr_mid_id_fkey" on table "fcr_mid"

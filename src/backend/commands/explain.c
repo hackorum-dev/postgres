@@ -4977,6 +4977,9 @@ show_modifytable_info(ModifyTableState *mtstate, List *ancestors,
 				case LCS_NONE:
 					resolution = "SELECT";
 					break;
+				case LCS_FORNOLOCK:
+					resolution = "SELECT FOR NO LOCK";
+					break;
 				case LCS_FORKEYSHARE:
 					resolution = "SELECT FOR KEY SHARE";
 					break;

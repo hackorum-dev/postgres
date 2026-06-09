@@ -955,15 +955,15 @@ CREATE TABLE FKTABLE (
   tid int, id int,
   fk_id_del_set_null int,
   fk_id_del_set_default int DEFAULT 0,
-  FOREIGN KEY (tid, fk_id_del_set_null) REFERENCES PKTABLE ON DELETE SET NULL (fk_id_del_set_null),
+  FOREIGN KEY (tid, fk_id_del_set_null) REFERENCES PKTABLE LOCK KEY INDEX ON DELETE SET NULL (fk_id_del_set_null),
   -- this tests handling of duplicate entries in SET DEFAULT column list
   FOREIGN KEY (tid, fk_id_del_set_default) REFERENCES PKTABLE ON DELETE SET DEFAULT (fk_id_del_set_default, fk_id_del_set_default)
 );
 SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'fktable'::regclass::oid ORDER BY conname COLLATE "C";
-                                                pg_get_constraintdef                                                
---------------------------------------------------------------------------------------------------------------------
+                                                   pg_get_constraintdef                                                   
+--------------------------------------------------------------------------------------------------------------------------
  FOREIGN KEY (tid, fk_id_del_set_default) REFERENCES pktable(tid, id) ON DELETE SET DEFAULT (fk_id_del_set_default)
- FOREIGN KEY (tid, fk_id_del_set_null) REFERENCES pktable(tid, id) ON DELETE SET NULL (fk_id_del_set_null)
+ FOREIGN KEY (tid, fk_id_del_set_null) REFERENCES pktable(tid, id) LOCK KEY INDEX ON DELETE SET NULL (fk_id_del_set_null)
 (2 rows)
 
 INSERT INTO PKTABLE VALUES (1, 0), (1, 1), (1, 2);
@@ -4447,3 +4447,29 @@ ERROR:  insert or update on table "ri_fk_io" violates foreign key constraint "ri
 DETAIL:  Key (a)=(2) is not present in table "ri_pk".
 ROLLBACK TO SAVEPOINT s;
 ROLLBACK;
+-- LOCK KEY INDEX foreign keys cannot reference a partition
+CREATE TABLE lki_pk (a int PRIMARY KEY) PARTITION BY LIST (a);
+CREATE TABLE lki_pk1 PARTITION OF lki_pk FOR VALUES IN (1);
+CREATE TABLE lki_fk (a int);
+ALTER TABLE lki_fk ADD FOREIGN KEY (a) REFERENCES lki_pk1 LOCK KEY INDEX;	-- fails
+ERROR:  foreign key with LOCK KEY INDEX cannot reference partition "lki_pk1"
+HINT:  Reference the table's root partition instead, or use LOCK ROWS.
+ALTER TABLE lki_fk ADD FOREIGN KEY (a) REFERENCES lki_pk1 LOCK ROWS;		-- ok
+ALTER TABLE lki_fk ADD FOREIGN KEY (a) REFERENCES lki_pk LOCK KEY INDEX;	-- ok
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+  WHERE conrelid = 'lki_fk'::regclass ORDER BY conname;
+     conname      |                 pg_get_constraintdef                 
+------------------+------------------------------------------------------
+ lki_fk_a_fkey    | FOREIGN KEY (a) REFERENCES lki_pk1(a)
+ lki_fk_a_fkey1   | FOREIGN KEY (a) REFERENCES lki_pk(a) LOCK KEY INDEX
+ lki_fk_a_fkey1_1 | FOREIGN KEY (a) REFERENCES lki_pk1(a) LOCK KEY INDEX
+(3 rows)
+
+-- a table referenced by such a foreign key cannot become a partition
+CREATE TABLE lki_pk2 (a int PRIMARY KEY);
+CREATE TABLE lki_fk2 (a int REFERENCES lki_pk2 LOCK KEY INDEX);
+ALTER TABLE lki_pk ATTACH PARTITION lki_pk2 FOR VALUES IN (2);	-- fails
+ERROR:  cannot attach table "lki_pk2" as a partition because it is referenced by foreign key "lki_fk2_a_fkey" with LOCK KEY INDEX
+DROP TABLE lki_fk2;
+ALTER TABLE lki_pk ATTACH PARTITION lki_pk2 FOR VALUES IN (2);	-- ok
+DROP TABLE lki_fk, lki_pk;

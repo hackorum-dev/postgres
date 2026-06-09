@@ -1592,6 +1592,7 @@ deparseLockingClause(deparse_expr_cxt *context)
 				switch (rc->strength)
 				{
 					case LCS_NONE:
+					case LCS_FORNOLOCK:
 						/* No locking needed */
 						break;
 					case LCS_FORKEYSHARE:

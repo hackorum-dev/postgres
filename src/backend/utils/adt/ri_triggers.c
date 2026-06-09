@@ -46,6 +46,7 @@
 #include "miscadmin.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_relation.h"
+#include "storage/lmgr.h"
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -135,6 +136,7 @@ typedef struct RI_ConstraintInfo
 	Oid			fk_relid;		/* referencing relation */
 	char		confupdtype;	/* foreign key's ON UPDATE action */
 	char		confdeltype;	/* foreign key's ON DELETE action */
+	bool		conflockkeyindex;	/* foreign key's marked LOCK KEY INDEX */
 	int			ndelsetcols;	/* number of columns referenced in ON DELETE
 								 * SET clause */
 	int16		confdelsetcols[RI_MAX_NUMKEYS]; /* attnums of cols to set on
@@ -308,7 +310,7 @@ static bool ri_FastPathProbeOne(Relation pk_rel, Relation idx_rel,
 								Snapshot snapshot, const RI_ConstraintInfo *riinfo,
 								ScanKeyData *skey, int nkeys);
 static bool ri_LockPKTuple(Relation pk_rel, TupleTableSlot *slot, Snapshot snap,
-						   bool *concurrently_updated);
+						   bool *concurrently_updated, bool check_only);
 static bool ri_fastpath_is_applicable(const RI_ConstraintInfo *riinfo);
 static bool ri_check_fastpath_index(RI_ConstraintInfo *riinfo,
 									Relation fk_rel, Relation pk_rel,
@@ -333,6 +335,46 @@ pg_noreturn static void ri_ReportViolation(const RI_ConstraintInfo *riinfo,
 										   TupleTableSlot *violatorslot, TupleDesc tupdesc,
 										   int queryno, bool is_restrict, bool partgone);
 
+
+/*
+ * ri_LockConstraintForCheck
+ *		Take the referencing side's lock for a LOCK KEY INDEX foreign key.
+ *
+ * The ROW EXCLUSIVE lock on the root FK constraint conflicts with the SHARE
+ * ROW EXCLUSIVE lock that UPDATE and DELETE on the referenced table take
+ * before touching any row.  It must be taken before the check takes its
+ * snapshot, and is held until the end of the transaction.  The constraint's
+ * OID, unlike the backing index's OID, is stable across REINDEX CONCURRENTLY.
+ *
+ * Taking it here rather than in a statement-level trigger means it is also
+ * taken when rows reach a partition through its partitioned ancestor, whose
+ * statement-level triggers are the only ones that fire.
+ *
+ * The root may change after we've locked it, but no retry is needed:
+ *
+ * - ATTACH PARTITION takes ACCESS EXCLUSIVE on every table of the attached
+ *   subtree, so it waits for our transaction before reparenting anything
+ *   below our table.
+ *
+ * - DETACH PARTITION, including DETACH CONCURRENTLY, gives the detached
+ *   constraint its own action triggers on the referenced table, but keeps
+ *   those of the old root.  UPDATE and DELETE on the referenced table then
+ *   lock both the old and the new root, so a lock on a stale root still
+ *   conflicts with them; at worst, it makes them wait longer than strictly
+ *   needed.
+ *
+ * - The old root can't be dropped while we run: dropping a foreign key takes
+ *   ACCESS EXCLUSIVE on the referenced table, which conflicts with the
+ *   ROW SHARE lock that both the fast path and the SPI path's FOR NO LOCK
+ *   hold on it.
+ */
+static RI_ConstraintInfo *
+ri_LockConstraintForCheck(RI_ConstraintInfo *riinfo)
+{
+	LockDatabaseObject(ConstraintRelationId, riinfo->constraint_root_id, 0,
+					   RowExclusiveLock);
+	return riinfo;
+}
 
 /*
  * RI_FKey_check -
@@ -434,6 +476,10 @@ RI_FKey_check(TriggerData *trigdata)
 			break;
 	}
 
+	/* LOCK KEY INDEX: lock the FK constraint instead of the PK row */
+	if (riinfo->conflockkeyindex)
+		riinfo = ri_LockConstraintForCheck(riinfo);
+
 	/*
 	 * Fast path: probe the PK unique index directly, bypassing SPI.
 	 *
@@ -493,6 +539,11 @@ RI_FKey_check(TriggerData *trigdata)
 		 *  HAVING $n <@ range_agg(x1.r)
 		 * Note if FOR KEY SHARE ever allows GROUP BY and HAVING
 		 * we can make this a bit simpler.
+		 *
+		 * For read-optimized FKs we can skip the FOR KEY SHARE row locks,
+		 * because the root FK constraint is locked instead.  We use FOR NO
+		 * LOCK, which does concurrent update checks but does not actually lock
+		 * the row.
 		 * ----------
 		 */
 		initStringInfo(&querybuf);
@@ -529,7 +580,12 @@ RI_FKey_check(TriggerData *trigdata)
 			querysep = "AND";
 			queryoids[i] = fk_type;
 		}
-		appendStringInfoString(&querybuf, " FOR KEY SHARE OF x");
+
+		if (riinfo->conflockkeyindex)
+			appendStringInfoString(&querybuf, " FOR NO LOCK OF x");
+		else
+			appendStringInfoString(&querybuf, " FOR KEY SHARE OF x");
+
 		if (riinfo->hasperiod)
 		{
 			Oid			fk_type = RIAttType(fk_rel, riinfo->fk_attnums[riinfo->nkeys - 1]);
@@ -664,6 +720,11 @@ ri_Check_Pk_Match(Relation pk_rel, Relation fk_rel,
 		 *  HAVING $n <@ range_agg(x1.r)
 		 * Note if FOR KEY SHARE ever allows GROUP BY and HAVING
 		 * we can make this a bit simpler.
+		 *
+		 * For read-optimized FKs we can skip the FOR KEY SHARE row locks,
+		 * because the root FK constraint is locked instead.  We use FOR NO
+		 * LOCK, which does concurrent update checks but does not actually lock
+		 * the row.
 		 * ----------
 		 */
 		initStringInfo(&querybuf);
@@ -698,7 +759,12 @@ ri_Check_Pk_Match(Relation pk_rel, Relation fk_rel,
 			querysep = "AND";
 			queryoids[i] = pk_type;
 		}
-		appendStringInfoString(&querybuf, " FOR KEY SHARE OF x");
+
+		if (riinfo->conflockkeyindex)
+			appendStringInfoString(&querybuf, " FOR NO LOCK OF x");
+		else
+			appendStringInfoString(&querybuf, " FOR KEY SHARE OF x");
+
 		if (riinfo->hasperiod)
 		{
 			Oid			fk_type = RIAttType(fk_rel, riinfo->fk_attnums[riinfo->nkeys - 1]);
@@ -733,6 +799,51 @@ ri_Check_Pk_Match(Relation pk_rel, Relation fk_rel,
 	return result;
 }
 
+
+/*
+ * RI_FKey_Action_lock
+ *
+ * Lock the root FK constraint, to avoid concurrent modifications.
+ * Triggered for operations on the referenced side.
+ * Only UPDATE/DELETE are relevant here -- INSERT of new key values should
+ * not have any conflicts with other session's operations, at least none
+ * that aren't already covered by the UNIQUE constraint that backs this FK.
+ */
+Datum
+RI_FKey_Action_lock(PG_FUNCTION_ARGS)
+{
+	TriggerData *trigdata = (TriggerData *) fcinfo->context;
+	RI_ConstraintInfo *riinfo;
+
+	if (!CALLED_AS_TRIGGER(fcinfo))
+		ereport(ERROR,
+				errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
+				errmsg("function \"%s\" was not called by trigger manager",
+					   __func__));
+
+	/* check proper trigger event */
+	if (!TRIGGER_FIRED_BEFORE(trigdata->tg_event) ||
+		!TRIGGER_FIRED_FOR_STATEMENT(trigdata->tg_event))
+		ereport(ERROR,
+				errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
+				errmsg("function \"%s\" must be fired %s",
+					   __func__, "BEFORE STATEMENT"));
+
+	if (!TRIGGER_FIRED_BY_UPDATE(trigdata->tg_event) &&
+		!TRIGGER_FIRED_BY_DELETE(trigdata->tg_event))
+		ereport(ERROR,
+				errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
+				errmsg("function \"%s\" must be fired for %s or %s",
+					   __func__, "UPDATE", "DELETE"));
+
+	/* Referenced and referencing partitions share the same root constraint. */
+	riinfo = ri_FetchConstraintInfo(trigdata->tg_trigger,
+									trigdata->tg_relation, true);
+	LockDatabaseObject(ConstraintRelationId, riinfo->constraint_root_id, 0,
+					   ShareRowExclusiveLock);
+
+	return PointerGetDatum(NULL);
+}
 
 /*
  * RI_FKey_noaction_del -
@@ -927,6 +1038,11 @@ ri_restrict(TriggerData *trigdata, bool is_no_action)
 		 * We need the coalesce in case the first subquery returns no rows.
 		 * We need the second subquery because FOR KEY SHARE doesn't support
 		 * aggregate queries.
+		 *
+		 * For read-optimized FKs we can skip the FOR KEY SHARE row locks,
+		 * because the root FK constraint is locked instead.  We use FOR NO
+		 * LOCK, which does concurrent update checks but does not actually lock
+		 * the row.
 		 */
 		if (riinfo->hasperiod && is_no_action)
 		{
@@ -976,7 +1092,11 @@ ri_restrict(TriggerData *trigdata, bool is_no_action)
 				querysep = "AND";
 				queryoids[i] = pk_type;
 			}
-			appendStringInfoString(&replacementsbuf, " FOR KEY SHARE OF y) y2)");
+
+			if (riinfo->conflockkeyindex)
+				appendStringInfoString(&replacementsbuf, " FOR NO LOCK OF y) y2)");
+			else
+				appendStringInfoString(&replacementsbuf, " FOR KEY SHARE OF y) y2)");
 
 			ri_GenerateQual(&querybuf, "",
 							intersectbuf.data, fk_period_type,
@@ -986,7 +1106,10 @@ ri_restrict(TriggerData *trigdata, bool is_no_action)
 			appendStringInfoString(&querybuf, ", false)");
 		}
 
-		appendStringInfoString(&querybuf, " FOR KEY SHARE OF x");
+		if (riinfo->conflockkeyindex)
+			appendStringInfoString(&querybuf, " FOR NO LOCK OF x");
+		else
+			appendStringInfoString(&querybuf, " FOR KEY SHARE OF x");
 
 		/* Prepare and save the plan */
 		qplan = ri_PlanCheck(querybuf.data, riinfo->nkeys, queryoids,
@@ -2287,7 +2410,8 @@ ri_CheckTrigger(FunctionCallInfo fcinfo, const char *funcname, int tgkind)
 		!TRIGGER_FIRED_FOR_ROW(trigdata->tg_event))
 		ereport(ERROR,
 				(errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
-				 errmsg("function \"%s\" must be fired AFTER ROW", funcname)));
+				 errmsg("function \"%s\" must be fired %s",
+						funcname, "AFTER ROW")));
 
 	switch (tgkind)
 	{
@@ -2295,19 +2419,22 @@ ri_CheckTrigger(FunctionCallInfo fcinfo, const char *funcname, int tgkind)
 			if (!TRIGGER_FIRED_BY_INSERT(trigdata->tg_event))
 				ereport(ERROR,
 						(errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
-						 errmsg("function \"%s\" must be fired for INSERT", funcname)));
+						 errmsg("function \"%s\" must be fired for %s",
+								funcname, "INSERT")));
 			break;
 		case RI_TRIGTYPE_UPDATE:
 			if (!TRIGGER_FIRED_BY_UPDATE(trigdata->tg_event))
 				ereport(ERROR,
 						(errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
-						 errmsg("function \"%s\" must be fired for UPDATE", funcname)));
+						 errmsg("function \"%s\" must be fired for %s",
+								funcname, "UPDATE")));
 			break;
 		case RI_TRIGTYPE_DELETE:
 			if (!TRIGGER_FIRED_BY_DELETE(trigdata->tg_event))
 				ereport(ERROR,
 						(errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
-						 errmsg("function \"%s\" must be fired for DELETE", funcname)));
+						 errmsg("function \"%s\" must be fired for %s",
+								funcname, "DELETE")));
 			break;
 	}
 }
@@ -2424,6 +2551,7 @@ ri_LoadConstraintInfo(Oid constraintOid)
 	riinfo->confupdtype = conForm->confupdtype;
 	riinfo->confdeltype = conForm->confdeltype;
 	riinfo->confmatchtype = conForm->confmatchtype;
+	riinfo->conflockkeyindex = conForm->conflockkeyindex;
 	riinfo->hasperiod = conForm->conperiod;
 
 	DeconstructFkConstraintRow(tup,
@@ -2942,11 +3070,10 @@ ri_FastPathCheck(RI_ConstraintInfo *riinfo,
 
 /*
  * ri_FastPathProbeOne
- *		Probe the PK index for one set of scan keys, lock the matching
- *		tuple
+ *		Probe the PK index for one set of scan keys and check the matching tuple.
  *
- * Returns true if a matching PK row was found, locked, and (if
- * applicable) visible to the transaction snapshot.
+ * Returns true if a matching PK row was found and (if applicable) visible to
+ * the transaction snapshot.  The row is locked unless LOCK KEY INDEX is used.
  */
 static bool
 ri_FastPathProbeOne(Relation pk_rel, Relation idx_rel,
@@ -2962,8 +3089,8 @@ ri_FastPathProbeOne(Relation pk_rel, Relation idx_rel,
 	{
 		bool		concurrently_updated;
 
-		if (ri_LockPKTuple(pk_rel, slot, snapshot,
-						   &concurrently_updated))
+		if (ri_LockPKTuple(pk_rel, slot, snapshot, &concurrently_updated,
+						   riinfo->conflockkeyindex))
 		{
 			if (concurrently_updated)
 				found = recheck_matched_pk_tuple(idx_rel, skey, nkeys, slot);
@@ -2977,18 +3104,19 @@ ri_FastPathProbeOne(Relation pk_rel, Relation idx_rel,
 
 /*
  * ri_LockPKTuple
- *		Lock a PK tuple found by the fast-path index scan.
+ *		Check a PK tuple found by the fast-path index scan.
  *
  * Calls table_tuple_lock() directly with handling specific to RI checks.
- * Returns true if the tuple was successfully locked.
+ * With check_only, use LockTupleNoLock for concurrent update checks without
+ * acquiring a tuple lock; otherwise use a key-share lock.  Returns true if
+ * the tuple was successfully checked.
  *
- * Sets *concurrently_updated to true if the locked tuple was reached
- * by following an update chain (tmfd.traversed), indicating the caller
- * should recheck the key.
+ * Sets *concurrently_updated to true if the tuple was reached by following an
+ * update chain (tmfd.traversed), indicating the caller should recheck the key.
  */
 static bool
 ri_LockPKTuple(Relation pk_rel, TupleTableSlot *slot, Snapshot snap,
-			   bool *concurrently_updated)
+			   bool *concurrently_updated, bool check_only)
 {
 	TM_FailureData tmfd;
 	TM_Result	result;
@@ -3009,7 +3137,8 @@ ri_LockPKTuple(Relation pk_rel, TupleTableSlot *slot, Snapshot snap,
 	 */
 	result = table_tuple_lock(pk_rel, &slot->tts_tid, snap,
 							  slot, snap->curcid,
-							  LockTupleKeyShare, LockWaitBlock,
+							  (check_only ? LockTupleNoLock : LockTupleKeyShare),
+							  LockWaitBlock,
 							  lockflags, &tmfd);
 
 	switch (result)
@@ -4148,6 +4277,7 @@ RI_FKey_trigger_type(Oid tgfoid)
 		case F_RI_FKEY_SETDEFAULT_UPD:
 		case F_RI_FKEY_NOACTION_DEL:
 		case F_RI_FKEY_NOACTION_UPD:
+		case F_RI_FKEY_ACTION_LOCK:
 			return RI_TRIGGER_PK;
 
 		case F_RI_FKEY_CHECK_INS:

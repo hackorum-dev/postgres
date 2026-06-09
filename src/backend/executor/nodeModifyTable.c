@@ -3071,6 +3071,9 @@ ExecOnConflictSelect(ModifyTableContext *context,
 
 		switch (lockStrength)
 		{
+			case LCS_FORNOLOCK:
+				lockmode = LockTupleNoLock;
+				break;
 			case LCS_FORKEYSHARE:
 				lockmode = LockTupleKeyShare;
 				break;

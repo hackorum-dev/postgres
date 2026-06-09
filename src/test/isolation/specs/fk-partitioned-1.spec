@@ -11,6 +11,12 @@ drop table if exists ppk, pfk, pfk1;
   insert into pfk1 values (1);
 }
 
+session s0
+step s0 {
+  ALTER TABLE pfk DROP CONSTRAINT pfk_a_fkey;
+  ALTER TABLE pfk ADD CONSTRAINT pfk_a_fkey FOREIGN KEY (a) REFERENCES ppk (a) LOCK KEY INDEX;
+}
+
 session s1
 step s1b	{	begin; }
 step s1d	{	delete from ppk1 where a = 1; }
@@ -23,23 +29,43 @@ step s2c	{	commit; }
 
 teardown	{	drop table ppk, pfk, pfk1; }
 
-permutation s1b s1d s1c s2b s2a s2c
-permutation s1b s1d s2b s1c s2a s2c
-permutation s1b s1d s2b s2a s1c s2c
-#permutation s1b s1d s2b s2a s2c s1c
-permutation s1b s2b s1d s1c s2a s2c
-permutation s1b s2b s1d s2a s1c s2c
-#permutation s1b s2b s1d s2a s2c s1c
-#permutation s1b s2b s2a s1d s1c s2c
-permutation s1b s2b s2a s1d s2c s1c
-permutation s1b s2b s2a s2c s1d s1c
-permutation s2b s1b s1d s1c s2a s2c
-permutation s2b s1b s1d s2a s1c s2c
-#permutation s2b s1b s1d s2a s2c s1c
-#permutation s2b s1b s2a s1d s1c s2c
-permutation s2b s1b s2a s1d s2c s1c
-permutation s2b s1b s2a s2c s1d s1c
-#permutation s2b s2a s1b s1d s1c s2c
-permutation s2b s2a s1b s1d s2c s1c
-permutation s2b s2a s1b s2c s1d s1c
-permutation s2b s2a s2c s1b s1d s1c
+permutation     s1b s1d s1c s2b s2a s2c
+permutation  s0 s1b s1d s1c s2b s2a s2c
+permutation     s1b s1d s2b s1c s2a s2c
+permutation  s0 s1b s1d s2b s1c s2a s2c
+permutation     s1b s1d s2b s2a s1c s2c
+permutation  s0 s1b s1d s2b s2a s1c s2c
+#permutation    s1b s1d s2b s2a s2c s1c
+#permutation s0 s1b s1d s2b s2a s2c s1c
+permutation     s1b s2b s1d s1c s2a s2c
+permutation  s0 s1b s2b s1d s1c s2a s2c
+permutation     s1b s2b s1d s2a s1c s2c
+permutation  s0 s1b s2b s1d s2a s1c s2c
+#permutation    s1b s2b s1d s2a s2c s1c
+#permutation s0 s1b s2b s1d s2a s2c s1c
+#permutation    s1b s2b s2a s1d s1c s2c
+#permutation s0 s1b s2b s2a s1d s1c s2c
+permutation     s1b s2b s2a s1d s2c s1c
+permutation  s0 s1b s2b s2a s1d s2c s1c
+permutation     s1b s2b s2a s2c s1d s1c
+permutation  s0 s1b s2b s2a s2c s1d s1c
+permutation     s2b s1b s1d s1c s2a s2c
+permutation  s0 s2b s1b s1d s1c s2a s2c
+permutation     s2b s1b s1d s2a s1c s2c
+permutation  s0 s2b s1b s1d s2a s1c s2c
+#permutation    s2b s1b s1d s2a s2c s1c
+#permutation s0 s2b s1b s1d s2a s2c s1c
+#permutation    s2b s1b s2a s1d s1c s2c
+#permutation s0 s2b s1b s2a s1d s1c s2c
+permutation     s2b s1b s2a s1d s2c s1c
+permutation  s0 s2b s1b s2a s1d s2c s1c
+permutation     s2b s1b s2a s2c s1d s1c
+permutation  s0 s2b s1b s2a s2c s1d s1c
+#permutation    s2b s2a s1b s1d s1c s2c
+#permutation s0 s2b s2a s1b s1d s1c s2c
+permutation     s2b s2a s1b s1d s2c s1c
+permutation  s0 s2b s2a s1b s1d s2c s1c
+permutation     s2b s2a s1b s2c s1d s1c
+permutation  s0 s2b s2a s1b s2c s1d s1c
+permutation     s2b s2a s2c s1b s1d s1c
+permutation  s0 s2b s2a s2c s1b s1d s1c
