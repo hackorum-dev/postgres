@@ -2243,6 +2243,7 @@ llvm_compile_expr(ExprState *state)
 				break;
 
 			case EEOP_HASHED_SCALARARRAYOP:
+			case EEOP_HASHED_SCALARARRAYOP_ADAPTIVE:
 				build_EvalXFunc(b, mod, "ExecEvalHashedScalarArrayOp",
 								v_state, op, v_econtext);
 				LLVMBuildBr(b, opblocks[opno + 1]);
