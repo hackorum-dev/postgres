@@ -395,6 +395,30 @@ CopyGetInt16(CopyFromState cstate, int16 *val)
 	return true;
 }
 
+/*
+ * Determine the encoding to verify the input against, when no encoding
+ * conversion is performed.
+ *
+ * This function should be called when encoding conversion is not required:
+ * the file encoding matches the database encoding, or either of them is
+ * SQL_ASCII.
+ */
+static int
+CopyGetVerifyEncoding(CopyFromState cstate)
+{
+	Assert(!cstate->need_transcoding);
+
+	/*
+	 * If the database encoding is SQL_ASCII, verifying against it would check
+	 * nothing, so use the declared file encoding. Otherwise, verify against
+	 * the database encoding, so that input declared as SQL_ASCII cannot
+	 * introduce byte sequences that are invalid in the database encoding.
+	 */
+	if (GetDatabaseEncoding() == PG_SQL_ASCII)
+		return cstate->file_encoding;
+	else
+		return GetDatabaseEncoding();
+}
 
 /*
  * Perform encoding conversion on data in 'raw_buf', writing the converted
@@ -406,9 +430,10 @@ static void
 CopyConvertBuf(CopyFromState cstate)
 {
 	/*
-	 * If the file and server encoding are the same, no encoding conversion is
-	 * required.  However, we still need to verify that the input is valid for
-	 * the encoding.
+	 * If the file and server encoding are the same, or either of them is
+	 * SQL_ASCII, no encoding conversion is performed.  However, we still need
+	 * to verify that the input is valid; see CopyGetVerifyEncoding() for the
+	 * encoding it is verified against.
 	 */
 	if (!cstate->need_transcoding)
 	{
@@ -421,6 +446,7 @@ CopyConvertBuf(CopyFromState cstate)
 		int			preverifiedlen = cstate->input_buf_len;
 		int			unverifiedlen = cstate->raw_buf_len - cstate->input_buf_len;
 		int			nverified;
+		int			verify_encoding = CopyGetVerifyEncoding(cstate);
 
 		if (unverifiedlen == 0)
 		{
@@ -436,7 +462,7 @@ CopyConvertBuf(CopyFromState cstate)
 		 * Verify the new data, including any residual unverified bytes from
 		 * previous round.
 		 */
-		nverified = pg_encoding_verifymbstr(cstate->file_encoding,
+		nverified = pg_encoding_verifymbstr(verify_encoding,
 											cstate->raw_buf + preverifiedlen,
 											unverifiedlen);
 		if (nverified == 0)
@@ -450,7 +476,7 @@ CopyConvertBuf(CopyFromState cstate)
 			 * least one character, and a failure to do so means that we've
 			 * hit an invalid byte sequence.
 			 */
-			if (cstate->raw_reached_eof || unverifiedlen >= pg_encoding_max_length(cstate->file_encoding))
+			if (cstate->raw_reached_eof || unverifiedlen >= pg_encoding_max_length(verify_encoding))
 				cstate->input_reached_error = true;
 			return;
 		}
@@ -547,7 +573,7 @@ CopyConversionError(CopyFromState cstate)
 		 * Everything up to input_buf_len was successfully verified, and
 		 * input_buf_len points to the invalid or incomplete character.
 		 */
-		report_invalid_encoding(cstate->file_encoding,
+		report_invalid_encoding(CopyGetVerifyEncoding(cstate),
 								cstate->raw_buf + cstate->input_buf_len,
 								cstate->raw_buf_len - cstate->input_buf_len);
 	}

@@ -76,4 +76,14 @@ RESET client_encoding;
 SELECT position('\xe9'::bytea  IN pg_read_binary_file(:'json_implicit')) > 0 AS has_latin1_e9,
        position('\xc3a9'::bytea IN pg_read_binary_file(:'json_implicit')) > 0 AS has_utf8_e9;
 
+-- Verify that COPY FROM with ENCODING 'SQL_ASCII' into a UTF8 database
+-- still validates the input against the database encoding.
+\set invalid_utf8 :abs_builddir '/results/copyencoding_invalid_utf8.data'
+COPY (SELECT E'\u00bf') TO :'invalid_utf8' WITH (ENCODING 'LATIN1');
+COPY copy_encoding_tab FROM :'invalid_utf8' WITH (ENCODING 'SQL_ASCII');
+-- Same when SQL_ASCII comes from client_encoding
+SET client_encoding TO SQL_ASCII;
+COPY copy_encoding_tab FROM :'invalid_utf8';
+RESET client_encoding;
+
 DROP TABLE copy_encoding_tab;
