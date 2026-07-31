@@ -1,8 +1,9 @@
 --
 -- Test cases for encoding with COPY commands
 --
--- skip test if not UTF8 server encoding
-SELECT getdatabaseencoding() <> 'UTF8'
+-- This test is run only for UTF8 (copyencoding.out) and SQL_ASCII
+-- (copyencoding_2.out) server encodings.  Skip otherwise.
+SELECT getdatabaseencoding() NOT IN ('UTF8', 'SQL_ASCII')
        AS skip_test \gset
 \if :skip_test
 \quit

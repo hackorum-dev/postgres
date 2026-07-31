@@ -1,0 +1,43 @@
+--
+-- Test cases for encoding with COPY commands
+--
+-- This test is run only for UTF8 (copyencoding.out) and SQL_ASCII
+-- (copyencoding_2.out) server encodings.  Skip otherwise.
+SELECT getdatabaseencoding() NOT IN ('UTF8', 'SQL_ASCII')
+       AS skip_test \gset
+\if :skip_test
+\quit
+\endif
+-- directory paths are passed to us in environment variables
+\getenv abs_builddir PG_ABS_BUILDDIR
+CREATE TABLE copy_encoding_tab (t text);
+-- In a SQL_ASCII database, input in a client-only encoding can be neither
+-- converted nor parsed as is, so only ASCII characters are accepted.
+SELECT getdatabaseencoding() = 'SQL_ASCII'
+       AS sql_ascii \gset
+\if :sql_ascii
+\set fname :abs_builddir '/results/copyencoding_sjis.csv'
+-- 0x83 0x5c is a SJIS character whose second byte is a backslash
+COPY (SELECT E'\x83\\n') TO :'fname' WITH (FORMAT csv);
+COPY copy_encoding_tab FROM :'fname' WITH (FORMAT csv, ENCODING 'SJIS');
+ERROR:  invalid byte sequence for encoding "SQL_ASCII": 0x83
+CONTEXT:  COPY copy_encoding_tab, line 1
+COPY copy_encoding_tab FROM :'fname' WITH (FORMAT text, ENCODING 'SJIS');
+ERROR:  invalid byte sequence for encoding "SQL_ASCII": 0x83
+CONTEXT:  COPY copy_encoding_tab, line 1
+SET client_encoding TO SJIS;
+COPY copy_encoding_tab FROM :'fname' WITH (FORMAT text);
+ERROR:  invalid byte sequence for encoding "SQL_ASCII": 0x83
+CONTEXT:  COPY copy_encoding_tab, line 1
+RESET client_encoding;
+-- ASCII-only input is accepted
+COPY (SELECT 'abc') TO :'fname' WITH (FORMAT csv);
+COPY copy_encoding_tab FROM :'fname' WITH (FORMAT csv, ENCODING 'SJIS');
+SELECT * FROM copy_encoding_tab;
+  t  
+-----
+ abc
+(1 row)
+
+DROP TABLE copy_encoding_tab;
+\quit

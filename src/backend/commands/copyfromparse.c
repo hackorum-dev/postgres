@@ -410,12 +410,25 @@ CopyGetVerifyEncoding(CopyFromState cstate)
 
 	/*
 	 * If the database encoding is SQL_ASCII, verifying against it would check
-	 * nothing, so use the declared file encoding. Otherwise, verify against
-	 * the database encoding, so that input declared as SQL_ASCII cannot
-	 * introduce byte sequences that are invalid in the database encoding.
+	 * nothing, so use the declared file encoding instead.  That doesn't work
+	 * if the file encoding is not a valid server encoding: multibyte
+	 * characters in such an encoding can contain ASCII bytes, which the
+	 * parsing code would take for backslashes, delimiters or newlines.
+	 * CopyConvertBuf() accepts plain ASCII characters only in that case, so
+	 * return PG_SQL_ASCII here.  That makes CopyConversionError() name the
+	 * database encoding when it reports the offending byte.
+	 *
+	 * Otherwise, verify against the database encoding, so that input declared
+	 * as SQL_ASCII cannot introduce byte sequences that are invalid in the
+	 * database encoding.
 	 */
 	if (GetDatabaseEncoding() == PG_SQL_ASCII)
-		return cstate->file_encoding;
+	{
+		if (!PG_VALID_BE_ENCODING(cstate->file_encoding))
+			return PG_SQL_ASCII;
+		else
+			return cstate->file_encoding;
+	}
 	else
 		return GetDatabaseEncoding();
 }
@@ -459,12 +472,44 @@ CopyConvertBuf(CopyFromState cstate)
 		}
 
 		/*
-		 * Verify the new data, including any residual unverified bytes from
-		 * previous round.
+		 * If the file encoding is not a valid server encoding, we can neither
+		 * convert the input nor parse it as is, because multibyte characters
+		 * in such an encoding can contain ASCII bytes.  That can only happen
+		 * when the database encoding is SQL_ASCII, since we would be
+		 * transcoding otherwise.  Do what pg_any_to_server() does in that
+		 * situation and accept plain ASCII only.  NUL is rejected as well,
+		 * for the same reason it is rejected everywhere else.
+		 *
+		 * Count the leading acceptable bytes, the same way
+		 * pg_encoding_verifymbstr() counts leading valid characters, so that
+		 * input_buf_len ends up pointing at the offending byte.
 		 */
-		nverified = pg_encoding_verifymbstr(verify_encoding,
-											cstate->raw_buf + preverifiedlen,
-											unverifiedlen);
+		if (!PG_VALID_BE_ENCODING(cstate->file_encoding))
+		{
+			const char *s = cstate->raw_buf + preverifiedlen;
+
+			Assert(GetDatabaseEncoding() == PG_SQL_ASCII);
+
+			nverified = 0;
+			while (nverified < unverifiedlen)
+			{
+				if (s[nverified] == '\0' || IS_HIGHBIT_SET(s[nverified]))
+					break;
+
+				nverified++;
+			}
+		}
+		else
+		{
+			/*
+			 * Verify the new data, including any residual unverified bytes
+			 * from previous round.
+			 */
+			nverified = pg_encoding_verifymbstr(verify_encoding,
+												cstate->raw_buf + preverifiedlen,
+												unverifiedlen);
+		}
+
 		if (nverified == 0)
 		{
 			/*
