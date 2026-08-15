@@ -95,6 +95,7 @@
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
+#include "utils/injection_point.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/pg_lsn.h"
@@ -207,6 +208,13 @@ static TimestampTz last_reply_timestamp = 0;
 /* Have we sent a heartbeat message asking for reply, since last reply? */
 static bool waiting_for_ping_response = false;
 
+/*
+ * Set when a standby reply has updated this walsender's positions and the
+ * waiters those positions release have not been released yet.  See
+ * SyncRepFlushPendingRelease().
+ */
+static bool syncrep_release_pending = false;
+
 /* Timestamp when walsender received the shutdown request */
 static TimestampTz shutdown_request_timestamp = 0;
 
@@ -287,6 +295,7 @@ typedef void (*WalSndSendDataCallback) (void);
 static void WalSndLoop(WalSndSendDataCallback send_data);
 static void InitWalSenderSlot(void);
 static void WalSndKill(int code, Datum arg);
+static void WalSndReleaseAtExit(int code, Datum arg);
 pg_noreturn static void WalSndShutdown(void);
 static void XLogSendPhysical(void);
 static void XLogSendLogical(void);
@@ -301,6 +310,7 @@ static void CreateReplicationSlot(CreateReplicationSlotCmd *cmd);
 static void DropReplicationSlot(DropReplicationSlotCmd *cmd);
 static void StartReplication(StartReplicationCmd *cmd);
 static void StartLogicalReplication(StartReplicationCmd *cmd);
+static void SyncRepFlushPendingRelease(void);
 static void ProcessStandbyMessage(void);
 static void ProcessStandbyReplyMessage(void);
 static void ProcessStandbyHSFeedbackMessage(void);
@@ -382,6 +392,15 @@ WalSndErrorCleanup(void)
 	ConditionVariableCancelSleep();
 	pgstat_report_wait_end();
 	pgaio_error_cleanup();
+
+	/*
+	 * A release deferred by the reply drain survives an error thrown while a
+	 * later message in the same drain was being parsed.  The positions the
+	 * drained reply put in shared memory are valid whatever came after it,
+	 * and the committers it acknowledged may get no other wakeup.  The locks
+	 * are released above, so the queue lock is free to take.
+	 */
+	SyncRepFlushPendingRelease();
 
 	if (xlogreader != NULL && xlogreader->seg.ws_file >= 0)
 		wal_segment_close(xlogreader);
@@ -2368,6 +2387,27 @@ exec_replication_command(const char *cmd_string)
 }
 
 /*
+ * Run the release a drained reply deferred.
+ *
+ * A standby reply only marks the release as pending, so that the replies
+ * buffered together are released in one pass, which takes SyncRepLock
+ * exclusively once instead of once per reply.  A reply already processed has
+ * put its positions in shared memory, though, and the committers it
+ * acknowledged may get no other wakeup, so besides the end of the drain the
+ * release runs before a read that may have to wait for the network, before
+ * the disk write a logical slot confirmation can make, in error recovery, and
+ * at process exit.
+ */
+static void
+SyncRepFlushPendingRelease(void)
+{
+	if (!syncrep_release_pending)
+		return;
+	syncrep_release_pending = false;
+	SyncRepReleaseWaiters();
+}
+
+/*
  * Process any incoming messages while streaming. Also checks if the remote
  * end has closed the connection.
  */
@@ -2424,6 +2464,14 @@ ProcessRepliesIfAny(void)
 				break;
 		}
 
+		/*
+		 * Unless the whole message is in the buffer already, the read below
+		 * may wait for the standby to send the rest, for as long as the
+		 * network takes.  A reply drained above does not wait with it.
+		 */
+		if (syncrep_release_pending && !pq_message_is_buffered())
+			SyncRepFlushPendingRelease();
+
 		/* Read the message contents */
 		resetStringInfo(&reply_message);
 		if (pq_getmessage(&reply_message, maxmsglen))
@@ -2443,6 +2491,7 @@ ProcessRepliesIfAny(void)
 				 */
 			case PqMsg_CopyData:
 				ProcessStandbyMessage();
+				INJECTION_POINT("walsender-reply-drained", NULL);
 				received = true;
 				break;
 
@@ -2482,6 +2531,12 @@ ProcessRepliesIfAny(void)
 		last_reply_timestamp = last_processing;
 		waiting_for_ping_response = false;
 	}
+
+	/*
+	 * One release covers every reply drained above since the last one: the
+	 * positions in shared memory are already the newest ones.
+	 */
+	SyncRepFlushPendingRelease();
 }
 
 /*
@@ -2647,8 +2702,12 @@ ProcessStandbyReplyMessage(void)
 		SpinLockRelease(&walsnd->mutex);
 	}
 
+	/*
+	 * Leave the release pending, so that the replies drained together are
+	 * released in one pass; see SyncRepFlushPendingRelease().
+	 */
 	if (!am_cascading_walsender)
-		SyncRepReleaseWaiters();
+		syncrep_release_pending = true;
 
 	/*
 	 * Advance our local xmin horizon when the client confirmed a flush.
@@ -2656,7 +2715,14 @@ ProcessStandbyReplyMessage(void)
 	if (MyReplicationSlot && XLogRecPtrIsValid(flushPtr))
 	{
 		if (SlotIsLogical(MyReplicationSlot))
+		{
+			/*
+			 * Confirming a logical slot can write the slot to disk.  The
+			 * committers this reply acknowledged do not wait for that.
+			 */
+			SyncRepFlushPendingRelease();
 			LogicalConfirmReceivedLocation(flushPtr);
+		}
 		else
 			PhysicalConfirmReceivedLocation(flushPtr);
 	}
@@ -3299,6 +3365,20 @@ InitWalSenderSlot(void)
 
 	/* Arrange to clean up at walsender exit */
 	on_shmem_exit(WalSndKill, 0);
+
+	/*
+	 * Run a release the reply drain deferred if the process exits in the
+	 * middle of it, a FATAL error included.  This runs before WalSndKill(),
+	 * while MyWalSnd still holds the positions the release reads.
+	 */
+	before_shmem_exit(WalSndReleaseAtExit, 0);
+}
+
+/* Run a release the reply drain deferred, at walsender exit */
+static void
+WalSndReleaseAtExit(int code, Datum arg)
+{
+	SyncRepFlushPendingRelease();
 }
 
 /* Destroy the per-walsender data structure for this walsender process */
