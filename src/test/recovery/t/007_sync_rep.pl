@@ -6,6 +6,7 @@ use strict;
 use warnings FATAL => 'all';
 use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
+use Time::HiRes qw(usleep time);
 use Test::More;
 
 # Query checking sync_priority and sync_state of each standby
@@ -217,5 +218,232 @@ standby3|1|quorum
 standby4|1|quorum),
 	'all standbys are considered as candidates for quorum sync standbys',
 	'ANY 2(*)');
+
+# A walsender coalesces the releases a drained batch of standby replies
+# asks for into one pass, and also runs that pass in error recovery and at
+# its own exit.  A release owed by a reply it already processed must
+# survive those exits: the positions are in shared memory already, and the
+# committers that reply acknowledged may get no other wakeup.  The tests
+# below make each exit happen right after such a reply.
+#
+# The next tests depend on Perl's `kill`, which apparently is not portable
+# to Windows.
+if ($PostgreSQL::Test::Utils::windows_os)
+{
+	done_testing();
+	exit;
+}
+
+my $primary = PostgreSQL::Test::Cluster->new('rel_primary');
+$primary->init(allows_streaming => 1);
+$primary->append_conf(
+	'postgresql.conf', q(
+autovacuum = off
+checkpoint_timeout = 1h
+));
+$primary->start;
+$primary->safe_psql('postgres', 'CREATE TABLE t (id int)');
+$primary->backup('bkp');
+
+# A node streaming from a backup reports its own name as its
+# application_name, which is what the synchronous set goes by.
+my $standby = PostgreSQL::Test::Cluster->new('rel_standby');
+$standby->init_from_backup($primary, 'bkp', has_streaming => 1);
+# Frequent status replies, so that one arrives while replay is paused.
+$standby->append_conf('postgresql.conf', 'wal_receiver_status_interval = 1');
+$standby->start;
+$primary->wait_for_catchup($standby, 'replay');
+
+$primary->safe_psql('postgres',
+	"ALTER SYSTEM SET synchronous_standby_names = 'rel_standby'");
+$primary->reload;
+$primary->poll_query_until('postgres',
+	"SELECT sync_state = 'sync' FROM pg_stat_replication WHERE application_name = 'rel_standby'"
+) or die "standby never became synchronous";
+
+# Start a remote_apply commit while the standby holds replay, so that the
+# commit queues and stays queued.  Returns the committer's session, its
+# pid, and the commit's position.
+sub start_queued_commit
+{
+	my ($value) = @_;
+
+	$standby->safe_psql('postgres', 'SELECT pg_wal_replay_pause()');
+
+	my $committer = $primary->background_psql('postgres');
+	my $pid = $committer->query_safe('SELECT pg_backend_pid()');
+	$committer->query_until(
+		qr/inserting/, qq(
+\\echo inserting
+SET synchronous_commit = remote_apply;
+INSERT INTO t VALUES ($value);
+\\echo inserted
+));
+
+	$primary->poll_query_until('postgres',
+		"SELECT wait_event = 'SyncRep' FROM pg_stat_activity WHERE pid = $pid"
+	) or die "committer never reached the sync-rep queue";
+	my $lsn = $primary->safe_psql('postgres', 'SELECT pg_current_wal_lsn()');
+
+	return ($committer, $pid, $lsn);
+}
+
+# Wait up to ten seconds for the committer to leave the queue, and check
+# that its own session saw the INSERT succeed.  On failure, cancel the
+# wait so that the session can be closed.
+sub check_released
+{
+	my ($committer, $pid, $name) = @_;
+
+	my $deadline = time() + 10;
+	my $released = 0;
+	while (time() < $deadline)
+	{
+		my $waiting = $primary->safe_psql('postgres',
+			"SELECT count(*) FROM pg_stat_activity WHERE pid = $pid AND wait_event = 'SyncRep'"
+		);
+		if ($waiting eq '0')
+		{
+			$released = 1;
+			last;
+		}
+		usleep(200_000);
+	}
+	ok($released, $name);
+
+	if ($released)
+	{
+		$committer->query_until(qr/inserted/, '');
+	}
+	else
+	{
+		$primary->safe_psql('postgres', "SELECT pg_cancel_backend($pid)");
+	}
+	$committer->quit;
+}
+
+# The standby's goodbye.  The walsender is held with SIGSTOP while the
+# standby applies past the commit and shuts down; released, it drains
+# whatever the standby said last, the goodbye included, and the committer
+# must come back.
+{
+	my ($committer, $pid, $lsn) = start_queued_commit(1);
+
+	# The commit's WAL must reach the standby before the walsender that
+	# sends it is held.
+	$standby->poll_query_until('postgres',
+		"SELECT pg_last_wal_receive_lsn() >= '$lsn'::pg_lsn")
+	  or die "standby never received the commit";
+
+	my $walsender = $primary->safe_psql('postgres',
+		"SELECT pid FROM pg_stat_replication WHERE application_name = 'rel_standby'"
+	);
+	die "no walsender pid" unless $walsender =~ /^\d+$/;
+	kill 'STOP', $walsender or die "SIGSTOP walsender: $!";
+
+	my $ok = eval {
+		$standby->safe_psql('postgres', 'SELECT pg_wal_replay_resume()');
+		$standby->poll_query_until('postgres',
+			"SELECT pg_last_wal_replay_lsn() >= '$lsn'::pg_lsn")
+		  or die "standby never replayed the commit";
+		$standby->stop('fast');
+		1;
+	};
+	my $err = $@;
+	kill 'CONT', $walsender or die "SIGCONT walsender: $!";
+	die $err unless $ok;
+
+	check_released($committer, $pid,
+		'a commit acknowledged in the drain the standby left in is released');
+}
+
+# Error recovery and process exit.  An injection point right after a
+# drained reply holds the walsender there, and the walsender is canceled,
+# which raises an error, or terminated, which raises a FATAL error that
+# goes straight to process exit.  The injection point fires on every
+# drained message, so the walsender is let go past each reply until it
+# holds the one that acknowledges the commit.  The standby is stopped
+# before the walsender is canceled or terminated, so no new walsender can
+# release the committer instead.
+if (($ENV{enable_injection_points} // 'no') eq 'yes')
+{
+	foreach my $case (
+		[
+			'pg_cancel_backend', 2,
+			'a commit acknowledged right before an error is released'
+		],
+		[
+			'pg_terminate_backend',
+			3,
+			'a commit acknowledged before the walsender is terminated is released'
+		])
+	{
+		my ($stop_func, $value, $name) = @$case;
+
+		$standby->start;
+		$primary->wait_for_catchup($standby, 'replay');
+		$primary->safe_psql('postgres',
+			'CREATE EXTENSION IF NOT EXISTS injection_points');
+
+		my ($committer, $pid, $lsn) = start_queued_commit($value);
+
+		# The first reply held is a status reply sent while replay is
+		# paused, so the walsender is let go past at least one reply.  Each
+		# reply after that is held in turn; a held walsender has already
+		# stored the reply's positions.
+		$primary->safe_psql('postgres',
+			"SELECT injection_points_attach('walsender-reply-drained', 'wait')"
+		);
+		$primary->wait_for_event('walsender', 'walsender-reply-drained');
+		$standby->safe_psql('postgres', 'SELECT pg_wal_replay_resume()');
+
+		my $walsender;
+		my $skipped = 0;
+		my $deadline = time() + $PostgreSQL::Test::Utils::timeout_default;
+		while (1)
+		{
+			die "the walsender never held the acknowledging reply"
+			  if time() > $deadline;
+			$primary->wait_for_event('walsender', 'walsender-reply-drained');
+			my ($ws, $acked, $reply_time) = split /\|/, $primary->safe_psql(
+				'postgres', qq(
+SELECT r.pid, r.replay_lsn >= '$lsn'::pg_lsn, r.reply_time
+FROM pg_stat_replication r JOIN pg_stat_activity a USING (pid)
+WHERE a.wait_event = 'walsender-reply-drained'));
+			if ($acked eq 't')
+			{
+				$walsender = $ws;
+				last;
+			}
+			$primary->safe_psql('postgres',
+				"SELECT injection_points_wakeup('walsender-reply-drained')");
+			$skipped++;
+			$primary->poll_query_until(
+				'postgres', qq(
+SELECT NOT EXISTS (
+  SELECT 1 FROM pg_stat_replication r JOIN pg_stat_activity a USING (pid)
+  WHERE r.pid = $ws AND a.wait_event = 'walsender-reply-drained'
+    AND r.reply_time = '$reply_time' AND r.replay_lsn < '$lsn'::pg_lsn))
+			) or die "the walsender never moved past a held reply";
+		}
+
+		note "let the walsender go past $skipped replies";
+
+		$standby->stop('fast');
+		is( $primary->safe_psql(
+				'postgres',
+				"SELECT wait_event FROM pg_stat_activity WHERE pid = $pid"),
+			'SyncRep',
+			"the commit still waits before $stop_func");
+		is( $primary->safe_psql('postgres', "SELECT $stop_func($walsender)"),
+			't',
+			"$stop_func signals the walsender");
+
+		check_released($committer, $pid, $name);
+
+		$primary->safe_psql('postgres',
+			"SELECT injection_points_detach('walsender-reply-drained')");
+	}
+}
 
 done_testing();

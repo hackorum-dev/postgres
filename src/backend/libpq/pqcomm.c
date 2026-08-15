@@ -44,6 +44,7 @@
  *		pq_flush		- flush pending output
  *		pq_flush_if_writable - flush pending output if writable without blocking
  *		pq_getbyte_if_available - get a byte if available without blocking
+ *		pq_message_is_buffered - check if the rest of a message is buffered
  *
  * message-level I/O
  *		pq_putmessage	- send a normal message (suppressed in COPY OUT mode)
@@ -1126,6 +1127,37 @@ pq_buffer_remaining_data(void)
 {
 	Assert(PqRecvLength >= PqRecvPointer);
 	return (PqRecvLength - PqRecvPointer);
+}
+
+/* --------------------------------
+ *		pq_message_is_buffered	- is the rest of the current message buffered?
+ *
+ * Call this after reading a message's type byte and before pq_getmessage().
+ * Returns true if the receive buffer holds the length word, the length is at
+ * least 4, and all the bytes it counts are in the buffer, so that
+ * pq_getmessage() can complete without reading from the connection.  Returns
+ * false otherwise.
+ *
+ * This will *not* attempt to read more data.
+ * --------------------------------
+ */
+bool
+pq_message_is_buffered(void)
+{
+	size_t		remaining;
+	uint32		len;
+
+	Assert(PqCommReadingMsg);
+	Assert(PqRecvLength >= PqRecvPointer);
+
+	remaining = PqRecvLength - PqRecvPointer;
+	if (remaining < 4)
+		return false;
+
+	memcpy(&len, PqRecvBuffer + PqRecvPointer, 4);
+	len = pg_ntoh32(len);
+
+	return len >= 4 && len <= remaining;
 }
 
 
