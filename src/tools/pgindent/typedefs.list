@@ -1249,6 +1249,8 @@ HeapBatchData
 HeapCheckContext
 HeapCheckReadStreamData
 HeapPageFreeze
+HeapPageFreezeParams
+HeapPageFreezeResult
 HeapScanDesc
 HeapScanDescData
 HeapTuple
