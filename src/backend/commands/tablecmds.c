@@ -17189,9 +17189,30 @@ ATPostAlterTypeParse(Oid oldId, Oid oldRelId, Oid refRelId, Oid ownerId,
 		{
 			CreateStatsStmt *stmt = (CreateStatsStmt *) stm;
 			AlterTableCmd *newcmd;
+			HeapTuple	tup;
+			Datum		datum;
+			bool		isnull;
 
 			/* keep the statistics object's comment */
 			stmt->stxcomment = GetComment(oldId, StatisticExtRelationId, 0);
+
+			/*
+			 * Keep an explicit statistics target.  NULL means "use the
+			 * default", which is what CREATE STATISTICS stores, so only a
+			 * non-NULL value has to be copied onto the new object.
+			 */
+			tup = SearchSysCache1(STATEXTOID, ObjectIdGetDatum(oldId));
+			if (!HeapTupleIsValid(tup)) /* should not happen */
+				elog(ERROR, "cache lookup failed for statistics object %u", oldId);
+			datum = SysCacheGetAttr(STATEXTOID, tup,
+									Anum_pg_statistic_ext_stxstattarget,
+									&isnull);
+			if (!isnull)
+			{
+				stmt->stxstattarget = DatumGetInt16(datum);
+				stmt->stxstattarget_set = true;
+			}
+			ReleaseSysCache(tup);
 
 			newcmd = makeNode(AlterTableCmd);
 			newcmd->subtype = AT_ReAddStatistics;

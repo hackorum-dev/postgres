@@ -572,7 +572,22 @@ CreateStatistics(List *relids, CreateStatsStmt *stmt, bool check_rights)
 	values[Anum_pg_statistic_ext_stxnamespace - 1] = ObjectIdGetDatum(namespaceId);
 	values[Anum_pg_statistic_ext_stxowner - 1] = ObjectIdGetDatum(stxowner);
 	values[Anum_pg_statistic_ext_stxkeys - 1] = PointerGetDatum(stxkeys);
-	nulls[Anum_pg_statistic_ext_stxstattarget - 1] = true;
+
+	/*
+	 * A fresh CREATE STATISTICS leaves the target NULL, meaning "use the
+	 * default".  Rebuilding an object after ALTER TABLE copies an explicit
+	 * target, including zero, so ALTER STATISTICS ... SET STATISTICS is not
+	 * discarded.
+	 */
+	if (stmt->stxstattarget_set)
+	{
+		Assert(stmt->stxstattarget >= 0);
+		values[Anum_pg_statistic_ext_stxstattarget - 1] =
+			Int16GetDatum(stmt->stxstattarget);
+	}
+	else
+		nulls[Anum_pg_statistic_ext_stxstattarget - 1] = true;
+
 	values[Anum_pg_statistic_ext_stxkind - 1] = PointerGetDatum(stxkind);
 
 	values[Anum_pg_statistic_ext_stxexprs - 1] = exprsDatum;
