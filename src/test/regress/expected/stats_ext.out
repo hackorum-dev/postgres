@@ -3655,6 +3655,33 @@ SELECT stxowner::regrole FROM pg_statistic_ext WHERE stxname = 'tst';
  regress_stxowner
 (1 row)
 
+-- and an explicit statistics target, including zero.  NULL stays the default.
+COMMENT ON STATISTICS tst IS 'preserved';
+ALTER STATISTICS tst SET STATISTICS 77;
+ALTER TABLE stats_ext_tbl ALTER COLUMN b TYPE bigint;
+SELECT stxstattarget, obj_description(oid, 'pg_statistic_ext')
+  FROM pg_statistic_ext WHERE stxname = 'tst';
+ stxstattarget | obj_description 
+---------------+-----------------
+            77 | preserved
+(1 row)
+
+ALTER STATISTICS tst SET STATISTICS 0;
+ALTER TABLE stats_ext_tbl ALTER COLUMN a TYPE int;
+SELECT stxstattarget FROM pg_statistic_ext WHERE stxname = 'tst';
+ stxstattarget 
+---------------
+             0
+(1 row)
+
+ALTER STATISTICS tst SET STATISTICS -1;
+ALTER TABLE stats_ext_tbl ALTER COLUMN b TYPE int;
+SELECT stxstattarget FROM pg_statistic_ext WHERE stxname = 'tst';
+ stxstattarget 
+---------------
+              
+(1 row)
+
 -- Tidy up
 DROP TABLE stats_ext_tbl;
 DROP ROLE regress_relowner;
