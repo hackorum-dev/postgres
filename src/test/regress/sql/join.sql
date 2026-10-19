@@ -5204,3 +5204,49 @@ FROM (VALUES (1)) AS v(z) LEFT JOIN
 WHERE s.x = s.c;
 
 ROLLBACK;
+
+-- Rescan costing of a single-batch hash join on the inner side of a nestloop.
+-- If either input of the hash join depends on the nestloop's outer row, it is
+-- run again on every loop, so the rescan must not be costed as nearly free.
+-- The plans that are cheaper once that is costed are close to each other, so
+-- check only that the hash join isn't put inside the nestloop.
+CREATE FUNCTION inner_hash_join(query text) RETURNS bool LANGUAGE plpgsql AS
+$$
+DECLARE
+  plan jsonb;
+BEGIN
+  EXECUTE 'EXPLAIN (FORMAT JSON) ' || query INTO plan;
+  RETURN jsonb_path_exists(plan,
+    ('strict $.**?(@."Node Type" == "Nested Loop")."Plans"[*]' ||
+     '?(@."Parent Relationship" == "Inner" && @."Node Type" == "Hash Join")')::jsonpath);
+END
+$$;
+CREATE FUNCTION hjr_key(int) RETURNS int LANGUAGE plpgsql IMMUTABLE COST 10000
+  AS 'BEGIN RETURN $1; END';
+CREATE TEMP TABLE hjr_cust (id int PRIMARY KEY);
+INSERT INTO hjr_cust SELECT g FROM generate_series(1, 50) g;
+CREATE TEMP TABLE hjr_events (cust_id int, ts int, cat int, lk_id int);
+INSERT INTO hjr_events
+  SELECT g % 50 + 1, g, g % 30, (g * 7919) % 2000 FROM generate_series(1, 20000) g;
+CREATE INDEX ON hjr_events (cust_id);
+CREATE TEMP TABLE hjr_cat (cat int PRIMARY KEY, name text);
+INSERT INTO hjr_cat SELECT g, 'c' || g FROM generate_series(0, 29) g;
+CREATE TEMP TABLE hjr_lk (id int PRIMARY KEY, name text);
+INSERT INTO hjr_lk SELECT g, 'n' || g FROM generate_series(0, 1999) g;
+ANALYZE hjr_cust, hjr_events, hjr_cat, hjr_lk;
+-- the per-row top-N would be the outer (probe) side of the hash join
+SELECT inner_hash_join($$
+  SELECT count(*) FROM hjr_cust c CROSS JOIN LATERAL
+    (SELECT e.ts, k.name
+     FROM (SELECT * FROM hjr_events e WHERE e.cust_id = c.id
+           ORDER BY ts DESC LIMIT 50) e
+     JOIN hjr_cat k ON k.cat = e.cat) x$$);
+-- the per-row top-N would be the hashed side of the hash join
+SELECT inner_hash_join($$
+  SELECT count(k.name) FROM generate_series(1, 10) g(id) CROSS JOIN LATERAL
+    (SELECT e.lk_id FROM hjr_events e WHERE e.cust_id = g.id
+     ORDER BY hjr_key(e.ts) DESC LIMIT 10) e
+  JOIN hjr_lk k ON k.id = e.lk_id$$);
+DROP TABLE hjr_cust, hjr_events, hjr_cat, hjr_lk;
+DROP FUNCTION hjr_key(int);
+DROP FUNCTION inner_hash_join(text);

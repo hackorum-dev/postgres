@@ -177,7 +177,7 @@ static List *extract_nonindex_conditions(List *qual_clauses, List *indexclauses)
 static MergeScanSelCache *cached_scansel(PlannerInfo *root,
 										 RestrictInfo *rinfo,
 										 PathKey *pathkey);
-static void cost_rescan(PlannerInfo *root, Path *path,
+static void cost_rescan(PlannerInfo *root, Path *path, RelOptInfo *outer_rel,
 						Cost *rescan_startup_cost, Cost *rescan_total_cost);
 static bool cost_qual_eval_walker(Node *node, cost_qual_eval_context *context);
 static void get_restriction_qual_cost(PlannerInfo *root, RelOptInfo *baserel,
@@ -3423,7 +3423,7 @@ initial_cost_nestloop(PlannerInfo *root, JoinCostWorkspace *workspace,
 	disabled_nodes += outer_path->disabled_nodes;
 
 	/* estimate costs to rescan the inner relation */
-	cost_rescan(root, inner_path,
+	cost_rescan(root, inner_path, outer_path->parent,
 				&inner_rescan_start_cost,
 				&inner_rescan_total_cost);
 
@@ -4881,7 +4881,7 @@ cost_subplan(PlannerInfo *root, SubPlan *subplan, Plan *plan)
  * redo startup calculations, etc.
  */
 static void
-cost_rescan(PlannerInfo *root, Path *path,
+cost_rescan(PlannerInfo *root, Path *path, RelOptInfo *outer_rel,
 			Cost *rescan_startup_cost,	/* output parameters */
 			Cost *rescan_total_cost)
 {
@@ -4902,20 +4902,58 @@ cost_rescan(PlannerInfo *root, Path *path,
 		case T_HashJoin:
 
 			/*
-			 * If it's a single-batch join, we don't need to rebuild the hash
-			 * table during a rescan.
+			 * If it's a single-batch join and the inner side does not depend
+			 * on the rescanning nestloop's outer relation, the executor
+			 * reuses the hash table during a rescan (see ExecReScanHashJoin).
 			 */
-			if (((HashPath *) path)->num_batches == 1)
+			if (((HashPath *) path)->num_batches == 1 &&
+				!PATH_PARAM_BY_REL(((JoinPath *) path)->innerjoinpath, outer_rel))
 			{
+				Path	   *outer_path = ((JoinPath *) path)->outerjoinpath;
+
 				/* Startup cost is exactly the cost of hash table building */
 				*rescan_startup_cost = 0;
 				*rescan_total_cost = path->total_cost - path->startup_cost;
+
+				/*
+				 * But if the outer side depends on the rescanning nestloop's
+				 * outer relation, it is run again from scratch on every
+				 * rescan, so its startup cost is paid again too.
+				 */
+				if (PATH_PARAM_BY_REL(outer_path, outer_rel))
+				{
+					*rescan_startup_cost = outer_path->startup_cost;
+					*rescan_total_cost += outer_path->startup_cost;
+				}
 			}
 			else
 			{
-				/* Otherwise, no special treatment */
+				Path	   *outer_path = ((JoinPath *) path)->outerjoinpath;
+
+				/* The hash table is rebuilt, so charge the full cost */
 				*rescan_startup_cost = path->startup_cost;
 				*rescan_total_cost = path->total_cost;
+
+				/*
+				 * But if the outer side doesn't depend on the rescanning
+				 * nestloop's outer relation, it is only rescanned, so count
+				 * just its rescan startup cost instead of its full startup.
+				 */
+				if (!PATH_PARAM_BY_REL(outer_path, outer_rel))
+				{
+					Cost		outer_rescan_startup;
+					Cost		outer_rescan_total;
+
+					cost_rescan(root, outer_path, outer_rel,
+								&outer_rescan_startup, &outer_rescan_total);
+					if (outer_rescan_startup < outer_path->startup_cost)
+					{
+						*rescan_startup_cost -=
+							outer_path->startup_cost - outer_rescan_startup;
+						*rescan_total_cost -=
+							outer_path->startup_cost - outer_rescan_startup;
+					}
+				}
 			}
 			break;
 		case T_CteScan:
