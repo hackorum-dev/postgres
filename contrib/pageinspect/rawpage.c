@@ -254,6 +254,27 @@ get_page_from_raw(bytea *raw_page)
 	return page;
 }
 
+/*
+ * get_max_offset_number
+ *
+ * Like PageGetMaxOffsetNumber(), for a page given as a bytea.  The result is
+ * derived from pd_lower, so check that first to keep the line pointers we are
+ * going to read within the page.
+ */
+OffsetNumber
+get_max_offset_number(Page page)
+{
+	PageHeader	ph = (PageHeader) page;
+
+	if (ph->pd_lower > BLCKSZ)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_CORRUPTED),
+				 errmsg("invalid page header"),
+				 errdetail("Lower = %u.", ph->pd_lower)));
+
+	return PageGetMaxOffsetNumber(page);
+}
+
 
 /*
  * page_header

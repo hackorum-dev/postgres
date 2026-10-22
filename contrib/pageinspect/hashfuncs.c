@@ -155,7 +155,7 @@ verify_hash_page(bytea *raw_page, int flags)
 static void
 GetHashPageStatistics(Page page, HashPageStat *stat)
 {
-	OffsetNumber maxoff = PageGetMaxOffsetNumber(page);
+	OffsetNumber maxoff = get_max_offset_number(page);
 	HashPageOpaque opaque = HashPageGetOpaque(page);
 	int			off;
 
@@ -331,7 +331,7 @@ hash_page_items(PG_FUNCTION_ARGS)
 
 		uargs->offset = FirstOffsetNumber;
 
-		fctx->max_calls = PageGetMaxOffsetNumber(uargs->page);
+		fctx->max_calls = get_max_offset_number(uargs->page);
 
 		/* Build a tuple descriptor for our result type */
 		if (get_call_result_type(fcinfo, NULL, &tupleDesc) != TYPEFUNC_COMPOSITE)
@@ -356,10 +356,23 @@ hash_page_items(PG_FUNCTION_ARGS)
 
 		id = PageGetItemId(uargs->page, uargs->offset);
 
-		if (!ItemIdIsValid(id))
-			elog(ERROR, "invalid ItemId");
+		/* Check that the line pointer and tuple lie within the page. */
+		if (!ItemIdHasStorage(id) ||
+			ItemIdGetOffset(id) != MAXALIGN(ItemIdGetOffset(id)) ||
+			ItemIdGetLength(id) < sizeof(IndexTupleData) ||
+			ItemIdGetOffset(id) + ItemIdGetLength(id) > BLCKSZ)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_CORRUPTED),
+					 errmsg("invalid line pointer at offset %u in hash page",
+							uargs->offset)));
 
 		itup = (IndexTuple) PageGetItem(uargs->page, id);
+
+		if (IndexInfoFindDataOffset(itup->t_info) + sizeof(uint32) > ItemIdGetLength(id))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_CORRUPTED),
+					 errmsg("invalid index tuple length at offset %u in hash page",
+							uargs->offset)));
 
 		j = 0;
 		values[j++] = Int32GetDatum((int32) uargs->offset);

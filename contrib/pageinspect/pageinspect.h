@@ -27,6 +27,7 @@ enum pageinspect_version
 
 /* in rawpage.c */
 extern Page get_page_from_raw(bytea *raw_page);
+extern OffsetNumber get_max_offset_number(Page page);
 extern void check_relation_supported(Relation rel, ForkNumber forknum);
 
 #endif							/* _PAGEINSPECT_H_ */

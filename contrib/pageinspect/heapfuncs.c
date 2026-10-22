@@ -158,7 +158,7 @@ heap_page_items(PG_FUNCTION_ARGS)
 		inter_call_data->offset = FirstOffsetNumber;
 		inter_call_data->page = get_page_from_raw(raw_page);
 
-		fctx->max_calls = PageGetMaxOffsetNumber(inter_call_data->page);
+		fctx->max_calls = get_max_offset_number(inter_call_data->page);
 		fctx->user_fctx = inter_call_data;
 
 		MemoryContextSwitchTo(mctx);
