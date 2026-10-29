@@ -119,6 +119,35 @@ getQuadrant(Point *centroid, Point *tst)
 	return (yside <= 0) ? 3 : 4;
 }
 
+/*
+ * Returns a bitmask of the quadrants around centroid that can contain points
+ * inside boxQuery.
+ */
+static int
+getBoxQuadrants(Point *centroid, BOX *boxQuery)
+{
+	Point		p;
+	int			r = 0;
+
+	/* centroid is in box, so all quadrants are OK */
+	if (DatumGetBool(DirectFunctionCall2(box_contain_pt,
+										 PointerGetDatum(boxQuery),
+										 PointerGetDatum(centroid))))
+		return (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4);
+
+	/* identify quadrant(s) containing all corners of box */
+	p = boxQuery->low;
+	r |= 1 << getQuadrant(centroid, &p);
+	p.y = boxQuery->high.y;
+	r |= 1 << getQuadrant(centroid, &p);
+	p = boxQuery->high;
+	r |= 1 << getQuadrant(centroid, &p);
+	p.y = boxQuery->low.y;
+	r |= 1 << getQuadrant(centroid, &p);
+
+	return r;
+}
+
 /* Returns bounding box of a given quadrant inside given bounding box */
 static BOX *
 getQuadrantArea(BOX *bbox, Point *centroid, int quadrant)
@@ -354,7 +383,31 @@ spg_quad_inner_consistent(PG_FUNCTION_ARGS)
 					which &= (1 << 1) | (1 << 2);
 				break;
 			case RTSameStrategyNumber:
+
+				/*
+				 * A point that is equal to the query is within EPSILON of it
+				 * on each axis, but it can lie in a different quadrant,
+				 * because points within EPSILON of the query are not all
+				 * within EPSILON of each other.  Search every quadrant that
+				 * the box of such points reaches.  point_eq() rounds the
+				 * difference, which can hide an excess of up to half an ulp
+				 * of EPSILON, so make the box twice EPSILON wide on each
+				 * side: an exact distance below that keeps the point inside
+				 * the rounded corners.
+				 */
+#ifdef EPSILON
+				{
+					BOX			epsBox;
+
+					epsBox.low.x = query->x - 2 * EPSILON;
+					epsBox.low.y = query->y - 2 * EPSILON;
+					epsBox.high.x = query->x + 2 * EPSILON;
+					epsBox.high.y = query->y + 2 * EPSILON;
+					which &= getBoxQuadrants(centroid, &epsBox);
+				}
+#else
 				which &= (1 << getQuadrant(centroid, query));
+#endif
 				break;
 			case RTBelowStrategyNumber:
 			case RTOldBelowStrategyNumber:
@@ -374,30 +427,7 @@ spg_quad_inner_consistent(PG_FUNCTION_ARGS)
 				 * do anything that would be bad for a pointer-to-box.
 				 */
 				boxQuery = DatumGetBoxP(in->scankeys[i].sk_argument);
-
-				if (DatumGetBool(DirectFunctionCall2(box_contain_pt,
-													 PointerGetDatum(boxQuery),
-													 PointerGetDatum(centroid))))
-				{
-					/* centroid is in box, so all quadrants are OK */
-				}
-				else
-				{
-					/* identify quadrant(s) containing all corners of box */
-					Point		p;
-					int			r = 0;
-
-					p = boxQuery->low;
-					r |= 1 << getQuadrant(centroid, &p);
-					p.y = boxQuery->high.y;
-					r |= 1 << getQuadrant(centroid, &p);
-					p = boxQuery->high;
-					r |= 1 << getQuadrant(centroid, &p);
-					p.y = boxQuery->low.y;
-					r |= 1 << getQuadrant(centroid, &p);
-
-					which &= r;
-				}
+				which &= getBoxQuadrants(centroid, boxQuery);
 				break;
 			default:
 				elog(ERROR, "unrecognized strategy number: %d",
