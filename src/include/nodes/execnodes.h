@@ -584,6 +584,10 @@ typedef struct ResultRelInfo
 	int			ri_NumGeneratedNeededI;
 	int			ri_NumGeneratedNeededU;
 
+	/* true if the above INSERT, respectively UPDATE, fields are computed */
+	bool		ri_GeneratedExprsI_valid;
+	bool		ri_GeneratedExprsU_valid;
+
 	/* list of RETURNING expressions */
 	List	   *ri_returningList;
 
