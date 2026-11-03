@@ -430,8 +430,9 @@ ExecCheckTIDVisible(EState *estate,
  * Initialize generated columns handling for a tuple
  *
  * This fills the resultRelInfo's ri_GeneratedExprsI/ri_NumGeneratedNeededI or
- * ri_GeneratedExprsU/ri_NumGeneratedNeededU fields, depending on cmdtype.
- * This is used only for stored generated columns.
+ * ri_GeneratedExprsU/ri_NumGeneratedNeededU fields, depending on cmdtype,
+ * and sets ri_GeneratedExprsI_valid or ri_GeneratedExprsU_valid to show that
+ * this has been done.  This is used only for stored generated columns.
  *
  * If cmdType == CMD_UPDATE, the ri_extraUpdatedCols field is filled too.
  * This is used by both stored and virtual generated columns.
@@ -533,20 +534,22 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 	if (cmdtype == CMD_UPDATE)
 	{
 		/* Don't call twice */
-		Assert(resultRelInfo->ri_GeneratedExprsU == NULL);
+		Assert(!resultRelInfo->ri_GeneratedExprsU_valid);
 
 		resultRelInfo->ri_GeneratedExprsU = ri_GeneratedExprs;
 		resultRelInfo->ri_NumGeneratedNeededU = ri_NumGeneratedNeeded;
+		resultRelInfo->ri_GeneratedExprsU_valid = true;
 
 		resultRelInfo->ri_extraUpdatedCols_valid = true;
 	}
 	else
 	{
 		/* Don't call twice */
-		Assert(resultRelInfo->ri_GeneratedExprsI == NULL);
+		Assert(!resultRelInfo->ri_GeneratedExprsI_valid);
 
 		resultRelInfo->ri_GeneratedExprsI = ri_GeneratedExprs;
 		resultRelInfo->ri_NumGeneratedNeededI = ri_NumGeneratedNeeded;
+		resultRelInfo->ri_GeneratedExprsI_valid = true;
 	}
 
 	MemoryContextSwitchTo(oldContext);
@@ -578,7 +581,7 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 	 */
 	if (cmdtype == CMD_UPDATE)
 	{
-		if (resultRelInfo->ri_GeneratedExprsU == NULL)
+		if (!resultRelInfo->ri_GeneratedExprsU_valid)
 			ExecInitGenerated(resultRelInfo, estate, cmdtype);
 		if (resultRelInfo->ri_NumGeneratedNeededU == 0)
 			return;
@@ -586,7 +589,7 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 	}
 	else
 	{
-		if (resultRelInfo->ri_GeneratedExprsI == NULL)
+		if (!resultRelInfo->ri_GeneratedExprsI_valid)
 			ExecInitGenerated(resultRelInfo, estate, cmdtype);
 		/* Early exit is impossible given the prior Assert */
 		Assert(resultRelInfo->ri_NumGeneratedNeededI > 0);

@@ -202,6 +202,18 @@ SELECT * FROM gtest3a ORDER BY a;
 UPDATE gtest3a SET a = 'bb' WHERE a = 'b';
 SELECT * FROM gtest3a ORDER BY a;
 
+-- UPDATE, MERGE and ON CONFLICT DO UPDATE of several rows, not touching
+-- the generated column's inputs (each must set up generation only once)
+CREATE TABLE gtest3b (id int PRIMARY KEY, a int, b int GENERATED ALWAYS AS (a * 2) VIRTUAL, c int);
+INSERT INTO gtest3b (id, a) VALUES (1, 1), (2, 2);
+UPDATE gtest3b SET c = id;
+MERGE INTO gtest3b USING (SELECT 1) s ON true
+  WHEN MATCHED THEN UPDATE SET c = c + 10;
+INSERT INTO gtest3b (id, a) VALUES (1, 0), (2, 0)
+  ON CONFLICT (id) DO UPDATE SET c = gtest3b.c + 100;
+SELECT * FROM gtest3b ORDER BY id;
+DROP TABLE gtest3b;
+
 -- COPY
 TRUNCATE gtest1;
 INSERT INTO gtest1 (a) VALUES (1), (2);
