@@ -45,6 +45,7 @@ injection_points_isolation = [
   'slot_copy_drop',
   'syscache-update-pruned',
   'heap_lock_update',
+  'partition-tree-concurrent-drop',
   'on_conflict_probe_window',
   'multixact-aborted-updater',
 ]
