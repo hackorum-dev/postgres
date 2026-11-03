@@ -202,6 +202,34 @@ SELECT * FROM gtest3a ORDER BY a;
 UPDATE gtest3a SET a = 'bb' WHERE a = 'b';
 SELECT * FROM gtest3a ORDER BY a;
 
+-- UPDATE, MERGE and ON CONFLICT DO UPDATE that don't touch the generated
+-- column's inputs must set up the generation expressions only once, not
+-- for each row
+-- (debug_discard_caches makes ExecutorState grow on its own, so disable it)
+SET debug_discard_caches = 0;
+CREATE FUNCTION gtest_executor_bytes() RETURNS bigint LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN (SELECT sum(total_bytes) FROM pg_backend_memory_contexts
+          WHERE name = 'ExecutorState');
+END $$;
+CREATE TABLE gtest3b (id int PRIMARY KEY, a int, b int GENERATED ALWAYS AS (a * 2) STORED,
+  c int GENERATED ALWAYS AS (a * 3) STORED, d int);
+INSERT INTO gtest3b (id, a) SELECT g, 1 FROM generate_series(1, 2000) g;
+WITH u AS (UPDATE gtest3b SET d = 1 RETURNING gtest_executor_bytes() AS m)
+SELECT max(m) - min(m) < 500000 AS ok FROM u;
+WITH u AS (MERGE INTO gtest3b USING (SELECT 1) s ON true
+           WHEN MATCHED THEN UPDATE SET d = 2
+           RETURNING gtest_executor_bytes() AS m)
+SELECT max(m) - min(m) < 500000 AS ok FROM u;
+WITH u AS (INSERT INTO gtest3b (id, a) SELECT g, 0 FROM generate_series(1, 2000) g
+           ON CONFLICT (id) DO UPDATE SET d = 3
+           RETURNING gtest_executor_bytes() AS m)
+SELECT max(m) - min(m) < 500000 AS ok FROM u;
+SELECT count(*) FROM gtest3b WHERE b = 2 AND c = 3 AND d = 3;
+DROP TABLE gtest3b;
+DROP FUNCTION gtest_executor_bytes();
+RESET debug_discard_caches;
+
 -- COPY
 TRUNCATE gtest1;
 INSERT INTO gtest1 (a) VALUES (1), (2);
