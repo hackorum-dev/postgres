@@ -508,11 +508,6 @@ typedef struct ResultRelInfo
 	 */
 	AttrNumber	ri_RowIdAttNo;
 
-	/* For UPDATE, attnums of generated columns to be computed */
-	Bitmapset  *ri_extraUpdatedCols;
-	/* true if the above has been computed */
-	bool		ri_extraUpdatedCols_valid;
-
 	/* Projection to generate new tuple in an INSERT/UPDATE */
 	ProjectionInfo *ri_projectNew;
 	/* Slot to hold that tuple */
@@ -575,18 +570,23 @@ typedef struct ResultRelInfo
 	ExprState **ri_GenVirtualNotNullConstraintExprs;
 
 	/*
-	 * Arrays of stored generated columns ExprStates for INSERT/UPDATE/MERGE.
+	 * Generated column setup, done by ExecInitGenerated() on first use,
+	 * separately for INSERT and for UPDATE.  A NULL array is a valid result,
+	 * so each group has its own flag to show whether it has been computed.
 	 */
+	/* arrays of ExprStates for stored generated columns */
 	ExprState **ri_GeneratedExprsI;
 	ExprState **ri_GeneratedExprsU;
-
 	/* number of stored generated columns we need to compute */
 	int			ri_NumGeneratedNeededI;
 	int			ri_NumGeneratedNeededU;
-
-	/* true if the above INSERT, respectively UPDATE, fields are computed */
+	/* true if the INSERT, respectively UPDATE, fields above are computed */
 	bool		ri_GeneratedExprsI_valid;
 	bool		ri_GeneratedExprsU_valid;
+	/* for UPDATE, true if ri_extraUpdatedCols has been computed */
+	bool		ri_extraUpdatedCols_valid;
+	/* for UPDATE, attnums of stored and virtual generated columns */
+	Bitmapset  *ri_extraUpdatedCols;
 
 	/* list of RETURNING expressions */
 	List	   *ri_returningList;
