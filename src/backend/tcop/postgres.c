@@ -199,6 +199,7 @@ static void report_recovery_conflict(RecoveryConflictReason reason);
 static void log_disconnections(int code, Datum arg);
 static void enable_statement_timeout(void);
 static void disable_statement_timeout(void);
+static void discard_statement_timeouts(void);
 
 
 /* ----------------------------------------------------------------
@@ -1361,7 +1362,7 @@ exec_simple_query(const char *query_string)
 			 * string, so that the timeout applies separately to each query.
 			 * (Our next loop iteration will start a fresh timeout.)
 			 */
-			disable_statement_timeout();
+			discard_statement_timeouts();
 		}
 
 		/*
@@ -2385,7 +2386,7 @@ exec_execute_message(const char *portal_name, long max_rows)
 			 * Disable statement timeout whenever we complete an Execute
 			 * message.  The next protocol message will start a fresh timeout.
 			 */
-			disable_statement_timeout();
+			discard_statement_timeouts();
 		}
 
 		/* Send appropriate CommandComplete to client */
@@ -2930,7 +2931,7 @@ static void
 finish_xact_command(void)
 {
 	/* cancel active statement timeout after each command */
-	disable_statement_timeout();
+	discard_statement_timeouts();
 
 	if (xact_started)
 	{
@@ -5428,4 +5429,35 @@ disable_statement_timeout(void)
 {
 	if (get_timeout_active(STATEMENT_TIMEOUT))
 		disable_timeout(STATEMENT_TIMEOUT, true);
+}
+
+/*
+ * Like disable_statement_timeout(), but for when a statement has completed.
+ *
+ * If the statement timeout has already fired, but the statement completed
+ * without reaching a CHECK_FOR_INTERRUPTS() afterwards, the query cancel
+ * request sent by the timeout is still pending.  Discard it, as otherwise it
+ * would cancel whatever we do next.  This also discards a cancel request from
+ * the user that arrived at about the same time, since we can't tell them
+ * apart, but that seems acceptable: the statement has completed anyway.
+ */
+static void
+discard_statement_timeouts(void)
+{
+	bool		lock_timeout_occurred;
+	bool		stmt_timeout_occurred;
+
+	/* Keep the indicator in case the timeout fires right now; see below */
+	disable_statement_timeout();
+
+	/*
+	 * A lock timeout that fired just as the lock was granted can leave a
+	 * pending cancel request behind in the same way (see ProcSleep()). Always
+	 * fetch and reset both indicators, as in ProcessInterrupts().
+	 */
+	lock_timeout_occurred = get_timeout_indicator(LOCK_TIMEOUT, true);
+	stmt_timeout_occurred = get_timeout_indicator(STATEMENT_TIMEOUT, true);
+
+	if (lock_timeout_occurred || stmt_timeout_occurred)
+		QueryCancelPending = false;
 }
