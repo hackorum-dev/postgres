@@ -55,6 +55,8 @@ enum attribute_stats_argnum
 	RANGE_LENGTH_HISTOGRAM_ARG,
 	RANGE_EMPTY_FRAC_ARG,
 	RANGE_BOUNDS_HISTOGRAM_ARG,
+	MOST_COMMON_VALS_VALUE_SORTED_ARG,
+	MOST_COMMON_FREQS_VALUE_SORTED_ARG,
 	NUM_ATTRIBUTE_STATS_ARGS
 };
 
@@ -78,6 +80,8 @@ static struct StatsArgInfo attarginfo[] =
 	[RANGE_LENGTH_HISTOGRAM_ARG] = {"range_length_histogram", TEXTOID},
 	[RANGE_EMPTY_FRAC_ARG] = {"range_empty_frac", FLOAT4OID},
 	[RANGE_BOUNDS_HISTOGRAM_ARG] = {"range_bounds_histogram", TEXTOID},
+	[MOST_COMMON_VALS_VALUE_SORTED_ARG] = {"most_common_vals_value_sorted", TEXTOID},
+	[MOST_COMMON_FREQS_VALUE_SORTED_ARG] = {"most_common_freqs_value_sorted", FLOAT4ARRAYOID},
 	[NUM_ATTRIBUTE_STATS_ARGS] = {0}
 };
 
@@ -110,6 +114,11 @@ static bool attribute_statistics_update_internal(Oid reloid,
 												 AttrNumber attnum,
 												 bool inherited,
 												 FunctionCallInfo fcinfo);
+static bool attribute_statistics_update_mcv(FunctionCallInfo fcinfo,
+											FmgrInfo *array_in, Oid typid,
+											int32 typmod, Oid eq_opr, Oid lt_opr, Oid collation,
+											bool do_mcv, bool do_value_sorted,
+											Datum *values, bool *nulls, bool *replaces);
 static void upsert_pg_statistic(Relation starel, HeapTuple oldtup,
 								const Datum *values, const bool *nulls, const bool *replaces);
 static bool delete_pg_statistic(Oid reloid, AttrNumber attnum, bool stainherit);
@@ -235,6 +244,8 @@ attribute_statistics_update_internal(Oid reloid,
 
 	bool		do_mcv = !PG_ARGISNULL(MOST_COMMON_FREQS_ARG) &&
 		!PG_ARGISNULL(MOST_COMMON_VALS_ARG);
+	bool		do_mcv_value_sorted = !PG_ARGISNULL(MOST_COMMON_FREQS_VALUE_SORTED_ARG) &&
+		!PG_ARGISNULL(MOST_COMMON_VALS_VALUE_SORTED_ARG);
 	bool		do_histogram = !PG_ARGISNULL(HISTOGRAM_BOUNDS_ARG);
 	bool		do_correlation = !PG_ARGISNULL(CORRELATION_ARG);
 	bool		do_mcelem = !PG_ARGISNULL(MOST_COMMON_ELEMS_ARG) &&
@@ -249,6 +260,7 @@ attribute_statistics_update_internal(Oid reloid,
 	bool		replaces[Natts_pg_statistic] = {0};
 
 	bool		result = true;
+	bool		mcv_ok = true;
 
 	/*
 	 * Check argument sanity.  If some arguments are unusable, emit a WARNING
@@ -257,7 +269,14 @@ attribute_statistics_update_internal(Oid reloid,
 
 	if (!stats_check_arg_array(fcinfo, attarginfo, MOST_COMMON_FREQS_ARG))
 	{
-		do_mcv = false;
+		mcv_ok = false;
+		result = false;
+	}
+
+	if (!stats_check_arg_array(fcinfo, attarginfo,
+							   MOST_COMMON_FREQS_VALUE_SORTED_ARG))
+	{
+		mcv_ok = false;
 		result = false;
 	}
 
@@ -275,7 +294,15 @@ attribute_statistics_update_internal(Oid reloid,
 	if (!stats_check_arg_pair(fcinfo, attarginfo,
 							  MOST_COMMON_VALS_ARG, MOST_COMMON_FREQS_ARG))
 	{
-		do_mcv = false;
+		mcv_ok = false;
+		result = false;
+	}
+
+	if (!stats_check_arg_pair(fcinfo, attarginfo,
+							  MOST_COMMON_VALS_VALUE_SORTED_ARG,
+							  MOST_COMMON_FREQS_VALUE_SORTED_ARG))
+	{
+		mcv_ok = false;
 		result = false;
 	}
 
@@ -378,43 +405,28 @@ attribute_statistics_update_internal(Oid reloid,
 		replaces[Anum_pg_statistic_stadistinct - 1] = true;
 	}
 
-	/* STATISTIC_KIND_MCV */
-	if (do_mcv)
+	/*
+	 * Treat both MCV kinds as a unit.  A failed import must not leave one
+	 * newly written list alongside a conflicting old or partially parsed
+	 * list. Other, independent statistics can still be updated as usual.
+	 */
+	if (mcv_ok && (do_mcv || do_mcv_value_sorted) &&
+		!attribute_statistics_update_mcv(fcinfo, &array_in_fn,
+										 atttypid, atttypmod, eq_opr, lt_opr, atttypcoll,
+										 do_mcv, do_mcv_value_sorted,
+										 values, nulls, replaces))
+		result = false;
+
+	/*
+	 * A metadata-only import must reject invalid retained MCV slots,
+	 * including kind 8 alone or outdated operator metadata.  Leave the tuple
+	 * unchanged, without invoking its ordering functions.
+	 */
+	if (mcv_ok && !do_mcv && !do_mcv_value_sorted &&
+		!statatt_check_mcv(values, nulls, false))
 	{
-		bool		converted;
-		Datum		stanumbers = PG_GETARG_DATUM(MOST_COMMON_FREQS_ARG);
-		Datum		stavalues = statatt_build_stavalues("most_common_vals",
-														&array_in_fn,
-														PG_GETARG_DATUM(MOST_COMMON_VALS_ARG),
-														atttypid, atttypmod,
-														&converted);
-
-		if (converted)
-		{
-			ArrayType  *vals_arr = DatumGetArrayTypeP(stavalues);
-			ArrayType  *nums_arr = DatumGetArrayTypeP(stanumbers);
-			int			nvals = ARR_DIMS(vals_arr)[0];
-			int			nnums = ARR_DIMS(nums_arr)[0];
-
-			if (nvals != nnums)
-			{
-				ereport(WARNING,
-						(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-						 errmsg("could not parse \"%s\": incorrect number of elements (same as \"%s\" required)",
-								"most_common_vals",
-								"most_common_freqs")));
-				result = false;
-			}
-			else
-			{
-				statatt_set_slot(values, nulls, replaces,
-								 STATISTIC_KIND_MCV,
-								 eq_opr, atttypcoll,
-								 stanumbers, false, stavalues, false);
-			}
-		}
-		else
-			result = false;
+		result = false;
+		goto cleanup;
 	}
 
 	/* STATISTIC_KIND_HISTOGRAM */
@@ -549,11 +561,60 @@ attribute_statistics_update_internal(Oid reloid,
 
 	upsert_pg_statistic(starel, statup, values, nulls, replaces);
 
+cleanup:
 	if (HeapTupleIsValid(statup))
 		ReleaseSysCache(statup);
 	table_close(starel, RowExclusiveLock);
 
 	return result;
+}
+
+/* Stage MCV updates and validate against any retained counterpart. */
+static bool
+attribute_statistics_update_mcv(FunctionCallInfo fcinfo, FmgrInfo *array_in,
+								Oid typid, int32 typmod, Oid eq_opr, Oid lt_opr,
+								Oid collation,
+								bool do_mcv, bool do_value_sorted,
+								Datum *values, bool *nulls, bool *replaces)
+{
+	Datum		newvalues[Natts_pg_statistic];
+	bool		newnulls[Natts_pg_statistic];
+	bool		newreplaces[Natts_pg_statistic];
+
+	memcpy(newvalues, values, sizeof(newvalues));
+	memcpy(newnulls, nulls, sizeof(newnulls));
+	memcpy(newreplaces, replaces, sizeof(newreplaces));
+
+	for (int i = 0; i < 2; i++)
+	{
+		bool		converted;
+		int			valarg;
+		int			freqarg;
+		int			kind;
+		Datum		stavalues;
+
+		if (!(i == 0 ? do_mcv : do_value_sorted))
+			continue;
+		valarg = i == 0 ? MOST_COMMON_VALS_ARG : MOST_COMMON_VALS_VALUE_SORTED_ARG;
+		freqarg = i == 0 ? MOST_COMMON_FREQS_ARG : MOST_COMMON_FREQS_VALUE_SORTED_ARG;
+		kind = i == 0 ? STATISTIC_KIND_MCV : STATISTIC_KIND_MCV_VALUE_SORTED;
+		stavalues = statatt_build_stavalues(attarginfo[valarg].argname,
+											array_in, PG_GETARG_DATUM(valarg),
+											typid, typmod, &converted);
+		if (!converted)
+			return false;
+		statatt_set_slot(newvalues, newnulls, newreplaces, kind,
+						 i == 0 ? eq_opr : lt_opr, collation,
+						 PG_GETARG_DATUM(freqarg), false, stavalues, false);
+	}
+
+	if (!statatt_check_mcv(newvalues, newnulls, do_value_sorted))
+		return false;
+
+	memcpy(values, newvalues, sizeof(newvalues));
+	memcpy(nulls, newnulls, sizeof(newnulls));
+	memcpy(replaces, newreplaces, sizeof(newreplaces));
+	return true;
 }
 
 /*
@@ -732,7 +793,9 @@ import_attribute_statistics(Relation rel, AttrNumber attnum, bool inherited,
 							const NullableDatum *elem_count_histogram,
 							const NullableDatum *range_length_histogram,
 							const NullableDatum *range_empty_frac,
-							const NullableDatum *range_bounds_histogram)
+							const NullableDatum *range_bounds_histogram,
+							const NullableDatum *most_common_vals_value_sorted,
+							const NullableDatum *most_common_freqs_value_sorted)
 {
 	LOCAL_FCINFO(newfcinfo, NUM_ATTRIBUTE_STATS_ARGS);
 	Oid			reloid = RelationGetRelid(rel);
@@ -752,6 +815,8 @@ import_attribute_statistics(Relation rel, AttrNumber attnum, bool inherited,
 	Assert(range_length_histogram);
 	Assert(range_empty_frac);
 	Assert(range_bounds_histogram);
+	Assert(most_common_vals_value_sorted);
+	Assert(most_common_freqs_value_sorted);
 
 	/* annoyingly, get_attname doesn't check attisdropped */
 	if (attname == NULL ||
@@ -789,6 +854,8 @@ import_attribute_statistics(Relation rel, AttrNumber attnum, bool inherited,
 	newfcinfo->args[RANGE_LENGTH_HISTOGRAM_ARG] = *range_length_histogram;
 	newfcinfo->args[RANGE_EMPTY_FRAC_ARG] = *range_empty_frac;
 	newfcinfo->args[RANGE_BOUNDS_HISTOGRAM_ARG] = *range_bounds_histogram;
+	newfcinfo->args[MOST_COMMON_VALS_VALUE_SORTED_ARG] = *most_common_vals_value_sorted;
+	newfcinfo->args[MOST_COMMON_FREQS_VALUE_SORTED_ARG] = *most_common_freqs_value_sorted;
 
 	return attribute_statistics_update_internal(reloid, attname, attnum,
 												inherited, newfcinfo);

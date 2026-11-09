@@ -98,6 +98,8 @@ enum extended_stats_exprs_element
 	RANGE_LENGTH_HISTOGRAM_ELEM,
 	RANGE_EMPTY_FRAC_ELEM,
 	RANGE_BOUNDS_HISTOGRAM_ELEM,
+	MOST_COMMON_VALS_VALUE_SORTED_ELEM,
+	MOST_COMMON_FREQS_VALUE_SORTED_ELEM,
 	NUM_ATTRIBUTE_STATS_ELEMS
 };
 
@@ -118,7 +120,9 @@ static const char *extexprargname[NUM_ATTRIBUTE_STATS_ELEMS] =
 	"elem_count_histogram",
 	"range_length_histogram",
 	"range_empty_frac",
-	"range_bounds_histogram"
+	"range_bounds_histogram",
+	"most_common_vals_value_sorted",
+	"most_common_freqs_value_sorted"
 };
 
 static bool extended_statistics_update(FunctionCallInfo fcinfo);
@@ -1175,10 +1179,10 @@ import_pg_statistic(Relation pgsd, JsonbContainer *cont,
 		goto pg_statistic_error;
 
 	/*
-	 * There are two arg pairs, MCV+MCF and MCEV+MCEF.  Both values must
-	 * either be found or not be found.  Any disagreement is a warning.  Once
-	 * we have ruled out disagreeing pairs, we can use either found flag as a
-	 * proxy for the other.
+	 * For each values/frequencies pair (MCV, value-sorted MCV, or MCELEM), both
+	 * arguments must either be found or not be found.  Any disagreement is a
+	 * warning.  Once we have ruled out disagreeing pairs, we can use either
+	 * found flag as a proxy for the other.
 	 */
 	if (found[MOST_COMMON_VALS_ELEM] != found[MOST_COMMON_FREQS_ELEM])
 	{
@@ -1189,6 +1193,17 @@ import_pg_statistic(Relation pgsd, JsonbContainer *cont,
 				errhint("\"%s\" and \"%s\" must be both either strings or nulls.",
 						extexprargname[MOST_COMMON_VALS_ELEM],
 						extexprargname[MOST_COMMON_FREQS_ELEM]));
+		goto pg_statistic_error;
+	}
+	if (found[MOST_COMMON_VALS_VALUE_SORTED_ELEM] != found[MOST_COMMON_FREQS_VALUE_SORTED_ELEM])
+	{
+		ereport(WARNING,
+				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				errmsg("could not parse \"%s\": invalid element in expression %d",
+					   argname, exprnum),
+				errhint("\"%s\" and \"%s\" must be both either strings or nulls.",
+						extexprargname[MOST_COMMON_VALS_VALUE_SORTED_ELEM],
+						extexprargname[MOST_COMMON_FREQS_VALUE_SORTED_ELEM]));
 		goto pg_statistic_error;
 	}
 	if (found[MOST_COMMON_ELEMS_ELEM] != found[MOST_COMMON_ELEM_FREQS_ELEM])
@@ -1376,6 +1391,54 @@ import_pg_statistic(Relation pgsd, JsonbContainer *cont,
 			goto pg_statistic_error;
 	}
 
+	if (found[MOST_COMMON_VALS_VALUE_SORTED_ELEM])
+	{
+		Datum		stavalues;
+		Datum		stanumbers;
+		bool		val_ok = false;
+		bool		num_ok = false;
+		char	   *s;
+
+		s = jbv_string_get_cstr(&val[MOST_COMMON_VALS_VALUE_SORTED_ELEM]);
+		stavalues = array_in_safe(array_in_fn, s, typid, typmod, exprnum,
+								  extexprargname[MOST_COMMON_VALS_VALUE_SORTED_ELEM],
+								  &val_ok);
+
+		pfree(s);
+
+		s = jbv_string_get_cstr(&val[MOST_COMMON_FREQS_VALUE_SORTED_ELEM]);
+		stanumbers = array_in_safe(array_in_fn, s, FLOAT4OID, -1, exprnum,
+								   extexprargname[MOST_COMMON_FREQS_VALUE_SORTED_ELEM],
+								   &num_ok);
+		pfree(s);
+
+		/* Only set the slot if both datums have been built */
+		if (val_ok && num_ok)
+		{
+			ArrayType  *vals_arr = DatumGetArrayTypeP(stavalues);
+			ArrayType  *nums_arr = DatumGetArrayTypeP(stanumbers);
+			int			nvals = ARR_DIMS(vals_arr)[0];
+			int			nnums = ARR_DIMS(nums_arr)[0];
+
+			if (nvals != nnums)
+			{
+				ereport(WARNING,
+						(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+						 errmsg("could not parse \"%s\": incorrect number of elements (same as \"%s\" required)",
+								"most_common_vals_value_sorted",
+								"most_common_freqs_value_sorted")));
+				goto pg_statistic_error;
+			}
+
+			statatt_set_slot(values, nulls, replaces,
+							 STATISTIC_KIND_MCV_VALUE_SORTED,
+							 basetypcache->lt_opr, typcoll,
+							 stanumbers, false, stavalues, false);
+		}
+		else
+			goto pg_statistic_error;
+	}
+
 	/* STATISTIC_KIND_HISTOGRAM */
 	if (found[HISTOGRAM_BOUNDS_ELEM])
 	{
@@ -1531,6 +1594,10 @@ import_pg_statistic(Relation pgsd, JsonbContainer *cont,
 		else
 			goto pg_statistic_error;
 	}
+
+	/* Share the attribute import checks, including cross-kind consistency. */
+	if (!statatt_check_mcv(values, nulls, found[MOST_COMMON_VALS_VALUE_SORTED_ELEM]))
+		goto pg_statistic_error;
 
 	pgstup = heap_form_tuple(RelationGetDescr(pgsd), values, nulls);
 	pgstdat = heap_copy_tuple_as_datum(pgstup, RelationGetDescr(pgsd));

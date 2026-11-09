@@ -2633,6 +2633,7 @@ pg_stats| SELECT n.nspname AS schemaname,
             WHEN (s.stakind3 = 1) THEN s.stavalues3
             WHEN (s.stakind4 = 1) THEN s.stavalues4
             WHEN (s.stakind5 = 1) THEN s.stavalues5
+            WHEN (s.stakind6 = 1) THEN s.stavalues6
             ELSE NULL::anyarray
         END AS most_common_vals,
         CASE
@@ -2641,6 +2642,7 @@ pg_stats| SELECT n.nspname AS schemaname,
             WHEN (s.stakind3 = 1) THEN s.stanumbers3
             WHEN (s.stakind4 = 1) THEN s.stanumbers4
             WHEN (s.stakind5 = 1) THEN s.stanumbers5
+            WHEN (s.stakind6 = 1) THEN s.stanumbers6
             ELSE NULL::real[]
         END AS most_common_freqs,
         CASE
@@ -2649,6 +2651,7 @@ pg_stats| SELECT n.nspname AS schemaname,
             WHEN (s.stakind3 = 2) THEN s.stavalues3
             WHEN (s.stakind4 = 2) THEN s.stavalues4
             WHEN (s.stakind5 = 2) THEN s.stavalues5
+            WHEN (s.stakind6 = 2) THEN s.stavalues6
             ELSE NULL::anyarray
         END AS histogram_bounds,
         CASE
@@ -2657,6 +2660,7 @@ pg_stats| SELECT n.nspname AS schemaname,
             WHEN (s.stakind3 = 3) THEN s.stanumbers3[1]
             WHEN (s.stakind4 = 3) THEN s.stanumbers4[1]
             WHEN (s.stakind5 = 3) THEN s.stanumbers5[1]
+            WHEN (s.stakind6 = 3) THEN s.stanumbers6[1]
             ELSE NULL::real
         END AS correlation,
         CASE
@@ -2665,6 +2669,7 @@ pg_stats| SELECT n.nspname AS schemaname,
             WHEN (s.stakind3 = 4) THEN s.stavalues3
             WHEN (s.stakind4 = 4) THEN s.stavalues4
             WHEN (s.stakind5 = 4) THEN s.stavalues5
+            WHEN (s.stakind6 = 4) THEN s.stavalues6
             ELSE NULL::anyarray
         END AS most_common_elems,
         CASE
@@ -2673,6 +2678,7 @@ pg_stats| SELECT n.nspname AS schemaname,
             WHEN (s.stakind3 = 4) THEN s.stanumbers3
             WHEN (s.stakind4 = 4) THEN s.stanumbers4
             WHEN (s.stakind5 = 4) THEN s.stanumbers5
+            WHEN (s.stakind6 = 4) THEN s.stanumbers6
             ELSE NULL::real[]
         END AS most_common_elem_freqs,
         CASE
@@ -2681,6 +2687,7 @@ pg_stats| SELECT n.nspname AS schemaname,
             WHEN (s.stakind3 = 5) THEN s.stanumbers3
             WHEN (s.stakind4 = 5) THEN s.stanumbers4
             WHEN (s.stakind5 = 5) THEN s.stanumbers5
+            WHEN (s.stakind6 = 5) THEN s.stanumbers6
             ELSE NULL::real[]
         END AS elem_count_histogram,
         CASE
@@ -2689,6 +2696,7 @@ pg_stats| SELECT n.nspname AS schemaname,
             WHEN (s.stakind3 = 6) THEN s.stavalues3
             WHEN (s.stakind4 = 6) THEN s.stavalues4
             WHEN (s.stakind5 = 6) THEN s.stavalues5
+            WHEN (s.stakind6 = 6) THEN s.stavalues6
             ELSE NULL::anyarray
         END AS range_length_histogram,
         CASE
@@ -2697,6 +2705,7 @@ pg_stats| SELECT n.nspname AS schemaname,
             WHEN (s.stakind3 = 6) THEN s.stanumbers3[1]
             WHEN (s.stakind4 = 6) THEN s.stanumbers4[1]
             WHEN (s.stakind5 = 6) THEN s.stanumbers5[1]
+            WHEN (s.stakind6 = 6) THEN s.stanumbers6[1]
             ELSE NULL::real
         END AS range_empty_frac,
         CASE
@@ -2705,8 +2714,27 @@ pg_stats| SELECT n.nspname AS schemaname,
             WHEN (s.stakind3 = 7) THEN s.stavalues3
             WHEN (s.stakind4 = 7) THEN s.stavalues4
             WHEN (s.stakind5 = 7) THEN s.stavalues5
+            WHEN (s.stakind6 = 7) THEN s.stavalues6
             ELSE NULL::anyarray
-        END AS range_bounds_histogram
+        END AS range_bounds_histogram,
+        CASE
+            WHEN (s.stakind1 = 8) THEN s.stavalues1
+            WHEN (s.stakind2 = 8) THEN s.stavalues2
+            WHEN (s.stakind3 = 8) THEN s.stavalues3
+            WHEN (s.stakind4 = 8) THEN s.stavalues4
+            WHEN (s.stakind5 = 8) THEN s.stavalues5
+            WHEN (s.stakind6 = 8) THEN s.stavalues6
+            ELSE NULL::anyarray
+        END AS most_common_vals_value_sorted,
+        CASE
+            WHEN (s.stakind1 = 8) THEN s.stanumbers1
+            WHEN (s.stakind2 = 8) THEN s.stanumbers2
+            WHEN (s.stakind3 = 8) THEN s.stanumbers3
+            WHEN (s.stakind4 = 8) THEN s.stanumbers4
+            WHEN (s.stakind5 = 8) THEN s.stanumbers5
+            WHEN (s.stakind6 = 8) THEN s.stanumbers6
+            ELSE NULL::real[]
+        END AS most_common_freqs_value_sorted
    FROM (((pg_statistic s
      JOIN pg_class c ON ((c.oid = s.starelid)))
      JOIN pg_attribute a ON (((c.oid = a.attrelid) AND (a.attnum = s.staattnum))))
@@ -2760,6 +2788,7 @@ pg_stats_ext_exprs| SELECT cn.nspname AS schemaname,
             WHEN ((stat.a).stakind3 = 1) THEN (stat.a).stavalues3
             WHEN ((stat.a).stakind4 = 1) THEN (stat.a).stavalues4
             WHEN ((stat.a).stakind5 = 1) THEN (stat.a).stavalues5
+            WHEN ((stat.a).stakind6 = 1) THEN (stat.a).stavalues6
             ELSE NULL::anyarray
         END AS most_common_vals,
         CASE
@@ -2768,6 +2797,7 @@ pg_stats_ext_exprs| SELECT cn.nspname AS schemaname,
             WHEN ((stat.a).stakind3 = 1) THEN (stat.a).stanumbers3
             WHEN ((stat.a).stakind4 = 1) THEN (stat.a).stanumbers4
             WHEN ((stat.a).stakind5 = 1) THEN (stat.a).stanumbers5
+            WHEN ((stat.a).stakind6 = 1) THEN (stat.a).stanumbers6
             ELSE NULL::real[]
         END AS most_common_freqs,
         CASE
@@ -2776,6 +2806,7 @@ pg_stats_ext_exprs| SELECT cn.nspname AS schemaname,
             WHEN ((stat.a).stakind3 = 2) THEN (stat.a).stavalues3
             WHEN ((stat.a).stakind4 = 2) THEN (stat.a).stavalues4
             WHEN ((stat.a).stakind5 = 2) THEN (stat.a).stavalues5
+            WHEN ((stat.a).stakind6 = 2) THEN (stat.a).stavalues6
             ELSE NULL::anyarray
         END AS histogram_bounds,
         CASE
@@ -2784,6 +2815,7 @@ pg_stats_ext_exprs| SELECT cn.nspname AS schemaname,
             WHEN ((stat.a).stakind3 = 3) THEN (stat.a).stanumbers3[1]
             WHEN ((stat.a).stakind4 = 3) THEN (stat.a).stanumbers4[1]
             WHEN ((stat.a).stakind5 = 3) THEN (stat.a).stanumbers5[1]
+            WHEN ((stat.a).stakind6 = 3) THEN (stat.a).stanumbers6[1]
             ELSE NULL::real
         END AS correlation,
         CASE
@@ -2792,6 +2824,7 @@ pg_stats_ext_exprs| SELECT cn.nspname AS schemaname,
             WHEN ((stat.a).stakind3 = 4) THEN (stat.a).stavalues3
             WHEN ((stat.a).stakind4 = 4) THEN (stat.a).stavalues4
             WHEN ((stat.a).stakind5 = 4) THEN (stat.a).stavalues5
+            WHEN ((stat.a).stakind6 = 4) THEN (stat.a).stavalues6
             ELSE NULL::anyarray
         END AS most_common_elems,
         CASE
@@ -2800,6 +2833,7 @@ pg_stats_ext_exprs| SELECT cn.nspname AS schemaname,
             WHEN ((stat.a).stakind3 = 4) THEN (stat.a).stanumbers3
             WHEN ((stat.a).stakind4 = 4) THEN (stat.a).stanumbers4
             WHEN ((stat.a).stakind5 = 4) THEN (stat.a).stanumbers5
+            WHEN ((stat.a).stakind6 = 4) THEN (stat.a).stanumbers6
             ELSE NULL::real[]
         END AS most_common_elem_freqs,
         CASE
@@ -2808,6 +2842,7 @@ pg_stats_ext_exprs| SELECT cn.nspname AS schemaname,
             WHEN ((stat.a).stakind3 = 5) THEN (stat.a).stanumbers3
             WHEN ((stat.a).stakind4 = 5) THEN (stat.a).stanumbers4
             WHEN ((stat.a).stakind5 = 5) THEN (stat.a).stanumbers5
+            WHEN ((stat.a).stakind6 = 5) THEN (stat.a).stanumbers6
             ELSE NULL::real[]
         END AS elem_count_histogram,
         CASE
@@ -2816,6 +2851,7 @@ pg_stats_ext_exprs| SELECT cn.nspname AS schemaname,
             WHEN ((stat.a).stakind3 = 6) THEN (stat.a).stavalues3
             WHEN ((stat.a).stakind4 = 6) THEN (stat.a).stavalues4
             WHEN ((stat.a).stakind5 = 6) THEN (stat.a).stavalues5
+            WHEN ((stat.a).stakind6 = 6) THEN (stat.a).stavalues6
             ELSE NULL::anyarray
         END AS range_length_histogram,
         CASE
@@ -2824,6 +2860,7 @@ pg_stats_ext_exprs| SELECT cn.nspname AS schemaname,
             WHEN ((stat.a).stakind3 = 6) THEN (stat.a).stanumbers3[1]
             WHEN ((stat.a).stakind4 = 6) THEN (stat.a).stanumbers4[1]
             WHEN ((stat.a).stakind5 = 6) THEN (stat.a).stanumbers5[1]
+            WHEN ((stat.a).stakind6 = 6) THEN (stat.a).stanumbers6[1]
             ELSE NULL::real
         END AS range_empty_frac,
         CASE
@@ -2832,8 +2869,27 @@ pg_stats_ext_exprs| SELECT cn.nspname AS schemaname,
             WHEN ((stat.a).stakind3 = 7) THEN (stat.a).stavalues3
             WHEN ((stat.a).stakind4 = 7) THEN (stat.a).stavalues4
             WHEN ((stat.a).stakind5 = 7) THEN (stat.a).stavalues5
+            WHEN ((stat.a).stakind6 = 7) THEN (stat.a).stavalues6
             ELSE NULL::anyarray
-        END AS range_bounds_histogram
+        END AS range_bounds_histogram,
+        CASE
+            WHEN ((stat.a).stakind1 = 8) THEN (stat.a).stavalues1
+            WHEN ((stat.a).stakind2 = 8) THEN (stat.a).stavalues2
+            WHEN ((stat.a).stakind3 = 8) THEN (stat.a).stavalues3
+            WHEN ((stat.a).stakind4 = 8) THEN (stat.a).stavalues4
+            WHEN ((stat.a).stakind5 = 8) THEN (stat.a).stavalues5
+            WHEN ((stat.a).stakind6 = 8) THEN (stat.a).stavalues6
+            ELSE NULL::anyarray
+        END AS most_common_vals_value_sorted,
+        CASE
+            WHEN ((stat.a).stakind1 = 8) THEN (stat.a).stanumbers1
+            WHEN ((stat.a).stakind2 = 8) THEN (stat.a).stanumbers2
+            WHEN ((stat.a).stakind3 = 8) THEN (stat.a).stanumbers3
+            WHEN ((stat.a).stakind4 = 8) THEN (stat.a).stanumbers4
+            WHEN ((stat.a).stakind5 = 8) THEN (stat.a).stanumbers5
+            WHEN ((stat.a).stakind6 = 8) THEN (stat.a).stanumbers6
+            ELSE NULL::real[]
+        END AS most_common_freqs_value_sorted
    FROM (((((pg_statistic_ext s
      JOIN pg_class c ON ((c.oid = s.stxrelid)))
      LEFT JOIN pg_statistic_ext_data sd ON ((s.oid = sd.stxoid)))
