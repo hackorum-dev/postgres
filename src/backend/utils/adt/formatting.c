@@ -2375,6 +2375,8 @@ casefold_str_cmp(const char *name, size_t name_len,
 /*
  * Sequentially search an array of possibly non-English words for
  * a case-insensitive match to the initial character(s) of "name".
+ * Some names are prefixes of others (Turkish "Pazar" and "Pazartesi", or
+ * the Vietnamese names of months 1 and 10), so we return the longest match.
  *
  * This has the same API as seq_search_ascii(), but we use a more general
  * case-folding transformation to achieve case-insensitivity.  Case folding
@@ -2391,6 +2393,7 @@ seq_search_localized(const char *name, char **array, size_t *len, Oid collid)
 	char	   *upper_name;
 	char	   *lower_name;
 	pg_locale_t mylocale;
+	int			match = -1;
 
 	*len = 0;
 
@@ -2406,12 +2409,14 @@ seq_search_localized(const char *name, char **array, size_t *len, Oid collid)
 	{
 		size_t		element_len = strlen(*a);
 
-		if (strncmp(name, *a, element_len) == 0)
+		if (element_len > *len && strncmp(name, *a, element_len) == 0)
 		{
 			*len = element_len;
-			return a - array;
+			match = a - array;
 		}
 	}
+	if (match >= 0)
+		return match;
 
 	mylocale = pg_newlocale_from_collation(collid);
 
@@ -2491,9 +2496,12 @@ seq_search_localized(const char *name, char **array, size_t *len, Oid collid)
 
 			if (casefold_str_cmp(name, substr_len, lower_element, lower_element_len, mylocale))
 			{
-				*len = substr_len;
-				pfree(lower_name);
-				return a - array;
+				if (substr_len > *len)
+				{
+					*len = substr_len;
+					match = a - array;
+				}
+				continue;
 			}
 
 			/*
@@ -2510,16 +2518,19 @@ seq_search_localized(const char *name, char **array, size_t *len, Oid collid)
 									 lower_element, lower_element_len,
 									 mylocale))
 				{
-					*len = substr_len;
-					pfree(lower_name);
-					return a - array;
+					if (substr_len > *len)
+					{
+						*len = substr_len;
+						match = a - array;
+					}
+					break;
 				}
 			}
 		}
 	}
 
 	pfree(lower_name);
-	return -1;
+	return match;
 }
 
 /*
