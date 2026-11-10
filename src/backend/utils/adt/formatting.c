@@ -2507,10 +2507,14 @@ seq_search_localized(const char *name, char **array, size_t *len, Oid collid)
 			/*
 			 * As last resort, try the case conversion and comparison for
 			 * every substring from the beginning of the original string until
-			 * we find a match.
+			 * we find a match.  Unless case mapping removes characters, a
+			 * substring longer than MAX_L10N_DATA characters does not fit in
+			 * casefold_str_cmp()'s buffers, so stop there rather than fold
+			 * every prefix of a long input.
 			 */
 			substr_len = 0;
-			while (substr_len < name_len)
+			while (substr_len < name_len &&
+				   substr_len < MAX_L10N_DATA * MAX_MULTIBYTE_CHAR_LEN)
 			{
 				substr_len += pg_mblen_range(name + substr_len, name_end);
 

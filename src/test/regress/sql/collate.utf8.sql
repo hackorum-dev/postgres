@@ -152,3 +152,9 @@ SELECT 'δ' ~* '[Γ-Λ]' COLLATE PG_UNICODE_FAST; -- same as above with cases re
 
 -- case folding
 select casefold('AbCd 123 #$% ıiIİ ẞ ß Ǆǅǆ Σσς' collate PG_UNICODE_FAST);
+
+-- localized names whose case mapping changes the number of characters
+SET lc_time TO 'C';
+SELECT to_date('Auguﬆ 2010', 'TMMonth YYYY' COLLATE PG_UNICODE_FAST);
+SELECT to_date('FRİ ' || repeat('x', 100000), 'TMDy' COLLATE PG_UNICODE_FAST); -- fail
+RESET lc_time;
