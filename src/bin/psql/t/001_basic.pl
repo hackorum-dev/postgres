@@ -577,4 +577,33 @@ psql_fails_like(
 	qr/wrong key/,
 	'\unrestrict does not do backquote expansion');
 
+# \dRs+ shows the conflict log table as a footer.  The table is named after
+# the subscription OID (pg_conflict.pg_conflict_log_<subid>), which varies
+# from run to run, so match the name with a regex instead of the regression
+# test's expected output.  The test psql runs unaligned and tuples-only, which
+# suppresses footers, so switch to the aligned format first.
+$node->safe_psql('postgres',
+	"CREATE SUBSCRIPTION regress_sub_conflict_log
+	 CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub
+	 WITH (connect = false, conflict_log_destination = 'table');
+	 CREATE SUBSCRIPTION regress_sub_no_conflict_log
+	 CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub
+	 WITH (connect = false);");
+
+psql_like(
+	$node,
+	qq{\\pset format aligned
+\\pset tuples_only off
+\\dRs+ regress_sub_conflict_log},
+	qr/Conflict log table:\n\s+pg_conflict\.pg_conflict_log_\d+\n/,
+	'\dRs+ shows conflict log table footer');
+
+psql_like(
+	$node,
+	qq{\\pset format aligned
+\\pset tuples_only off
+\\dRs+ regress_sub_no_conflict_log},
+	qr/^(?=.*regress_sub_no_conflict_log)(?!.*Conflict log table:)/s,
+	'\dRs+ shows no conflict log table footer when none exists');
+
 done_testing();
