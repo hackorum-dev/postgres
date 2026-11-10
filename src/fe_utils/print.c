@@ -3355,6 +3355,38 @@ printTableAddCell(printTableContent *content, const char *cell,
 }
 
 /*
+ * Add a cell from a query result to a printTableContent, applying the
+ * formatting specified by opt for NULL, boolean, and numeric values.
+ */
+void
+printTableAddResultCell(printTableContent *content, const PGresult *result,
+						int row, int col, const printQueryOpt *opt,
+						bool translate)
+{
+	char	   *cell;
+	bool		mustfree = false;
+
+	if (PQgetisnull(result, row, col))
+		cell = opt->nullPrint ? opt->nullPrint : "";
+	else if (PQftype(result, col) == BOOLOID)
+		cell = (PQgetvalue(result, row, col)[0] == 't' ?
+				(opt->truePrint ? opt->truePrint : "t") :
+				(opt->falsePrint ? opt->falsePrint : "f"));
+	else
+	{
+		cell = PQgetvalue(result, row, col);
+		if (column_type_alignment(PQftype(result, col)) == 'r' &&
+			opt->topt.numericLocale)
+		{
+			cell = format_numeric_locale(cell);
+			mustfree = true;
+		}
+	}
+
+	printTableAddCell(content, cell, translate, mustfree);
+}
+
+/*
  * Add a footer to the table.
  *
  * Footers are added as elements of a singly-linked list, and the content is
@@ -3818,28 +3850,10 @@ printQuery(const PGresult *result, const printQueryOpt *opt,
 	{
 		for (c = 0; c < cont.ncolumns; c++)
 		{
-			char	   *cell;
-			bool		mustfree = false;
 			bool		translate;
 
-			if (PQgetisnull(result, r, c))
-				cell = opt->nullPrint ? opt->nullPrint : "";
-			else if (PQftype(result, c) == BOOLOID)
-				cell = (PQgetvalue(result, r, c)[0] == 't' ?
-						(opt->truePrint ? opt->truePrint : "t") :
-						(opt->falsePrint ? opt->falsePrint : "f"));
-			else
-			{
-				cell = PQgetvalue(result, r, c);
-				if (cont.aligns[c] == 'r' && opt->topt.numericLocale)
-				{
-					cell = format_numeric_locale(cell);
-					mustfree = true;
-				}
-			}
-
 			translate = (opt->translate_columns && opt->translate_columns[c]);
-			printTableAddCell(&cont, cell, translate, mustfree);
+			printTableAddResultCell(&cont, result, r, c, opt, translate);
 		}
 	}
 

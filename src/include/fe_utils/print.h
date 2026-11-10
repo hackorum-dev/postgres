@@ -214,6 +214,9 @@ extern void printTableAddHeader(printTableContent *content,
 								const char *header, bool translate, char align);
 extern void printTableAddCell(printTableContent *content,
 							  const char *cell, bool translate, bool mustfree);
+extern void printTableAddResultCell(printTableContent *content,
+									const PGresult *result, int row, int col,
+									const printQueryOpt *opt, bool translate);
 extern void printTableAddFooter(printTableContent *content,
 								const char *footer);
 extern void printTableSetFooter(printTableContent *content,
