@@ -6094,6 +6094,8 @@ examine_simple_variable(PlannerInfo *root, Var *var,
 
 		if (HeapTupleIsValid(vardata->statsTuple))
 		{
+			Bitmapset  *varattnos;
+
 			/*
 			 * Test if user has permission to read all rows from this column.
 			 *
@@ -6105,9 +6107,10 @@ examine_simple_variable(PlannerInfo *root, Var *var,
 			 * user doesn't have permission to see --- see
 			 * statistic_proc_security_check().
 			 */
-			vardata->acl_ok =
-				all_rows_selectable(root, var->varno,
-									bms_make_singleton(var->varattno - FirstLowInvalidHeapAttributeNumber));
+			varattnos = bms_make_singleton(var->varattno -
+										   FirstLowInvalidHeapAttributeNumber);
+			vardata->acl_ok = all_rows_selectable(root, var->varno, varattnos);
+			bms_free(varattnos);
 		}
 		else
 		{
