@@ -351,3 +351,15 @@ select casefold('AbCd 123 #$% ıiIİ ẞ ß Ǆǅǆ Σσς' collate PG_UNICODE_FA
  abcd 123 #$% ıiii̇ ss ss ǆǆǆ σσσ
 (1 row)
 
+-- localized names whose case mapping changes the number of characters
+SET lc_time TO 'C';
+SELECT to_date('Auguﬆ 2010', 'TMMonth YYYY' COLLATE PG_UNICODE_FAST);
+  to_date   
+------------
+ 08-01-2010
+(1 row)
+
+SELECT to_date('FRİ ' || repeat('x', 100000), 'TMDy' COLLATE PG_UNICODE_FAST); -- fail
+ERROR:  invalid value "FRİ" for "Dy"
+DETAIL:  The given value did not match any of the allowed values for this field.
+RESET lc_time;
