@@ -1504,6 +1504,7 @@ build_joinrel_restrictlist(PlannerInfo *root,
 						   SpecialJoinInfo *sjinfo)
 {
 	List	   *result;
+	List	   *eclauses;
 	Relids		both_input_relids;
 
 	both_input_relids = bms_union(outer_rel->relids, inner_rel->relids);
@@ -1523,15 +1524,18 @@ build_joinrel_restrictlist(PlannerInfo *root,
 	 * redundant with the clauses in the joininfo lists, so don't bother
 	 * checking.
 	 */
-	result = list_concat(result,
-						 generate_join_implied_equalities(root,
-														  joinrel->relids,
-														  outer_rel->relids,
-														  inner_rel,
-														  sjinfo));
+	eclauses = generate_join_implied_equalities(root,
+												joinrel->relids,
+												outer_rel->relids,
+												inner_rel,
+												sjinfo);
+	result = list_concat(result, eclauses);
+	list_free(eclauses);
 
 	/* We should not have accepted multiple clones of the same clause */
 	Assert(no_duplicate_clause_serials(result));
+
+	bms_free(both_input_relids);
 
 	return result;
 }
