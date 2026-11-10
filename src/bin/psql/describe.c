@@ -6771,11 +6771,12 @@ bool
 describeSubscriptions(const char *pattern, bool verbose)
 {
 	PQExpBufferData buf;
+	PQExpBufferData title;
 	PGresult   *res;
 	printQueryOpt myopt = pset.popt;
-	static const bool translate_columns[] = {false, false, false, false,
-		false, false, false, false, false, false, false, false, false, false,
-	false, false, false, false, false, false, false};
+	int			clt_col;
+	int			ncols;
+	static const bool translate_columns[] = {false, false, false, false};
 
 	initPQExpBuffer(&buf);
 
@@ -6870,9 +6871,28 @@ describeSubscriptions(const char *pattern, bool verbose)
 							  ", subskiplsn AS \"%s\"\n",
 							  gettext_noop("Skip LSN"));
 
+		/* Conflict log destination is supported in v20 and higher */
+		if (pset.sversion >= 200000)
+			appendPQExpBuffer(&buf,
+							  ", subconflictlogdest AS \"%s\"\n",
+							  gettext_noop("Conflict log destination"));
+
 		appendPQExpBuffer(&buf,
 						  ",  pg_catalog.obj_description(oid, 'pg_subscription') AS \"%s\"\n",
 						  gettext_noop("Description"));
+
+		/*
+		 * Fetch the conflict log table as a trailing internal column so it
+		 * can be displayed in a footer rather than as a table column.
+		 */
+		if (pset.sversion >= 200000)
+			appendPQExpBufferStr(&buf,
+								 ",  CASE WHEN subconflictlogrelid <> 0\n"
+								 "        THEN subconflictlogrelid::pg_catalog.regclass::pg_catalog.text\n"
+								 "   END AS conflict_log_table\n");
+		else
+			appendPQExpBufferStr(&buf,
+								 ",  NULL::pg_catalog.text AS conflict_log_table\n");
 	}
 
 	/* Only display subscriptions in current database. */
@@ -6898,15 +6918,93 @@ describeSubscriptions(const char *pattern, bool verbose)
 	if (!res)
 		return false;
 
-	myopt.title = _("List of subscriptions");
-	myopt.translate_header = true;
-	myopt.translate_columns = translate_columns;
-	myopt.n_translate_columns = lengthof(translate_columns);
+	if (!verbose)
+	{
+		myopt.title = _("List of subscriptions");
+		myopt.translate_header = true;
+		myopt.translate_columns = translate_columns;
+		myopt.n_translate_columns = lengthof(translate_columns);
 
-	printQuery(res, &myopt, pset.queryFout, false, pset.logfile);
+		printQuery(res, &myopt, pset.queryFout, false, pset.logfile);
 
+		PQclear(res);
+		return true;
+	}
+
+	if (PQntuples(res) == 0)
+	{
+		if (!pset.quiet)
+		{
+			if (pattern)
+				pg_log_error("Did not find any subscription named \"%s\".",
+							 pattern);
+			else
+				pg_log_error("Did not find any subscriptions.");
+		}
+
+		PQclear(res);
+		return false;
+	}
+
+	clt_col = PQnfields(res) - 1;
+	ncols = clt_col - 1;
+
+	initPQExpBuffer(&title);
+
+	for (int i = 0; i < PQntuples(res); i++)
+	{
+		printTableOpt topt = pset.popt.topt;
+		printTableContent cont;
+
+		/* Like \d, show only the footers, no row count. */
+		topt.default_footer = false;
+
+		printfPQExpBuffer(&title, _("Subscription %s"),
+						  PQgetvalue(res, i, 0));
+		printTableInit(&cont, &topt, title.data, ncols, 1);
+
+		for (int j = 1; j < clt_col; j++)
+		{
+			Oid			ftype = PQftype(res, j);
+			char	   *val;
+
+			printTableAddHeader(&cont, PQfname(res, j), true,
+								column_type_alignment(ftype));
+
+			if (PQgetisnull(res, i, j))
+				val = pset.popt.nullPrint ? pset.popt.nullPrint : "";
+			else if (ftype == BOOLOID)
+			{
+				val = (PQgetvalue(res, i, j)[0] == 't' ?
+					   (pset.popt.truePrint ? pset.popt.truePrint : "t") :
+					   (pset.popt.falsePrint ? pset.popt.falsePrint : "f"));
+			}
+			else
+				val = PQgetvalue(res, i, j);
+
+			printTableAddCell(&cont, val, false, false);
+		}
+
+		if (!PQgetisnull(res, i, clt_col))
+		{
+			char	   *footer;
+
+			printTableAddFooter(&cont, _("Conflict log table:"));
+			footer = psprintf("    %s", PQgetvalue(res, i, clt_col));
+			printTableAddFooter(&cont, footer);
+			pg_free(footer);
+		}
+
+		printTable(&cont, pset.queryFout, false, pset.logfile);
+		printTableCleanup(&cont);
+
+		if (CancelRequested)
+			break;
+	}
+
+	termPQExpBuffer(&title);
 	PQclear(res);
-	return true;
+	return !CancelRequested;
 }
 
 /*
