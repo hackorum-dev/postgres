@@ -2141,7 +2141,12 @@ match_unsorted_outer(PlannerInfo *root,
 										   jointype,
 										   PGS_NESTLOOP_MEMOIZE,
 										   extra))
+					{
+						/* The cache key lists were built just for this path */
+						list_free(((MemoizePath *) mpath)->param_exprs);
+						list_free(((MemoizePath *) mpath)->hash_operators);
 						pfree(mpath);
+					}
 				}
 			}
 
