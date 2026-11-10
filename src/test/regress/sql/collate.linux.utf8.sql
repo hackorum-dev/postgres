@@ -192,6 +192,14 @@ SELECT to_date('01 Aralık 2010', 'DD TMMONTH YYYY');
 SELECT to_date('01 aralık 2010', 'DD TMMONTH YYYY');
 SELECT to_date('2010 01 araLık', 'YYYY DD TMMONTH');
 
+-- "Pazar" (Sunday) and "Cuma" (Friday) are prefixes of other day names
+SELECT to_char(d, 'TMDay') AS day,
+       to_date(to_char(d, 'TMDay DD TMMonth YYYY'), 'TMDay DD TMMonth YYYY') = d AS initcap,
+       to_date(to_char(d, 'TMDAY DD TMMONTH YYYY'), 'TMDAY DD TMMONTH YYYY') = d AS upper,
+       to_date(to_char(d, 'TMday DD TMmonth YYYY'), 'TMday DD TMmonth YYYY') = d AS lower
+  FROM (SELECT date '2010-02-01' + i AS d FROM generate_series(0, 6) AS i) AS s;
+SELECT to_date('CUMARTESİ 06 ŞUBAT 2010', 'TMDAY DD TMMONTH YYYY' COLLATE "tr_TR");
+
 -- backwards parsing
 
 CREATE VIEW collview1 AS SELECT * FROM collate_test1 WHERE b COLLATE "C" >= 'bbc';
