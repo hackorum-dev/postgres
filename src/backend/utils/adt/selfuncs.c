@@ -3714,6 +3714,7 @@ add_unique_group_var(PlannerInfo *root, List *varinfos,
 			{
 				/* Delete the older item */
 				varinfos = foreach_delete_current(varinfos, lc);
+				pfree(varinfo);
 			}
 		}
 	}
@@ -3917,7 +3918,7 @@ estimate_num_groups(PlannerInfo *root, List *groupExprs, double input_rows,
 		{
 			if (contain_volatile_functions(groupexpr))
 			{
-				list_free(varinfos);
+				list_free_deep(varinfos);
 				return input_rows;
 			}
 			continue;
@@ -4124,8 +4125,19 @@ estimate_num_groups(PlannerInfo *root, List *groupExprs, double input_rows,
 			numdistinct *= reldistinct;
 		}
 
+		/*
+		 * We're done with the GroupVarInfos of this rel; the others are in
+		 * newvarinfos.  (estimate_multivariate_ndistinct may have replaced
+		 * relvarinfos, so use varinfos to find them.)
+		 */
+		foreach(l, varinfos)
+		{
+			GroupVarInfo *varinfo2 = (GroupVarInfo *) lfirst(l);
+
+			if (varinfo2->rel == rel)
+				pfree(varinfo2);
+		}
 		list_free(varinfos);
-		list_free_deep(relvarinfos);
 
 		varinfos = newvarinfos;
 	} while (varinfos != NIL);
@@ -4141,8 +4153,6 @@ estimate_num_groups(PlannerInfo *root, List *groupExprs, double input_rows,
 		numdistinct = input_rows;
 	if (numdistinct < 1.0)
 		numdistinct = 1.0;
-
-	list_free(varinfos);
 
 	return numdistinct;
 }
