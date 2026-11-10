@@ -1737,8 +1737,10 @@ sort_inner_and_outer(PlannerInfo *root,
 		list_free(cur_mergeclauses);
 		list_free(innerkeys);
 
-		if ((outerkeys != merge_pathkeys) && (innerkeys != merge_pathkeys))
-			list_free(outerkeys);
+		/* build_join_pathkeys() may have returned outerkeys itself */
+		if (merge_pathkeys != outerkeys)
+			list_free(merge_pathkeys);
+		list_free(outerkeys);
 	}
 
 	list_free(all_pathkeys);
