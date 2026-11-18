@@ -645,16 +645,20 @@ table_block_parallelscan_nextpage(Relation rel,
 uint64
 table_block_relation_size(Relation rel, ForkNumber forkNumber)
 {
+	SMgrRelation smgr = RelationGetSmgr(rel);
 	uint64		nblocks = 0;
 
 	/* InvalidForkNumber indicates returning the size for all forks */
 	if (forkNumber == InvalidForkNumber)
 	{
-		for (int i = 0; i < MAX_FORKNUM; i++)
-			nblocks += smgrnblocks(RelationGetSmgr(rel), i);
+		for (ForkNumber i = MAIN_FORKNUM; i <= MAX_FORKNUM; i++)
+		{
+			if (i == MAIN_FORKNUM || smgrexists(smgr, i))
+				nblocks += smgrnblocks(smgr, i);
+		}
 	}
 	else
-		nblocks = smgrnblocks(RelationGetSmgr(rel), forkNumber);
+		nblocks = smgrnblocks(smgr, forkNumber);
 
 	return nblocks * BLCKSZ;
 }
