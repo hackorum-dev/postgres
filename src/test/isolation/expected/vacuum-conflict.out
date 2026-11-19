@@ -147,3 +147,63 @@ step s1_begin: BEGIN;
 step s1_lock: LOCK vacuum_tab IN SHARE UPDATE EXCLUSIVE MODE;
 step s1_commit: COMMIT;
 step s2_reset: RESET ROLE;
+
+starting permutation: s1_begin s1_lock_part s2_auth s2_vacuum_parent s1_commit s2_reset
+step s1_begin: BEGIN;
+step s1_lock_part: LOCK vacuum_part IN SHARE UPDATE EXCLUSIVE MODE;
+step s2_auth: SET ROLE regress_vacuum_conflict;
+s2: WARNING:  permission denied to vacuum "vacuum_parent", skipping it
+s2: WARNING:  permission denied to vacuum "vacuum_part", skipping it
+step s2_vacuum_parent: VACUUM vacuum_parent;
+step s1_commit: COMMIT;
+step s2_reset: RESET ROLE;
+
+starting permutation: s1_begin s1_lock_part s2_auth s2_vacfull_parent s1_commit s2_reset
+step s1_begin: BEGIN;
+step s1_lock_part: LOCK vacuum_part IN SHARE UPDATE EXCLUSIVE MODE;
+step s2_auth: SET ROLE regress_vacuum_conflict;
+s2: WARNING:  permission denied to vacuum "vacuum_parent", skipping it
+s2: WARNING:  permission denied to vacuum "vacuum_part", skipping it
+step s2_vacfull_parent: VACUUM (FULL) vacuum_parent;
+step s1_commit: COMMIT;
+step s2_reset: RESET ROLE;
+
+starting permutation: s1_begin s1_lock_part s2_auth s2_analyze_parent s1_commit s2_reset
+step s1_begin: BEGIN;
+step s1_lock_part: LOCK vacuum_part IN SHARE UPDATE EXCLUSIVE MODE;
+step s2_auth: SET ROLE regress_vacuum_conflict;
+s2: WARNING:  permission denied to analyze "vacuum_parent", skipping it
+s2: WARNING:  permission denied to analyze "vacuum_part", skipping it
+step s2_analyze_parent: ANALYZE vacuum_parent;
+step s1_commit: COMMIT;
+step s2_reset: RESET ROLE;
+
+starting permutation: s1_begin s1_lock_inh s2_auth s2_vacuum_inh s1_commit s2_reset
+step s1_begin: BEGIN;
+step s1_lock_inh: LOCK vacuum_inh_child IN SHARE UPDATE EXCLUSIVE MODE;
+step s2_auth: SET ROLE regress_vacuum_conflict;
+s2: WARNING:  permission denied to vacuum "vacuum_inh_parent", skipping it
+s2: WARNING:  permission denied to vacuum "vacuum_inh_child", skipping it
+step s2_vacuum_inh: VACUUM vacuum_inh_parent;
+step s1_commit: COMMIT;
+step s2_reset: RESET ROLE;
+
+starting permutation: s1_begin s1_lock_inh s2_auth s2_vacfull_inh s1_commit s2_reset
+step s1_begin: BEGIN;
+step s1_lock_inh: LOCK vacuum_inh_child IN SHARE UPDATE EXCLUSIVE MODE;
+step s2_auth: SET ROLE regress_vacuum_conflict;
+s2: WARNING:  permission denied to vacuum "vacuum_inh_parent", skipping it
+s2: WARNING:  permission denied to vacuum "vacuum_inh_child", skipping it
+step s2_vacfull_inh: VACUUM (FULL) vacuum_inh_parent;
+step s1_commit: COMMIT;
+step s2_reset: RESET ROLE;
+
+starting permutation: s1_begin s1_lock_inh s2_auth s2_analyze_inh s1_commit s2_reset
+step s1_begin: BEGIN;
+step s1_lock_inh: LOCK vacuum_inh_child IN SHARE UPDATE EXCLUSIVE MODE;
+step s2_auth: SET ROLE regress_vacuum_conflict;
+s2: WARNING:  permission denied to analyze "vacuum_inh_parent", skipping it
+s2: WARNING:  permission denied to analyze "vacuum_inh_child", skipping it
+step s2_analyze_inh: ANALYZE vacuum_inh_parent;
+step s1_commit: COMMIT;
+step s2_reset: RESET ROLE;
