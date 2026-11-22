@@ -182,6 +182,10 @@ static void bt_check_every_level(Relation rel, Relation heaprel,
 								 bool rootdescend, bool checkunique);
 static BtreeLevel bt_check_level_from_leftmost(BtreeCheckState *state,
 											   BtreeLevel level);
+static Page bt_deletion_chain_descend(BtreeCheckState *state, BlockNumber *blkno,
+									  Page page, uint32 targetlevel);
+static BlockNumber bt_interrupted_deletion_topparent(BtreeCheckState *state,
+													 BlockNumber blkno, Page page);
 static bool bt_leftmost_ignoring_half_dead(BtreeCheckState *state,
 										   BlockNumber start,
 										   BTPageOpaque start_opaque);
@@ -745,11 +749,11 @@ bt_check_level_from_leftmost(BtreeCheckState *state, BtreeLevel level)
 		}
 
 		/*
-		 * Sibling links should be in mutual agreement.  There arises
-		 * leftcurrent == P_NONE && btpo_prev != P_NONE when the left sibling
-		 * of the parent's low-key downlink is half-dead.  (A half-dead page
-		 * has no downlink from its parent.)  Under heavyweight locking, the
-		 * last bt_leftmost_ignoring_half_dead() validated this btpo_prev.
+		 * Sibling links should be in mutual agreement.  An interrupted
+		 * deletion can leave half-dead leaves or live internal pages to the
+		 * left of the first page reached through a parent downlink, yielding
+		 * leftcurrent == P_NONE && btpo_prev != P_NONE.  Under heavyweight
+		 * locking, bt_leftmost_ignoring_half_dead() validated this btpo_prev.
 		 * Without heavyweight locking, validation of the P_NONE case remains
 		 * unimplemented.
 		 */
@@ -988,10 +992,10 @@ bt_entry_unique_check(BtreeCheckState *state, IndexTuple itup,
 }
 
 /*
- * Like P_LEFTMOST(start_opaque), but accept an arbitrarily-long chain of
- * half-dead, sibling-linked pages to the left.  If a half-dead page appears
- * under state->readonly, the database exited recovery between the first-stage
- * and second-stage WAL records of a deletion.
+ * Like P_LEFTMOST(start_opaque), but accept a sibling-linked chain of
+ * half-dead leaves or live internal deletion-chain pages to the left.
+ * Such a chain can remain after an interrupted VACUUM or after recovery
+ * stops between deletion WAL records.
  */
 static bool
 bt_leftmost_ignoring_half_dead(BtreeCheckState *state,
@@ -1020,15 +1024,19 @@ bt_leftmost_ignoring_half_dead(BtreeCheckState *state,
 		 * writes that side-links will continue to point to the siblings.
 		 * Check btpo_next for that property.
 		 */
-		all_half_dead = P_ISHALFDEAD(reached_opaque) &&
-			reached != start &&
+		all_half_dead = reached != start &&
 			reached != reached_from &&
-			reached_opaque->btpo_next == reached_from;
+			reached_opaque->btpo_next == reached_from &&
+			reached_opaque->btpo_level == start_opaque->btpo_level &&
+			!P_ISROOT(reached_opaque) &&
+			((P_ISHALFDEAD(reached_opaque) &&
+			  PageGetMaxOffsetNumber(page) < P_FIRSTDATAKEY(reached_opaque)) ||
+			 BlockNumberIsValid(bt_interrupted_deletion_topparent(state,
+																  reached, page)));
 		if (all_half_dead)
 		{
 			XLogRecPtr	pagelsn = PageGetLSN(page);
 
-			/* pagelsn should point to an XLOG_BTREE_MARK_PAGE_HALFDEAD */
 			ereport(DEBUG1,
 					(errcode(ERRCODE_NO_DATA),
 					 errmsg_internal("harmless interrupted page deletion detected in index \"%s\"",
@@ -1045,6 +1053,164 @@ bt_leftmost_ignoring_half_dead(BtreeCheckState *state,
 	}
 
 	return all_half_dead;
+}
+
+/*
+ * Follow a deletion chain's single downlinks from page down to targetlevel.
+ * Internal pages must be non-root, non-rightmost, and have a single child.
+ * Return the endpoint and update *blkno, or return NULL if the path cannot
+ * be deleted.  The caller retains ownership of page and must free any
+ * returned page.  Return deleted leaves too, so the caller can report a
+ * dangling downlink to one even when its level field is not trustworthy.
+ */
+static Page
+bt_deletion_chain_descend(BtreeCheckState *state, BlockNumber *blkno, Page page,
+						  uint32 targetlevel)
+{
+	Page		current = page;
+	BlockNumber startblock = *blkno;
+	uint32		level = BTPageGetOpaque(page)->btpo_level;
+
+	for (;;)
+	{
+		BTPageOpaque opaque = BTPageGetOpaque(current);
+		ItemId		itemid;
+		IndexTuple	itup;
+		BlockNumber child;
+
+		CHECK_FOR_INTERRUPTS();
+
+		if (targetlevel == 0 && P_ISLEAF(opaque) && P_ISDELETED(opaque))
+			break;
+
+		if (opaque->btpo_level != level)
+			ereport(ERROR,
+					(errcode(ERRCODE_INDEX_CORRUPTED),
+					 errmsg_internal("downlink points to block in index \"%s\" whose level is not one level down",
+									 RelationGetRelationName(state->rel)),
+					 errdetail_internal("Top parent/under check block=%u block pointed to=%u expected level=%u level in pointed to block=%u.",
+										startblock, *blkno, level,
+										opaque->btpo_level)));
+
+		if (level < targetlevel ||
+			P_ISDELETED(opaque) || P_ISROOT(opaque) || P_RIGHTMOST(opaque))
+			goto not_deletable;
+
+		if (P_ISLEAF(opaque))
+			break;
+
+		if (P_IGNORE(opaque) ||
+			PageGetMaxOffsetNumber(current) != P_FIRSTDATAKEY(opaque))
+			goto not_deletable;
+		if (level == targetlevel)
+			break;
+
+		itemid = PageGetItemIdCareful(state, *blkno, current,
+									  P_FIRSTDATAKEY(opaque));
+		itup = (IndexTuple) PageGetItem(current, itemid);
+		child = BTreeTupleGetDownLink(itup);
+
+		if (!BlockNumberIsValid(child) || child == P_NONE || child == *blkno)
+			goto not_deletable;
+		if (current != page)
+			pfree(current);
+		*blkno = child;
+		current = palloc_btree_page(state, child);
+		level--;
+	}
+
+	if (current == page)
+	{
+		current = palloc(BLCKSZ);
+		memcpy(current, page, BLCKSZ);
+	}
+	return current;
+
+not_deletable:
+	if (current != page)
+		pfree(current);
+	return NULL;
+}
+
+/*
+ * Return the current top parent of an interrupted multi-level deletion
+ * containing internal page blkno, or InvalidBlockNumber otherwise.
+ * _bt_mark_page_halfdead() marks only the leaf half-dead and removes the
+ * downlink to the subtree's top parent, which it stores in the leaf's high
+ * key.  The internal pages from the top parent down to the leaf stay live,
+ * each with a single downlink.
+ */
+static BlockNumber
+bt_interrupted_deletion_topparent(BtreeCheckState *state, BlockNumber blkno,
+								  Page page)
+{
+	BTPageOpaque opaque = BTPageGetOpaque(page);
+	BlockNumber leafblk = blkno;
+	Page		leaf;
+	BTPageOpaque leafopaque;
+	BlockNumber topparent = InvalidBlockNumber;
+	BlockNumber parentblk;
+	Page		top;
+	Page		parent;
+	bool		valid = false;
+
+	Assert(state->readonly);
+
+	if (P_ISLEAF(opaque) || P_IGNORE(opaque))
+		return InvalidBlockNumber;
+
+	leaf = bt_deletion_chain_descend(state, &leafblk, page, 0);
+	if (leaf == NULL)
+		return InvalidBlockNumber;
+
+	leafopaque = BTPageGetOpaque(leaf);
+	if (P_ISDELETED(leafopaque))
+		ereport(ERROR,
+				(errcode(ERRCODE_INDEX_CORRUPTED),
+				 errmsg_internal("downlink to deleted leaf page found in index \"%s\"",
+								 RelationGetRelationName(state->rel)),
+				 errdetail_internal("Top parent/target block=%u leaf block=%u top parent/under check lsn=%X/%08X.",
+									blkno, leafblk,
+									LSN_FORMAT_ARGS(PageGetLSN(page)))));
+
+	if (P_ISHALFDEAD(leafopaque) && !P_RIGHTMOST(leafopaque) &&
+		PageGetMaxOffsetNumber(leaf) < P_FIRSTDATAKEY(leafopaque))
+	{
+		ItemId		itemid = PageGetItemIdCareful(state, leafblk, leaf,
+												  P_HIKEY);
+		IndexTuple	hikey = (IndexTuple) PageGetItem(leaf, itemid);
+
+		topparent = BTreeTupleGetTopParent(hikey);
+	}
+	pfree(leaf);
+
+	if (!BlockNumberIsValid(topparent) || topparent == P_NONE)
+		return InvalidBlockNumber;
+	if (topparent == blkno)
+		return topparent;
+
+	top = palloc_btree_page(state, topparent);
+	if (BTPageGetOpaque(top)->btpo_level <= opaque->btpo_level)
+	{
+		pfree(top);
+		return InvalidBlockNumber;
+	}
+	parentblk = topparent;
+	parent = bt_deletion_chain_descend(state, &parentblk, top,
+									   opaque->btpo_level + 1);
+	if (parent != NULL)
+	{
+		BTPageOpaque parentopaque = BTPageGetOpaque(parent);
+		ItemId		itemid = PageGetItemIdCareful(state, parentblk, parent,
+												  P_FIRSTDATAKEY(parentopaque));
+		IndexTuple	itup = (IndexTuple) PageGetItem(parent, itemid);
+
+		valid = BTreeTupleGetDownLink(itup) == blkno;
+		pfree(parent);
+	}
+	pfree(top);
+
+	return valid ? topparent : InvalidBlockNumber;
 }
 
 /*
@@ -2547,12 +2713,6 @@ bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 						  BlockNumber blkno, Page page)
 {
 	BTPageOpaque opaque = BTPageGetOpaque(page);
-	ItemId		itemid;
-	IndexTuple	itup;
-	Page		child;
-	BTPageOpaque copaque;
-	uint32		level;
-	BlockNumber childblk;
 	XLogRecPtr	pagelsn;
 
 	Assert(state->readonly);
@@ -2621,68 +2781,6 @@ bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 	elog(DEBUG1, "checking for interrupted multi-level deletion due to missing downlink in index \"%s\"",
 		 RelationGetRelationName(state->rel));
 
-	level = opaque->btpo_level;
-	itemid = PageGetItemIdCareful(state, blkno, page, P_FIRSTDATAKEY(opaque));
-	itup = (IndexTuple) PageGetItem(page, itemid);
-	childblk = BTreeTupleGetDownLink(itup);
-	for (;;)
-	{
-		CHECK_FOR_INTERRUPTS();
-
-		child = palloc_btree_page(state, childblk);
-		copaque = BTPageGetOpaque(child);
-
-		if (P_ISLEAF(copaque))
-			break;
-
-		/* Do an extra sanity check in passing on internal pages */
-		if (copaque->btpo_level != level - 1)
-			ereport(ERROR,
-					(errcode(ERRCODE_INDEX_CORRUPTED),
-					 errmsg_internal("downlink points to block in index \"%s\" whose level is not one level down",
-									 RelationGetRelationName(state->rel)),
-					 errdetail_internal("Top parent/under check block=%u block pointed to=%u expected level=%u level in pointed to block=%u.",
-										blkno, childblk,
-										level - 1, copaque->btpo_level)));
-
-		level = copaque->btpo_level;
-		itemid = PageGetItemIdCareful(state, childblk, child,
-									  P_FIRSTDATAKEY(copaque));
-		itup = (IndexTuple) PageGetItem(child, itemid);
-		childblk = BTreeTupleGetDownLink(itup);
-		/* Be slightly more pro-active in freeing this memory, just in case */
-		pfree(child);
-	}
-
-	/*
-	 * Since there cannot be a concurrent VACUUM operation in readonly mode,
-	 * and since a page has no links within other pages (siblings and parent)
-	 * once it is marked fully deleted, it should be impossible to land on a
-	 * fully deleted page.  See bt_child_check() for further details.
-	 *
-	 * The bt_child_check() P_ISDELETED() check is repeated here because
-	 * bt_child_check() does not visit pages reachable through negative
-	 * infinity items.  Besides, bt_child_check() is unwilling to descend
-	 * multiple levels.  (The similar bt_child_check() P_ISDELETED() check
-	 * within bt_check_level_from_leftmost() won't reach the page either,
-	 * since the leaf's live siblings should have their sibling links updated
-	 * to bypass the deletion target page when it is marked fully dead.)
-	 *
-	 * If this error is raised, it might be due to a previous multi-level page
-	 * deletion that failed to realize that it wasn't yet safe to mark the
-	 * leaf page as fully dead.  A "dangling downlink" will still remain when
-	 * this happens.  The fact that the dangling downlink's page (the leaf's
-	 * parent/ancestor page) lacked a downlink is incidental.
-	 */
-	if (P_ISDELETED(copaque))
-		ereport(ERROR,
-				(errcode(ERRCODE_INDEX_CORRUPTED),
-				 errmsg_internal("downlink to deleted leaf page found in index \"%s\"",
-								 RelationGetRelationName(state->rel)),
-				 errdetail_internal("Top parent/target block=%u leaf block=%u top parent/under check lsn=%X/%08X.",
-									blkno, childblk,
-									LSN_FORMAT_ARGS(pagelsn))));
-
 	/*
 	 * Iff leaf page is half-dead, its high key top parent link should point
 	 * to what VACUUM considered to be the top parent page at the instant it
@@ -2693,13 +2791,8 @@ bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 	 * chain) is in a consistent state, enabling VACUUM to resume deleting the
 	 * entire chain the next time it encounters the half-dead leaf page.
 	 */
-	if (P_ISHALFDEAD(copaque) && !P_RIGHTMOST(copaque))
-	{
-		itemid = PageGetItemIdCareful(state, childblk, child, P_HIKEY);
-		itup = (IndexTuple) PageGetItem(child, itemid);
-		if (BTreeTupleGetTopParent(itup) == blkno)
-			return;
-	}
+	if (bt_interrupted_deletion_topparent(state, blkno, page) == blkno)
+		return;
 
 	ereport(ERROR,
 			(errcode(ERRCODE_INDEX_CORRUPTED),
