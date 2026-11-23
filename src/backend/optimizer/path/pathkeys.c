@@ -2048,10 +2048,11 @@ trim_mergeclauses_for_inner_pathkeys(PlannerInfo *root,
  *		above the given relation.
  *
  * We consider a pathkey potentially useful if it corresponds to the merge
- * ordering of either side of any joinclause for the rel.  This might be
- * overoptimistic, since joinclauses that require different other relations
- * might never be usable at the same time, but trying to be exact is likely
- * to be more trouble than it's worth.
+ * ordering of either side of any joinclause for the rel whose other side
+ * does not reference the rel.  This might be overoptimistic, since
+ * joinclauses that require different other relations might never be usable
+ * at the same time, but trying to be exact is likely to be more trouble than
+ * it's worth.
  *
  * To avoid doubling the number of mergejoin paths considered, we would like
  * to consider only one of the two scan directions (ASC or DESC) as useful
@@ -2099,8 +2100,29 @@ pathkeys_useful_for_merging(PlannerInfo *root, RelOptInfo *rel, List *pathkeys)
 					continue;
 				update_mergeclause_eclasses(root, restrictinfo);
 
-				if (pathkey->pk_eclass == restrictinfo->left_ec ||
-					pathkey->pk_eclass == restrictinfo->right_ec)
+				/*
+				 * To be usable as a mergeclause at some join above this rel,
+				 * the clause must have the pathkey's EC on one side, and its
+				 * other side must be computable from the other input of that
+				 * join.  The latter is impossible if the other side refers to
+				 * any of this rel's relids, so ignore the clause then, just
+				 * as eclass_useful_for_merging ignores EC members that
+				 * overlap the rel.
+				 *
+				 * This is not just an optimization.  After outer joins have
+				 * been commuted per identity 3, the joininfo list of a join
+				 * rel that has performed the pushed-down join(s) can still
+				 * contain clone versions of their clauses that will never be
+				 * applied (see subbuild_joinrel_restrictlist), and whose Vars
+				 * need not be available from the rel's reltarget.  Treating
+				 * such a clause as useful could leave us with pathkeys that
+				 * cannot be computed from the rel's output, which would
+				 * cause failures if, say, a Gather Merge is put atop the path.
+				 */
+				if ((pathkey->pk_eclass == restrictinfo->left_ec &&
+					 !bms_overlap(restrictinfo->right_relids, rel->relids)) ||
+					(pathkey->pk_eclass == restrictinfo->right_ec &&
+					 !bms_overlap(restrictinfo->left_relids, rel->relids)))
 				{
 					matched = true;
 					break;
