@@ -2937,6 +2937,18 @@ finish_xact_command(void)
 	{
 		CommitTransactionCommand();
 
+		/*
+		 * The commit itself can wait for a heavyweight lock, e.g. in
+		 * PreCommit_Notify() or in a deferred trigger, which is after
+		 * discard_statement_timeouts() threw away leftover timeout requests.
+		 * If the lock timeout fired just as such a lock was granted (see
+		 * ProcSleep()), its query cancel request is still pending, and it
+		 * would fail whatever we do next even though the commit succeeded. So
+		 * discard it here too.
+		 */
+		if (get_timeout_indicator(LOCK_TIMEOUT, true))
+			QueryCancelPending = false;
+
 #ifdef MEMORY_CONTEXT_CHECKING
 		/* Check all memory contexts that weren't freed during commit */
 		/* (those that were, were checked before being deleted) */
