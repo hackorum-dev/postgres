@@ -4309,6 +4309,14 @@ XLogFileRead(XLogSegNo segno, TimeLineID tli,
 		/* Success! */
 		curFileTLI = tli;
 
+		/*
+		 * WAL replay reads the segment sequentially, one XLOG_BLCKSZ page at
+		 * a time.  Tell the kernel so it can use more aggressive read-ahead.
+		 */
+#if defined(USE_POSIX_FADVISE) && defined(POSIX_FADV_SEQUENTIAL)
+		(void) posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+#endif
+
 		/* Report recovery progress in PS display */
 		snprintf(activitymsg, sizeof(activitymsg), "recovering %s",
 				 xlogfname);
