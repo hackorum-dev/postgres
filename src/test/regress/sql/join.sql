@@ -2868,6 +2868,38 @@ select * from onek t1
 where t1.unique1 < 1;
 
 --
+-- check that clone variants of outer-join quals that remain in the joininfo
+-- of a join rel formed by commuted outer joins, but can never be applied
+-- above it, do not make its pathkeys look useful for merging (bug #19787)
+--
+
+begin;
+
+create table oj_t1 (x int);
+create table oj_t2 (x int);
+create table oj_t3 (x int);
+create table oj_t4 (x int);
+analyze oj_t2, oj_t4;
+
+-- encourage use of a parallel merge join below the commuted outer joins
+set local cpu_tuple_cost = 1;
+set local parallel_tuple_cost = 0;
+set local min_parallel_table_scan_size = 0;
+
+explain (costs off)
+select 1 from oj_t1 t1
+  left join oj_t2 t2 on true
+  left join oj_t3 t3 on t3.x = t2.x
+  left join oj_t4 t4 on t4.x = t3.x;
+
+select 1 from oj_t1 t1
+  left join oj_t2 t2 on true
+  left join oj_t3 t3 on t3.x = t2.x
+  left join oj_t4 t4 on t4.x = t3.x;
+
+rollback;
+
+--
 -- check that an EC-derived condition is not enforced twice, both within a
 -- parameterized path and at the join above it
 --
