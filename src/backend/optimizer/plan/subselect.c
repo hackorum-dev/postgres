@@ -1381,7 +1381,8 @@ convert_ANY_sublink_to_join(PlannerInfo *root, SubLink *sublink,
 	 * safe to convert NOT IN to an anti-join.
 	 */
 	if (under_not &&
-		(!sublink_testexpr_is_not_nullable(root, sublink) ||
+		(contain_volatile_functions((Node *) subselect) ||
+		 !sublink_testexpr_is_not_nullable(root, sublink) ||
 		 !query_outputs_are_not_nullable(subselect)))
 		return NULL;
 
