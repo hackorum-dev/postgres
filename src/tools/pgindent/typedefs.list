@@ -2501,6 +2501,7 @@ QueryRepresentationOperand
 QuerySource
 QueueBackendStatus
 QueuePosition
+QueueWriterStatus
 QuitSignalReason
 RBTNode
 RBTOrderControl
