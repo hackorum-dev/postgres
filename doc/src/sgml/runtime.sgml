@@ -1959,6 +1959,23 @@ pg_dumpall -p 5432 | psql -d postgres -p 5433
     <productname>Slony</productname>, <productname>Londiste</productname>, and
     <productname>Bucardo</productname>.
    </para>
+
+   <para>
+    When using the built-in logical replication, incremental sequence changes
+    are not replicated, so ensure that the sequences on the subscriber are up
+    to date before switching over to it, once writes to the old primary server
+    have stopped; see <xref linkend="sequences-out-of-sync"/>.
+    If the old primary server is running <productname>PostgreSQL</productname>
+    19 or later and publishes its sequences (see
+    <link linkend="sql-createpublication-params-for-all-sequences"><literal>FOR ALL SEQUENCES</literal></link>),
+    use
+    <link linkend="sql-altersubscription-params-refresh-sequences">
+    <command>ALTER SUBSCRIPTION ... REFRESH SEQUENCES</command></link>;
+    otherwise, copy the current sequence values from the old primary server
+    (perhaps using <command>pg_dump</command>), or determine a sufficiently
+    high value from the tables themselves and set it with
+    <link linkend="functions-sequence"><function>setval</function></link>.
+   </para>
   </sect2>
  </sect1>
 

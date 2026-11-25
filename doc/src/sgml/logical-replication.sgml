@@ -1858,6 +1858,20 @@ Included in publications:
     <command>ALTER SUBSCRIPTION ... REFRESH SEQUENCES</command></link> to
     re-synchronize if necessary.
    </para>
+   <para>
+    Because incremental sequence changes are not replicated, the new primary
+    can generate sequence values that were already used on the publisher
+    after a switchover or failover to the subscriber. Before a planned
+    switchover, including when the subscriber becomes the new primary as part
+    of an upgrade via logical replication (see
+    <xref linkend="upgrading-via-replication"/>), check for and
+    re-synchronize out-of-sync sequences once writes to the publisher have
+    stopped. After a failover, when the publisher may no longer be reachable,
+    set the subscriber's sequences manually, for example with
+    <link linkend="functions-sequence"><function>setval</function></link>,
+    to values sufficiently higher than those already used in the tables.
+    See also <xref linkend="logical-replication-restrictions"/>.
+   </para>
    <warning>
     <para>
      Each sequence caches a block of values (typically 32) in memory before
@@ -3184,7 +3198,8 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
     Setup the <link linkend="logical-replication-config-subscriber">
     subscriber configurations</link> in the new subscriber.
     <application>pg_upgrade</application> attempts to migrate subscription
-    dependencies which includes the subscription's table information present in
+    dependencies which include the subscription's table and sequence
+    information present in
     <link linkend="catalog-pg-subscription-rel">pg_subscription_rel</link>
     system catalog and also the subscription's replication origin. This allows
     logical replication on the new subscriber to continue from where the
@@ -3218,9 +3233,12 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
    <itemizedlist>
     <listitem>
      <para>
-      All the subscription tables in the old subscriber should be in state
+      All the subscription tables and sequences in the old subscriber should
+      be in state
       <literal>i</literal> (initialize) or <literal>r</literal> (ready). This
       can be verified by checking <link linkend="catalog-pg-subscription-rel">pg_subscription_rel</link>.<structfield>srsubstate</structfield>.
+      For sequences, state <literal>r</literal> does not mean the value is
+      current with the publisher; see <xref linkend="sequences-out-of-sync"/>.
      </para>
     </listitem>
     <listitem>

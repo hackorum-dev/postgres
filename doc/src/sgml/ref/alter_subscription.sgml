@@ -242,8 +242,12 @@ ALTER SUBSCRIPTION <replaceable class="parameter">name</replaceable> RENAME TO <
       publication (adding new and removing dropped sequences),
       <literal>REFRESH SEQUENCES</literal> will re-synchronize the sequence
       data for all currently subscribed sequences without changing which
-      sequences are subscribed. Run <literal>REFRESH PUBLICATION</literal>
-      first if the publication's set of sequences has changed.
+      sequences are subscribed. <literal>REFRESH PUBLICATION</literal>
+      synchronizes the data of only newly added sequences, and only when
+      <literal>copy_data</literal> is <literal>true</literal>. If the
+      publication's set of sequences has changed, run
+      <literal>REFRESH PUBLICATION</literal> first, then
+      <literal>REFRESH SEQUENCES</literal>.
      </para>
      <note>
       <para>
