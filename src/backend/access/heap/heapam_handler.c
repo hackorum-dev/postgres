@@ -1320,6 +1320,9 @@ heapam_index_build_range_scan(Relation heapRelation,
 		 * heap_get_root_tuples() to build a map of root item offsets on the
 		 * page.
 		 *
+		 * Indexes with per-tuple entries must point to the root, and for
+		 * summarizing indexes only the block number matters.
+		 *
 		 * It might look unsafe to use this information across buffer
 		 * lock/unlock.  However, we hold ShareLock on the table so no
 		 * ordinary insert/update/delete should occur; and we hold pin on the
@@ -1403,10 +1406,15 @@ heapam_index_build_range_scan(Relation heapRelation,
 					 * breaks semantics for pre-existing snapshots, mark the
 					 * index as unusable for them.
 					 *
+					 * A summarizing index must include all these versions: a
+					 * HOT update can change a summarized key, even after the
+					 * index was created.
+					 *
 					 * We don't count recently-dead tuples in reltuples, even
 					 * if we index them; see heapam_scan_analyze_next_tuple().
 					 */
-					if (HeapTupleIsHotUpdated(heapTuple))
+					if (!indexInfo->ii_Summarizing &&
+						HeapTupleIsHotUpdated(heapTuple))
 					{
 						indexIt = false;
 						/* mark the index as unsafe for old snapshots */
@@ -1518,9 +1526,14 @@ heapam_index_build_range_scan(Relation heapRelation,
 						 * after all, in which case it has to be indexed. The
 						 * only way to know what to do is to wait for the
 						 * deleting transaction to finish and check again.
+						 *
+						 * However, this applies only to per-tuple indexes.
+						 * Summarizing indexes need to index all tuples on the
+						 * page, even the HOT-updated ones.
 						 */
 						if (checking_uniqueness ||
-							HeapTupleIsHotUpdated(heapTuple))
+							(!indexInfo->ii_Summarizing &&
+							 HeapTupleIsHotUpdated(heapTuple)))
 						{
 							/*
 							 * Must drop the lock on the buffer before we wait
@@ -1548,7 +1561,8 @@ heapam_index_build_range_scan(Relation heapRelation,
 						 */
 						reltuples += 1;
 					}
-					else if (HeapTupleIsHotUpdated(heapTuple))
+					else if (!indexInfo->ii_Summarizing &&
+							 HeapTupleIsHotUpdated(heapTuple))
 					{
 						/*
 						 * It's a HOT-updated tuple deleted by our own xact.
