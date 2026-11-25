@@ -41,7 +41,8 @@ ISOLATION = basic \
 	    on_conflict_probe_window \
 	    multixact-aborted-updater \
 	    notify_queue_full \
-	    notify_tail
+	    notify_tail \
+	    notify_unordered
 
 # some isolation tests require wal_level=replica
 ISOLATION_OPTS = --temp-config $(top_srcdir)/src/test/modules/injection_points/extra.conf
