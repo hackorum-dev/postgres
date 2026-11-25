@@ -1953,6 +1953,19 @@ pg_dumpall -p 5432 | psql -d postgres -p 5433
    </para>
 
    <para>
+    When using the built-in logical replication, incremental sequence changes
+    are not replicated, so ensure the sequences on the subscriber are up to
+    date before switching over to it; see <xref linkend="sequences-out-of-sync"/>.
+    If the old primary server is running <productname>PostgreSQL</productname>
+    19 or later and publishes its sequences (see
+    <link linkend="sql-createpublication-params-for-all-sequences"><literal>FOR ALL SEQUENCES</literal></link>),
+    use
+    <link linkend="sql-altersubscription-params-refresh-sequences">
+    <command>ALTER SUBSCRIPTION ... REFRESH SEQUENCES</command></link>;
+    otherwise, the sequence values must be set manually.
+   </para>
+
+   <para>
     This method of upgrading can be performed using the built-in logical
     replication facilities as well as using external logical replication
     systems such as <productname>pglogical</productname>,

@@ -86,7 +86,12 @@ ALTER SUBSCRIPTION <replaceable class="parameter">name</replaceable> RENAME TO <
    <link linkend="sql-createsubscription-params-with-copy-data"><literal>copy_data</literal></link>
    is <literal>false</literal>. See column <structfield>subtwophasestate</structfield>
    of <link linkend="catalog-pg-subscription"><structname>pg_subscription</structname></link>
-   to know the actual two-phase state.
+   to know the actual two-phase state. With <literal>copy_data</literal> set
+   to <literal>false</literal>, sequences newly added to the subscription are
+   not synchronized; run
+   <link linkend="sql-altersubscription-params-refresh-sequences">
+   <command>ALTER SUBSCRIPTION ... REFRESH SEQUENCES</command></link>
+   afterwards to synchronize them.
   </para>
  </refsect1>
 
@@ -242,10 +247,19 @@ ALTER SUBSCRIPTION <replaceable class="parameter">name</replaceable> RENAME TO <
       publication (adding new and removing dropped sequences),
       <literal>REFRESH SEQUENCES</literal> will re-synchronize the sequence
       data for all currently subscribed sequences without changing which
-      sequences are subscribed. Run <literal>REFRESH PUBLICATION</literal>
-      first if the publication's set of sequences has changed.
+      sequences are subscribed.
      </para>
      <note>
+      <para>
+       <literal>REFRESH PUBLICATION</literal> synchronizes only newly added
+       sequences, and only when <literal>copy_data</literal> is
+       <literal>true</literal>; <literal>REFRESH SEQUENCES</literal>
+       re-synchronizes only already subscribed sequences. Keeping the
+       subscriber's sequences up to date therefore usually needs both: if the
+       publication's set of sequences has changed, run
+       <literal>REFRESH PUBLICATION</literal> first, then
+       <literal>REFRESH SEQUENCES</literal>.
+      </para>
       <para>
        Sequence replication requires the publisher to be running
        <productname>PostgreSQL</productname> 19 or later.
