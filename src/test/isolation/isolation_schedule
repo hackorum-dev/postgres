@@ -143,3 +143,4 @@ test: subscription-ddl
 test: type-ddl-locking
 test: drop-owned-grant
 test: brin-hot-rebuild
+test: brin-hot-read-committed
