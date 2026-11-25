@@ -197,6 +197,13 @@ SubTransGetTopmostTransaction(TransactionId xid)
 	return previousXid;
 }
 
+/* Auto-tuned value, shared by the shmem sizing and the check hook */
+static int
+SUBTRANSAutotuneBuffers(void)
+{
+	return SimpleLruAutotuneBuffers(512, 1024);
+}
+
 /*
  * Number of shared SUBTRANS buffers.
  *
@@ -209,7 +216,7 @@ SUBTRANSShmemBuffers(void)
 {
 	/* auto-tune based on shared buffers */
 	if (subtransaction_buffers == 0)
-		return SimpleLruAutotuneBuffers(512, 1024);
+		return SUBTRANSAutotuneBuffers();
 
 	return Min(Max(16, subtransaction_buffers), SLRU_MAX_ALLOWED_BUFFERS);
 }
@@ -271,6 +278,15 @@ SUBTRANSShmemInit(void *arg)
 bool
 check_subtrans_buffers(int *newval, void **extra, GucSource source)
 {
+	/*
+	 * 0 requests auto-tuning.  If that has already been done at startup,
+	 * substitute the auto-tuned value, as in SUBTRANSShmemBuffers(), so that
+	 * an unchanged setting re-read from the configuration file is not
+	 * reported as requiring a restart.
+	 */
+	if (*newval == 0 && subtransaction_buffers != 0)
+		*newval = SUBTRANSAutotuneBuffers();
+
 	return check_slru_buffers("subtransaction_buffers", newval);
 }
 

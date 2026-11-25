@@ -504,6 +504,13 @@ pg_xact_commit_timestamp_origin(PG_FUNCTION_ARGS)
 	PG_RETURN_DATUM(HeapTupleGetDatum(htup));
 }
 
+/* Auto-tuned value, shared by the shmem sizing and the check hook */
+static int
+CommitTsAutotuneBuffers(void)
+{
+	return SimpleLruAutotuneBuffers(512, 1024);
+}
+
 /*
  * Number of shared CommitTS buffers.
  *
@@ -516,7 +523,7 @@ CommitTsShmemBuffers(void)
 {
 	/* auto-tune based on shared buffers */
 	if (commit_timestamp_buffers == 0)
-		return SimpleLruAutotuneBuffers(512, 1024);
+		return CommitTsAutotuneBuffers();
 
 	return Min(Max(16, commit_timestamp_buffers), SLRU_MAX_ALLOWED_BUFFERS);
 }
@@ -586,6 +593,15 @@ CommitTsShmemInit(void *arg)
 bool
 check_commit_ts_buffers(int *newval, void **extra, GucSource source)
 {
+	/*
+	 * 0 requests auto-tuning.  If that has already been done at startup,
+	 * substitute the auto-tuned value, as in CommitTsShmemBuffers(), so that
+	 * an unchanged setting re-read from the configuration file is not
+	 * reported as requiring a restart.
+	 */
+	if (*newval == 0 && commit_timestamp_buffers != 0)
+		*newval = CommitTsAutotuneBuffers();
+
 	return check_slru_buffers("commit_timestamp_buffers", newval);
 }
 
