@@ -7,6 +7,8 @@
 # which keeps such a snapshot from using the index (see README.HOT).  s2
 # requests one parallel worker per build.  In a parallel build, each
 # participant must tell the leader whether it skipped such a tuple.
+#
+# A summarizing index can include both old and new values.
 
 setup
 {
@@ -52,7 +54,7 @@ step s2_btree { CREATE INDEX broken_hot_idx ON broken_hot USING btree (a); }
 step s2_brin { CREATE INDEX broken_hot_idx ON broken_hot USING brin (a); }
 step s2_gin { CREATE INDEX broken_hot_idx ON broken_hot USING gin (b); }
 
-# The build must set indcheckxmin
+# The build must set indcheckxmin (but only for indexes with per-tuple entries)
 step s2_indcheckxmin
 {
     SELECT indcheckxmin FROM pg_index

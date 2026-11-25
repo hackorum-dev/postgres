@@ -1862,6 +1862,9 @@ table_scan_analyze_next_tuple(TableScanDesc scan,
  * very hard to detect whether they're really incompatible with the chain tip.
  * This only really makes sense for heap AM, it might need to be generalized
  * for other AMs later.
+ *
+ * Summarizing indexes include those row versions instead, and don't set the
+ * ii_BrokenHotChain flag.
  */
 static inline double
 table_index_build_scan(Relation table_rel,

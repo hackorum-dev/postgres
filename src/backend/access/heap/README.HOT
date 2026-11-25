@@ -361,6 +361,13 @@ The only exception at this writing is CLUSTER, which is okay because it
 does not require perfect ordering of the indexscan readout (and especially
 so because CLUSTER tends to write recently-dead tuples out of order anyway).
 
+This however matters only for indexes with per-tuple entries. A summarizing
+index does not need indcheckxmin for HOT chains: it can include more than
+one value for the same heap block.  HOT updates can change a summarized key
+even after the index exists.  A non-concurrent build, rebuild, or range
+summarization must therefore consider every HOT chain member that could
+still be visible, not just the end of the chain.
+
 
 CREATE INDEX CONCURRENTLY
 -------------------------
