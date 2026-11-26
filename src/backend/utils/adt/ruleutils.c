@@ -5894,11 +5894,20 @@ get_with_clause(Query *query, deparse_context *context)
 			appendStringInfo(buf, " SET %s", quote_identifier(cte->cycle_clause->cycle_mark_column));
 
 			{
-				Const	   *cmv = castNode(Const, cte->cycle_clause->cycle_mark_value);
-				Const	   *cmd = castNode(Const, cte->cycle_clause->cycle_mark_default);
+				bool		is_default = false;
 
-				if (!(cmv->consttype == BOOLOID && !cmv->constisnull && DatumGetBool(cmv->constvalue) == true &&
-					  cmd->consttype == BOOLOID && !cmd->constisnull && DatumGetBool(cmd->constvalue) == false))
+				if (IsA(cte->cycle_clause->cycle_mark_value, Const) &&
+					IsA(cte->cycle_clause->cycle_mark_default, Const))
+				{
+					Const	   *cmv = (Const *) cte->cycle_clause->cycle_mark_value;
+					Const	   *cmd = (Const *) cte->cycle_clause->cycle_mark_default;
+
+					if (cmv->consttype == BOOLOID && !cmv->constisnull && DatumGetBool(cmv->constvalue) == true &&
+						cmd->consttype == BOOLOID && !cmd->constisnull && DatumGetBool(cmd->constvalue) == false)
+						is_default = true;
+				}
+
+				if (!is_default)
 				{
 					appendStringInfoString(buf, " TO ");
 					get_rule_expr(cte->cycle_clause->cycle_mark_value, context, false);

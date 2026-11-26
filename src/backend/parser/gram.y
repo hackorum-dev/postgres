@@ -542,7 +542,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 %type <list>	row explicit_row implicit_row type_list array_expr_list
 %type <node>	case_expr case_arg when_clause case_default
 %type <list>	when_clause_list
-%type <node>	opt_search_clause opt_cycle_clause
+%type <node>	opt_search_clause opt_cycle_clause cycle_mark_value
 %type <ival>	sub_type opt_materialized
 %type <node>	NumericOnly
 %type <list>	NumericOnly_list
@@ -13363,7 +13363,7 @@ opt_search_clause:
 		;
 
 opt_cycle_clause:
-		CYCLE columnList SET ColId TO AexprConst DEFAULT AexprConst USING ColId
+		CYCLE columnList SET ColId TO cycle_mark_value DEFAULT cycle_mark_value USING ColId
 			{
 				CTECycleClause *n = makeNode(CTECycleClause);
 
@@ -13390,6 +13390,26 @@ opt_cycle_clause:
 		| /*EMPTY*/
 			{
 				$$ = NULL;
+			}
+		;
+
+/*
+ * A constant expression for CYCLE TO/DEFAULT values.  Allow type casts and
+ * parentheses around constants so that ruleutils.c's deparsed output (such
+ * as 'Y'::text or (1)::domain) can be parsed back.
+ */
+cycle_mark_value:
+		AexprConst
+			{
+				$$ = $1;
+			}
+		| '(' cycle_mark_value ')'
+			{
+				$$ = $2;
+			}
+		| cycle_mark_value TYPECAST Typename
+			{
+				$$ = makeTypeCast($1, $3, @2);
 			}
 		;
 
