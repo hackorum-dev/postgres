@@ -231,6 +231,19 @@ make_pathkey_from_sortinfo(PlannerInfo *root,
 		elog(ERROR, "could not find opfamilies for equality operator %u",
 			 equality_op);
 
+	/*
+	 * The pattern_ops opfamilies sort by bytes, but their equality operator
+	 * follows the collation.  Under a nondeterministic collation they thus
+	 * sort apart values that are equal.  Give such a sort key an EC of its
+	 * own, so that it is not merged with equality clauses or other sort keys.
+	 * Like index_create(), we have no better way to identify them.
+	 */
+	if ((opfamily == TEXT_PATTERN_BTREE_FAM_OID ||
+		 opfamily == BPCHAR_PATTERN_BTREE_FAM_OID) &&
+		OidIsValid(collation) &&
+		!get_collation_isdeterministic(collation))
+		opfamilies = list_make1_oid(opfamily);
+
 	/* Now find or (optionally) create a matching EquivalenceClass */
 	eclass = get_eclass_for_sort_expr(root, expr,
 									  opfamilies, opcintype, collation,
