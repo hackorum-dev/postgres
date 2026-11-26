@@ -57,6 +57,7 @@ tests += {
   'bd': meson.current_build_dir(),
   'tap': {
     'env': {
+      'enable_injection_points': get_option('injection_points') ? 'yes' : 'no',
       'with_icu': icu.found() ? 'yes' : 'no',
       'TEST_EXT_LIB': test_ext.full_path(),
     },
@@ -70,6 +71,7 @@ tests += {
       't/007_multixact_conversion.pl',
       't/008_extension_control_path.pl',
       't/009_composite_types.pl',
+      't/010_initdb.pl',
     ],
     'deps': [test_ext],
     'test_kwargs': {'priority': 40}, # pg_upgrade tests are slow
