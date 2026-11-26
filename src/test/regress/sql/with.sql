@@ -857,6 +857,118 @@ select pg_get_viewdef('v_cycle2');
 select * from v_cycle1;
 select * from v_cycle2;
 
+-- test CYCLE deparsing and round-trip with casts, coercions, typmods, and domains
+create domain cycle_bool_domain as boolean;
+
+create view v_cycle_text as
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to 'Y' default 'N' using path
+select a, is_cycle from r;
+
+create view v_cycle_coerced as
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to 1 default 0.0 using path
+select a, is_cycle from r;
+
+create view v_cycle_typmod as
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to char(1) 'Y' default char(2) 'NO' using path
+select a, is_cycle from r;
+
+create view v_cycle_relabel as
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to varchar(1) 'Y' default text 'N' using path
+select a, is_cycle from r;
+
+create view v_cycle_domain as
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to cycle_bool_domain 'true' default cycle_bool_domain 'false' using path
+select a, is_cycle from r;
+
+create view v_cycle_null as
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to null default int2 '0' using path
+select a, is_cycle from r;
+
+create view v_cycle_interval as
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to interval '1' second default interval '0' second using path
+select a, is_cycle from r;
+
+create view v_cycle_array as
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to _int4 '{1}' default _int4 '{0}' using path
+select a, is_cycle from r;
+
+select pg_get_viewdef('v_cycle_text');
+select pg_get_viewdef('v_cycle_coerced');
+select pg_get_viewdef('v_cycle_typmod');
+select pg_get_viewdef('v_cycle_relabel');
+select pg_get_viewdef('v_cycle_domain');
+select pg_get_viewdef('v_cycle_null');
+select pg_get_viewdef('v_cycle_interval');
+select pg_get_viewdef('v_cycle_array');
+
+-- verify that both non-pretty and pretty deparsed definitions round-trip cleanly
+do $$
+declare
+	v name;
+	def_raw text;
+	def_pretty text;
+	def_rt text;
+	typ_orig text;
+	typ_rt text;
+begin
+	foreach v in array array[
+		'v_cycle_text', 'v_cycle_coerced', 'v_cycle_typmod',
+		'v_cycle_relabel', 'v_cycle_domain', 'v_cycle_null',
+		'v_cycle_interval', 'v_cycle_array'
+	]
+	loop
+		def_raw := pg_get_viewdef(v::regclass, false);
+		def_pretty := pg_get_viewdef(v::regclass, true);
+		select format_type(atttypid, atttypmod) into typ_orig
+		from pg_attribute
+		where attrelid = v::regclass and attname = 'is_cycle';
+
+		execute 'create temp view v_cycle_rt as ' || def_raw;
+		def_rt := pg_get_viewdef('v_cycle_rt'::regclass, false);
+		select format_type(atttypid, atttypmod) into typ_rt
+		from pg_attribute
+		where attrelid = 'v_cycle_rt'::regclass and attname = 'is_cycle';
+		if def_rt <> def_raw or typ_rt <> typ_orig then
+			raise exception 'raw round-trip mismatch for %: (% / %) vs (% / %)',
+				v, def_raw, typ_orig, def_rt, typ_rt;
+		end if;
+		drop view v_cycle_rt;
+
+		execute 'create temp view v_cycle_rt as ' || def_pretty;
+		def_rt := pg_get_viewdef('v_cycle_rt'::regclass, false);
+		select format_type(atttypid, atttypmod) into typ_rt
+		from pg_attribute
+		where attrelid = 'v_cycle_rt'::regclass and attname = 'is_cycle';
+		if def_rt <> def_raw or typ_rt <> typ_orig then
+			raise exception 'pretty round-trip mismatch for %: (% / %) vs (% / %)',
+				v, def_raw, typ_orig, def_rt, typ_rt;
+		end if;
+		drop view v_cycle_rt;
+	end loop;
+end;
+$$;
+
+-- direct cast syntax is accepted, non-constant expressions are still rejected
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to ('Y'::text) default 'N'::text using path
+select a, is_cycle from r;
+
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to 1 + 1 default 0 using path
+select a, is_cycle from r;
+
+with recursive r(a) as (select 1 union all select a + 1 from r where a < 3)
+cycle a set is_cycle to a default 0 using path
+select a, is_cycle from r;
+
 --
 -- test multiple WITH queries
 --
