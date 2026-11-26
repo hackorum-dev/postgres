@@ -1378,6 +1378,7 @@ ProcSleep(LOCALLOCK *locallock)
 	bool		logged_lock_wait = false;
 	ProcWaitStatus myWaitStatus;
 	DeadLockState deadlock_state;
+	TimestampTz recheckTime = 0;
 
 	/* The caller must've armed the on-error cleanup mechanism */
 	Assert(GetAwaitedLock() == locallock);
@@ -1512,14 +1513,32 @@ ProcSleep(LOCALLOCK *locallock)
 		}
 		else
 		{
-			(void) WaitLatch(MyLatch, WL_LATCH_SET | WL_EXIT_ON_PM_DEATH, 0,
+			int			wakeEvents = WL_LATCH_SET | WL_EXIT_ON_PM_DEATH;
+			long		recheckDelay = 0;
+
+			if (recheckTime != 0)
+			{
+				wakeEvents |= WL_TIMEOUT;
+				recheckDelay = TimestampDifferenceMilliseconds(GetCurrentTimestamp(),
+															   recheckTime);
+			}
+			(void) WaitLatch(MyLatch, wakeEvents, recheckDelay,
 							 PG_WAIT_LOCK | locallock->tag.lock.locktag_type);
 			ResetLatch(MyLatch);
-			/* check for deadlocks first, as that's probably log-worthy */
-			if (got_deadlock_timeout)
+			if (MyProc->lockGroupGotAhead && deadlock_state != DS_NOT_YET_CHECKED)
 			{
-				deadlock_state = CheckDeadLock();
+				MyProc->lockGroupGotAhead = false;
+				recheckTime = TimestampTzPlusMilliseconds(GetCurrentTimestamp(),
+														  DeadlockTimeout);
+			}
+			/* check for deadlocks first, as that's probably log-worthy */
+			if (got_deadlock_timeout ||
+				(recheckTime != 0 && GetCurrentTimestamp() >= recheckTime))
+			{
 				got_deadlock_timeout = false;
+				MyProc->lockGroupGotAhead = false;
+				recheckTime = 0;
+				deadlock_state = CheckDeadLock();
 			}
 			CHECK_FOR_INTERRUPTS();
 		}
@@ -2091,6 +2110,31 @@ ProcSendSignal(ProcNumber procNumber)
 		elog(ERROR, "procNumber out of range");
 
 	SetLatch(&GetPGProcByNumber(procNumber)->procLatch);
+}
+
+void
+LockGroupNotifyGotAhead(void)
+{
+	PGPROC	   *leader = MyProc->lockGroupLeader;
+	LWLock	   *leader_lwlock;
+	dlist_iter	iter;
+
+	if (leader == NULL)
+		return;
+
+	leader_lwlock = LockHashPartitionLockByProc(leader);
+	LWLockAcquire(leader_lwlock, LW_SHARED);
+	dlist_foreach(iter, &leader->lockGroupMembers)
+	{
+		PGPROC	   *member = dlist_container(PGPROC, lockGroupLink, iter.cur);
+
+		if (member != MyProc)
+		{
+			member->lockGroupGotAhead = true;
+			SetLatch(&member->procLatch);
+		}
+	}
+	LWLockRelease(leader_lwlock);
 }
 
 /*
