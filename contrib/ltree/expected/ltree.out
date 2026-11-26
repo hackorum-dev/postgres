@@ -8236,3 +8236,50 @@ SELECT (l.v > s.v) AS gt_ok, (l.v < s.v) AS lt_ok, (l.v = s.v) AS eq_ok
  t     | f     | f
 (1 row)
 
+-- GiST index search with an lquery level that may occur zero times.
+-- 200 rows are enough for the index to have an inner page.
+CREATE TABLE ltree_optional (p ltree);
+INSERT INTO ltree_optional SELECT 'x_y.b' FROM generate_series(1, 200);
+CREATE INDEX ON ltree_optional USING gist (p);
+CREATE TABLE ltree_optional_arr (p ltree[]);
+INSERT INTO ltree_optional_arr SELECT ARRAY['x_y.b'::ltree] FROM generate_series(1, 3);
+CREATE INDEX ON ltree_optional_arr USING gist (p);
+SET enable_seqscan = off;
+SELECT count(*) FROM ltree_optional WHERE p ~ 'x_y.c{0,1}.b';
+ count 
+-------
+   200
+(1 row)
+
+SELECT count(*) FROM ltree_optional WHERE p ~ 'x_y.c{0}.b';
+ count 
+-------
+   200
+(1 row)
+
+SELECT count(*) FROM ltree_optional WHERE p ~ 'x_y.c{,2}.b';
+ count 
+-------
+   200
+(1 row)
+
+SELECT count(*) FROM ltree_optional WHERE p ~ 'x_y.c{1}.b';
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM ltree_optional_arr WHERE p ~ 'x_y.c{0,1}.b';
+ count 
+-------
+     3
+(1 row)
+
+SELECT count(*) FROM ltree_optional_arr WHERE p ? ARRAY['x_y.c{0,1}.b'::lquery];
+ count 
+-------
+     3
+(1 row)
+
+RESET enable_seqscan;
+DROP TABLE ltree_optional, ltree_optional_arr;
