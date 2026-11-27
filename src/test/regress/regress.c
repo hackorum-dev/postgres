@@ -53,6 +53,7 @@
 #include "utils/pg_locale.h"
 #include "utils/rel.h"
 #include "utils/typcache.h"
+#include "windowapi.h"
 
 /* define our text domain for translations */
 #undef TEXTDOMAIN
@@ -1743,4 +1744,26 @@ test_pg_locale_apis(PG_FUNCTION_ARGS)
 	test_case_mapping(locale);
 
 	PG_RETURN_VOID();
+}
+
+/* Return WinGetFuncArgInPartition() for relpos from WINDOW_SEEK_TAIL. */
+PG_FUNCTION_INFO_V1(test_window_seek_tail);
+Datum
+test_window_seek_tail(PG_FUNCTION_ARGS)
+{
+	WindowObject winobj = PG_WINDOW_OBJECT();
+	bool		isnull;
+	bool		isout;
+	int32		relpos;
+	Datum		result;
+
+	WinCheckAndInitializeNullTreatment(winobj, true, fcinfo);
+
+	relpos = DatumGetInt32(WinGetFuncArgCurrent(winobj, 1, &isnull));
+
+	result = WinGetFuncArgInPartition(winobj, 0, relpos, WINDOW_SEEK_TAIL,
+									  false, &isnull, &isout);
+	if (isnull)
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
 }
