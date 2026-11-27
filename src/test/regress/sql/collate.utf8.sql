@@ -152,3 +152,21 @@ SELECT 'δ' ~* '[Γ-Λ]' COLLATE PG_UNICODE_FAST; -- same as above with cases re
 
 -- case folding
 select casefold('AbCd 123 #$% ıiIİ ẞ ß Ǆǅǆ Σσς' collate PG_UNICODE_FAST);
+
+-- LIKE suffix (%lit), substring (%lit%), and general % scans with multibyte UTF-8
+SELECT 'café' LIKE '%é' AS t, 'cafè' LIKE '%é' AS f;
+SELECT 'cafècafé' LIKE '%café' AS t, 'cafécafè' LIKE '%café' AS f;
+SELECT 'xxcafèyycafézz' LIKE '%café%' AS t, 'xxcafèyycafèzz' LIKE '%café%' AS f;
+SELECT 'αβγ日本語δεζ' LIKE '%日本語%' AS t, 'αβγ日本εζ' LIKE '%日本語%' AS f;
+SELECT 'αβγ日本語' LIKE '%日本語' AS t, 'αβγ日本語x' LIKE '%日本語' AS f;
+SELECT 'a😁b😀c' LIKE '%😀%' AS t, 'a😁b😂c' LIKE '%😀%' AS f;
+SELECT 'a😁b😀' LIKE '%😀' AS t, 'a😀b😁' LIKE '%😀' AS f;
+SELECT 'é日本語😀' LIKE '%_日本語_' AS t, '日本語😀' LIKE '%_日本語_' AS f;
+SELECT 'aé%b' LIKE '%é#%b' ESCAPE '#' AS t, 'aè%b' LIKE '%é#%b' ESCAPE '#' AS f;
+SELECT 'aé%b' LIKE '%éé%b' ESCAPE 'é' AS t, 'aè%b' LIKE '%éé%b' ESCAPE 'é' AS f;
+SELECT 'a%b' LIKE '%é%b' ESCAPE 'é' AS t, 'axb' LIKE '%é%b' ESCAPE 'é' AS f;
+SELECT 'CAFÉ' ILIKE '%café%' COLLATE PG_C_UTF8 AS t;
+SELECT repeat('é', 30) LIKE '%é_z' AS f,
+       repeat('é', 30) || 'éz' LIKE '%é_z' AS t;
+SELECT repeat('é', 30) LIKE '%éééz%' AS f,
+       repeat('é', 30) || 'z' LIKE '%éééz%' AS t;
