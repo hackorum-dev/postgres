@@ -15,6 +15,8 @@
  * MatchText - to name of function wanted
  * do_like_escape - name of function if wanted - needs CHAREQ and CopyAdvChar
  * MATCH_LOWER - define for case (4) to specify case folding for 1-byte chars
+ * LIKE_BYTE_SAFE - define when deterministic byte-wise matching is safe
+ * LIKE_IS_UTF8 - define with LIKE_BYTE_SAFE for UTF-8 encoding
  *
  * Copyright (c) 1996-2026, PostgreSQL Global Development Group
  *
@@ -79,6 +81,12 @@
 #define GETCHAR(t) ((char) pg_ascii_tolower(t))
 #else
 #define GETCHAR(t) (t)
+#endif
+
+#ifdef LIKE_IS_UTF8
+#define LIKE_IS_LEAD_BYTE(c) (((unsigned char) (c) & 0xC0) != 0x80)
+#else
+#define LIKE_IS_LEAD_BYTE(c) true
 #endif
 
 static int
@@ -150,6 +158,63 @@ MatchText(const char *t, int tlen, const char *p, int plen, pg_locale_t locale)
 			if (plen <= 0)
 				return LIKE_TRUE;
 
+#if defined(LIKE_BYTE_SAFE) && !defined(MATCH_LOWER)
+
+			/*
+			 * Fast paths for deterministic single-byte and UTF-8 matching. In
+			 * single-byte encodings every byte is a character; in UTF-8 a
+			 * leading byte never appears inside another character, so pure
+			 * suffix (%literal) and substring (%literal%) patterns can be
+			 * matched directly with byte comparisons and memchr()/memcmp().
+			 */
+			if (!nondeterministic && tlen >= LIKE_MEMCHR_MIN_LEN &&
+				*p != '\\' && LIKE_IS_LEAD_BYTE(*p))
+			{
+				int			litlen = 1;
+
+				while (litlen < plen)
+				{
+					char		pc = p[litlen];
+
+					if (pc == '%' || pc == '_' || pc == '\\')
+						break;
+					litlen++;
+				}
+
+				if (litlen == plen)
+				{
+					/* Pure suffix pattern: %literal */
+					if (tlen < litlen)
+						return LIKE_ABORT;
+					if (t[tlen - 1] != p[litlen - 1])
+						return LIKE_ABORT;
+					if (litlen == 1)
+						return LIKE_TRUE;
+					if (t[tlen - litlen] != p[0])
+						return LIKE_ABORT;
+					if (litlen == 2)
+						return LIKE_TRUE;
+					return (memcmp(t + tlen - litlen + 1, p + 1,
+								   litlen - 2) == 0) ?
+						LIKE_TRUE : LIKE_ABORT;
+				}
+
+				if (p[litlen] == '%')
+				{
+					int			rest = litlen + 1;
+
+					while (rest < plen && p[rest] == '%')
+						rest++;
+
+					if (rest == plen)
+					{
+						/* Pure substring pattern: %literal% */
+						return like_match_substring(t, tlen, p, litlen);
+					}
+				}
+			}
+#endif
+
 			/*
 			 * Otherwise, scan for a text position at which we can match the
 			 * rest of the pattern.  The first remaining pattern char is known
@@ -171,6 +236,69 @@ MatchText(const char *t, int tlen, const char *p, int plen, pg_locale_t locale)
 			}
 			else
 				firstpat = GETCHAR(*p);
+
+#if defined(LIKE_BYTE_SAFE) && !defined(MATCH_LOWER)
+			if (!nondeterministic && LIKE_IS_LEAD_BYTE(firstpat))
+			{
+				while (tlen > 0)
+				{
+					int			matched;
+
+					if (unlikely(*t != firstpat))
+					{
+						if (tlen <= 1)
+							return LIKE_ABORT;
+						if (t[1] == firstpat)
+						{
+							t++;
+							tlen--;
+						}
+						else if (tlen <= 2)
+							return LIKE_ABORT;
+						else if (t[2] == firstpat)
+						{
+							t += 2;
+							tlen -= 2;
+						}
+						else
+						{
+							int			n = (tlen < LIKE_MEMCHR_MIN_LEN) ?
+								tlen : LIKE_MEMCHR_MIN_LEN;
+							int			i = 3;
+
+							while (i < n && t[i] != firstpat)
+								i++;
+							if (i < n)
+							{
+								t += i;
+								tlen -= i;
+							}
+							else
+							{
+								const char *hit;
+
+								if (tlen <= LIKE_MEMCHR_MIN_LEN)
+									return LIKE_ABORT;
+								hit = memchr(t + LIKE_MEMCHR_MIN_LEN,
+											 (unsigned char) firstpat,
+											 tlen - LIKE_MEMCHR_MIN_LEN);
+								if (hit == NULL)
+									return LIKE_ABORT;
+								tlen -= (int) (hit - t);
+								t = hit;
+							}
+						}
+					}
+
+					matched = MatchText(t, tlen, p, plen, locale);
+					if (matched != LIKE_FALSE)
+						return matched; /* TRUE or ABORT */
+
+					NextChar(t, tlen);
+				}
+				return LIKE_ABORT;
+			}
+#endif
 
 			while (tlen > 0)
 			{
@@ -514,8 +642,16 @@ do_like_escape(text *pat, text *esc)
 #endif
 
 #undef GETCHAR
+#undef LIKE_IS_LEAD_BYTE
 
 #ifdef MATCH_LOWER
 #undef MATCH_LOWER
+#endif
 
+#ifdef LIKE_BYTE_SAFE
+#undef LIKE_BYTE_SAFE
+#endif
+
+#ifdef LIKE_IS_UTF8
+#undef LIKE_IS_UTF8
 #endif
