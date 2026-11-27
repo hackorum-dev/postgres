@@ -118,6 +118,7 @@ test: horizons
 test: broken-hot-chain
 test: predicate-hash
 test: predicate-gist
+test: predicate-gist-prune
 test: predicate-gin
 test: partition-concurrent-attach
 test: partition-drop-index-locking

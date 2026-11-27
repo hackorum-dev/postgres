@@ -1,0 +1,22 @@
+Parsed test spec with 2 sessions
+
+starting permutation: r1_hi r2_hi w1_hi w2_hi c1 c2
+step r1_hi: select count(*) from gist_prune_tbl
+			  where span && '[50000, 50005)'::int4range;
+count
+-----
+    0
+(1 row)
+
+step r2_hi: select count(*) from gist_prune_tbl
+			  where span && '[50000, 50005)'::int4range;
+count
+-----
+    0
+(1 row)
+
+step w1_hi: insert into gist_prune_tbl values (5001, '[50000, 50005)');
+step w2_hi: insert into gist_prune_tbl values (5002, '[50000, 50005)');
+step c1: commit;
+step c2: commit;
+ERROR:  could not serialize access due to read/write dependencies among transactions
