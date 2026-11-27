@@ -1219,6 +1219,14 @@ SELECT 'a\äb' COLLATE ignore_accents LIKE 'a\äb%' ESCAPE '#' AS backslash_mult
 SELECT 'a\b%c' COLLATE ignore_accents LIKE 'a#\b#%%c' ESCAPE '#' AS mixed_escapes;
 SELECT 'backslash' COLLATE ignore_accents LIKE 'back\\slash%';
 
+-- suffix (%lit) and substring (%lit%) with nondeterministic collations
+SELECT 'cote' COLLATE ignore_accents LIKE '%ôte' AS t,
+       'côte' COLLATE ignore_accents LIKE '%ote' AS t;
+SELECT 'xxcoteyy' COLLATE ignore_accents LIKE '%ôte%' AS t,
+       'xxcôteyy' COLLATE ignore_accents LIKE '%ote%' AS t;
+SELECT 'HelloWorld' COLLATE case_insensitive LIKE '%world' AS t,
+       'HelloWorld' COLLATE case_insensitive LIKE '%LOWOR%' AS t;
+
 -- foreign keys (mixing different nondeterministic collations not allowed)
 CREATE TABLE test10pk (x text COLLATE case_sensitive PRIMARY KEY);
 CREATE TABLE test10fk (x text COLLATE case_insensitive REFERENCES test10pk (x) ON UPDATE CASCADE ON DELETE CASCADE);  -- error

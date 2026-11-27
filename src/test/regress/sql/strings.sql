@@ -533,6 +533,67 @@ SELECT 'foo' LIKE '%__' as t, 'foo' LIKE '%___' as t, 'foo' LIKE '%____' as f;
 
 SELECT 'jack' LIKE '%____%' AS t;
 
+--
+-- test LIKE suffix (%lit), substring (%lit%), and general % fast paths
+--
+
+-- pure suffix (%literal) and multiple leading wildcards
+SELECT 'foobar' LIKE '%bar' AS t, 'foobar' NOT LIKE '%bar' AS f;
+SELECT 'foobar' LIKE '%%bar' AS t, 'foobar' LIKE '%baz' AS f;
+SELECT 'bar' LIKE '%bar' AS t, 'ar' LIKE '%bar' AS f, '' LIKE '%bar' AS f;
+SELECT 'foobar' LIKE '%r' AS t, 'foobar' LIKE '%x' AS f;
+SELECT 'barbarx' LIKE '%bar' AS f, 'barbar' LIKE '%bar' AS t;
+SELECT 'abcdef' LIKE '%_def' AS t, 'def' LIKE '%_def' AS f;
+SELECT 'abcdef' LIKE '%__ef' AS t, 'abef' LIKE '%__ef' AS t, 'aef' LIKE '%__ef' AS f;
+
+-- pure substring (%literal%, %literal%%)
+SELECT 'foobarbaz' LIKE '%bar%' AS t, 'foobarbaz' NOT LIKE '%bar%' AS f;
+SELECT 'foobarbaz' LIKE '%bar%%' AS t, 'foobarbaz' LIKE '%%bar%%' AS t;
+SELECT 'bar' LIKE '%bar%' AS t, 'ba' LIKE '%bar%' AS f, '' LIKE '%bar%' AS f;
+SELECT 'foobar' LIKE '%f%' AS t, 'foobar' LIKE '%r%' AS t, 'foobar' LIKE '%z%' AS f;
+SELECT 'aaabaaac' LIKE '%aac%' AS t, 'aaabaaab' LIKE '%aac%' AS f;
+SELECT 'ababababc' LIKE '%ababc%' AS t, 'ababababd' LIKE '%ababc%' AS f;
+SELECT '' LIKE '' AS t, '' LIKE '%' AS t, '' LIKE '%%' AS t, 'abc' LIKE '' AS f;
+
+-- general % scans with wildcards, escapes, and long strings
+SELECT 'alpha-beta-gamma' LIKE '%alpha%gamma' AS t,
+       'alpha-beta-gamma' LIKE '%beta%gamma%' AS t,
+       'alpha-beta-gamma' LIKE '%gamma%alpha%' AS f;
+SELECT 'abc_def' LIKE '%\_def' AS t, 'abcxdef' LIKE '%\_def' AS f;
+SELECT 'abc%def' LIKE '%\%def%' AS t, 'abcxdef' LIKE '%\%def%' AS f;
+SELECT 'abc\def' LIKE '%\\def' AS t, 'abcxdef' LIKE '%\\def' AS f;
+SELECT 'a#b%c' LIKE '%##b#%c' ESCAPE '#' AS t, 'a#bxc' LIKE '%##b#%c' ESCAPE '#' AS f;
+SELECT 'foobar' LIKE '%foo\' AS err; -- error: trailing escape
+SELECT 'foo' LIKE '%\' AS err; -- error: trailing escape
+SELECT repeat('ab', 200) || 'xyz' LIKE '%xyz' AS t,
+       repeat('ab', 200) || 'xy' LIKE '%xyz' AS f;
+SELECT repeat('ab', 200) || 'needle' || repeat('cd', 200) LIKE '%needle%' AS t,
+       repeat('ab', 200) || 'needl' || repeat('cd', 200) LIKE '%needle%' AS f;
+SELECT repeat('ab', 200) || 'needle' || repeat('cd', 200)
+       LIKE '%' || repeat('ab', 50) || 'needle%' AS t;
+
+-- low-entropy dense inputs and short strings
+SELECT repeat('a', 60) LIKE '%a_z' AS f,
+       repeat('a', 60) || 'az' LIKE '%a_z' AS t;
+SELECT repeat('a', 60) LIKE '%aaaz%' AS f,
+       repeat('a', 60) || 'z' LIKE '%aaaz%' AS t;
+SELECT repeat('a', 60) LIKE '%aaza%' AS f,
+       repeat('a', 30) || 'za' || repeat('a', 30) LIKE '%aaza%' AS t;
+SELECT repeat('a', 60) LIKE '%aazaa%' AS f,
+       repeat('a', 30) || 'zaa' || repeat('a', 30) LIKE '%aazaa%' AS t;
+SELECT repeat('ab', 30) LIKE '%a_z' AS f,
+       repeat('ab', 30) || 'axz' LIKE '%a_z' AS t;
+SELECT repeat('abc', 20) LIKE '%a_z' AS f,
+       repeat('abc', 20) || 'axz' LIKE '%a_z' AS t;
+SELECT '9' LIKE '%9%' AS t, '49' LIKE '%9%' AS t, '42' LIKE '%9%' AS f,
+       '91' LIKE '%9%1' AS t, '491' LIKE '%9%1' AS t, '492' LIKE '%9%1' AS f;
+
+-- bytea LIKE (single-byte path, including embedded NUL bytes; 0x25 is '%')
+SELECT '\x0061620063'::bytea LIKE '\x250063'::bytea AS t,
+       '\x0061620064'::bytea LIKE '\x250063'::bytea AS f;
+SELECT '\x0061620063'::bytea LIKE '\x2561620025'::bytea AS t,
+       '\x0061630063'::bytea LIKE '\x2561620025'::bytea AS f;
+SELECT '\x006100620063'::bytea LIKE '\x250061250063'::bytea AS t;
 
 --
 -- basic tests of LIKE with indexes
