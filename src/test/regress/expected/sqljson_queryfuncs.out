@@ -1109,6 +1109,19 @@ SELECT * FROM unnest((JSON_QUERY(jsonb '{"reca": [{"a": 1, "t": ["foo", []]}, {"
  2 |             |    | [{}, true] | 
 (2 rows)
 
+-- OMIT QUOTES does not apply to arrays and objects
+SELECT JSON_QUERY(jsonb '[1,2]', '$' RETURNING int[] OMIT QUOTES ERROR ON ERROR);
+ json_query 
+------------
+ {1,2}
+(1 row)
+
+SELECT JSON_QUERY(jsonb '{"a": 1, "t": "x"}', '$' RETURNING sqljsonb_rec OMIT QUOTES ERROR ON ERROR);
+ json_query 
+------------
+ (1,x,,,)
+(1 row)
+
 SELECT JSON_QUERY(jsonb '[{"a": 1, "b": "foo", "t": "aaa", "js": [1, "2", {}], "jb": {"x": [1, "2", {}]}},  {"a": 2}]', '$[0]' RETURNING jsonpath);
  json_query 
 ------------
