@@ -2347,5 +2347,23 @@ SELECT x,
 FROM generate_series(1,5) g(x);
 SELECT last_value FROM null_treatment_seq;
 
+-- WINDOW_SEEK_TAIL with IGNORE NULLS, via a test function
+\getenv libdir PG_LIBDIR
+\getenv dlsuffix PG_DLSUFFIX
+\set regresslib :libdir '/regress' :dlsuffix
+
+CREATE FUNCTION test_window_seek_tail(anyelement, int4)
+  RETURNS anyelement
+  AS :'regresslib', 'test_window_seek_tail'
+  LANGUAGE C WINDOW;
+
+SELECT x,
+       test_window_seek_tail(x, -1) IGNORE NULLS OVER w AS prev,
+       test_window_seek_tail(x, 2147483647) IGNORE NULLS OVER w AS out_of_range
+FROM generate_series(1,3) g(x)
+WINDOW w AS (ORDER BY x);
+
+DROP FUNCTION test_window_seek_tail(anyelement, int4);
+
 --cleanup
 DROP TABLE planets CASCADE;
