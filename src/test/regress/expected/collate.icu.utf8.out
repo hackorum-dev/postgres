@@ -3284,6 +3284,28 @@ SELECT 'backslash' COLLATE ignore_accents LIKE 'back\\slash%';
  f
 (1 row)
 
+-- suffix (%lit) and substring (%lit%) with nondeterministic collations
+SELECT 'cote' COLLATE ignore_accents LIKE '%ôte' AS t,
+       'côte' COLLATE ignore_accents LIKE '%ote' AS t;
+ t | t 
+---+---
+ t | t
+(1 row)
+
+SELECT 'xxcoteyy' COLLATE ignore_accents LIKE '%ôte%' AS t,
+       'xxcôteyy' COLLATE ignore_accents LIKE '%ote%' AS t;
+ t | t 
+---+---
+ t | t
+(1 row)
+
+SELECT 'HelloWorld' COLLATE case_insensitive LIKE '%world' AS t,
+       'HelloWorld' COLLATE case_insensitive LIKE '%LOWOR%' AS t;
+ t | t 
+---+---
+ t | t
+(1 row)
+
 -- foreign keys (mixing different nondeterministic collations not allowed)
 CREATE TABLE test10pk (x text COLLATE case_sensitive PRIMARY KEY);
 CREATE TABLE test10fk (x text COLLATE case_insensitive REFERENCES test10pk (x) ON UPDATE CASCADE ON DELETE CASCADE);  -- error

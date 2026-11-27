@@ -77,6 +77,94 @@ wchareq(const char *p1, int p1len, const char *p2, int p2len)
 }
 
 /*
+ * Minimum remaining length before calling memchr() or entering the
+ * suffix/substring fast paths.  Scanning a few bytes inline avoids
+ * function-call overhead on short strings and dense inputs where the target
+ * byte recurs every few positions.
+ */
+#define LIKE_MEMCHR_MIN_LEN		12
+
+/*
+ * like_find_byte()
+ *		Search s[0..slen-1] for byte c, returning a pointer to the first
+ *		occurrence or NULL if not found.
+ */
+static inline const char *
+like_find_byte(const char *s, int slen, unsigned char c)
+{
+	int			n;
+
+	if (slen <= 0)
+		return NULL;
+	if ((unsigned char) s[0] == c)
+		return s;
+
+	n = (slen < LIKE_MEMCHR_MIN_LEN) ? slen : LIKE_MEMCHR_MIN_LEN;
+	for (int i = 1; i < n; i++)
+	{
+		if ((unsigned char) s[i] == c)
+			return s + i;
+	}
+
+	if (slen <= LIKE_MEMCHR_MIN_LEN)
+		return NULL;
+
+	return memchr(s + LIKE_MEMCHR_MIN_LEN, c,
+				  (size_t) (slen - LIKE_MEMCHR_MIN_LEN));
+}
+
+/*
+ * like_match_substring()
+ *		Support routine for MatchText.  Search for a literal byte sequence
+ *		p[0..litlen-1] anywhere in t[0..tlen-1].
+ *
+ * Caller must ensure that deterministic byte-wise matching is valid for the
+ * current encoding (single-byte, or UTF-8 where p[0] is not a continuation
+ * byte) and that litlen > 0.
+ */
+static int
+like_match_substring(const char *t, int tlen, const char *p, int litlen)
+{
+	const char *cur;
+	const char *end;
+	unsigned char fbyte = (unsigned char) p[0];
+	unsigned char lbyte;
+
+	Assert(litlen > 0);
+
+	if (tlen < litlen)
+		return LIKE_ABORT;
+	if (litlen == 1)
+		return (like_find_byte(t, tlen, fbyte) != NULL) ?
+			LIKE_TRUE : LIKE_ABORT;
+
+	lbyte = (unsigned char) p[litlen - 1];
+	cur = t;
+	end = t + (tlen - litlen);
+	while (cur <= end)
+	{
+		if ((unsigned char) *cur != fbyte)
+		{
+			cur = like_find_byte(cur + 1, (int) (end - cur), fbyte);
+			if (cur == NULL)
+				return LIKE_ABORT;
+		}
+		if ((unsigned char) cur[litlen - 1] == lbyte)
+		{
+			if (litlen <= 2)
+				return LIKE_TRUE;
+			if (cur[1] == p[1] &&
+				cur[litlen >> 1] == p[litlen >> 1] &&
+				(litlen <= 4 ||
+				 memcmp(cur + 2, p + 2, litlen - 3) == 0))
+				return LIKE_TRUE;
+		}
+		cur++;
+	}
+	return LIKE_ABORT;
+}
+
+/*
  * Formerly we had a routine iwchareq() here that tried to do case-insensitive
  * comparison of multibyte characters.  It did not work at all, however,
  * because it relied on tolower() which has a single-byte API ... and
@@ -112,6 +200,7 @@ wchareq(const char *p1, int p1len, const char *p2, int p2len)
 #define CHAREQ(p1, p1len, p2, p2len) (*(p1) == *(p2))
 #define NextChar(p, plen) NextByte((p), (plen))
 #define CopyAdvChar(dst, src, srclen) (*(dst)++ = *(src)++, (srclen)--)
+#define LIKE_BYTE_SAFE
 
 #define MatchText	SB_MatchText
 #define do_like_escape	SB_do_like_escape
@@ -129,6 +218,8 @@ wchareq(const char *p1, int p1len, const char *p2, int p2len)
 
 #define NextChar(p, plen) \
 	do { (p)++; (plen)--; } while ((plen) > 0 && (*(p) & 0xC0) == 0x80 )
+#define LIKE_BYTE_SAFE
+#define LIKE_IS_UTF8
 #define MatchText	UTF8_MatchText
 
 #include "like_match.c"
