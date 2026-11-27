@@ -797,6 +797,23 @@ gistdoinsert(Relation r, IndexTuple itup, Size freespace,
 				}
 
 				/*
+				 * We have to copy the SIREAD lock from the parent page to the
+				 * child because a second insert into the same child might not
+				 * widen the downlink again, so nothing would conflict with a
+				 * concurrent search. This has nothing to do with page splits,
+				 * but PredicateLockPageSplit does what we need: copy a lock
+				 * from one page to another. As it requires, we already hold
+				 * an exclusive lock on the old page.
+				 *
+				 * We should copy the lock before gistinserttuple, since that
+				 * might cause a page split. The new page doesn't keep a
+				 * buffer lock, so a concurrent insert could add a tuple below
+				 * it before we get a chance to copy the SIREAD lock.
+				 */
+				if (!state.is_build)
+					PredicateLockPageSplit(state.r, stack->blkno, childblkno);
+
+				/*
 				 * Update the tuple.
 				 *
 				 * We still hold the lock after gistinserttuple(), but it
