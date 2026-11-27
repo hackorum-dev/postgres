@@ -3863,7 +3863,10 @@ WinGetFuncArgInPartition(WindowObject winobj, int argno,
 			break;
 		case WINDOW_SEEK_TAIL:
 			spool_tuples(winstate, -1);
-			abs_pos = winstate->spooled_rows - 1 + relpos;
+			if (null_treatment)
+				abs_pos = winstate->spooled_rows - 1;
+			else
+				abs_pos = winstate->spooled_rows - 1 + relpos;
 			break;
 		default:
 			elog(ERROR, "unrecognized window seek type: %d", seektype);
