@@ -3383,9 +3383,10 @@ json_populate_type(Datum json_val, Oid json_type,
 
 		jsv.val.jsonb = &jbv;
 
-		if (omit_quotes)
+		/* OMIT QUOTES applies only to scalars, not to arrays and objects. */
+		if (omit_quotes && JB_ROOT_IS_SCALAR(jsonb))
 		{
-			char	   *str = JsonbUnquote(DatumGetJsonbP(json_val));
+			char	   *str = JsonbUnquote(jsonb);
 
 			/* fill the quote-stripped string */
 			jbv.type = jbvString;
