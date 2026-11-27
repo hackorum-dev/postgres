@@ -751,6 +751,7 @@ gistdoinsert(Relation r, IndexTuple itup, Size freespace,
 			IndexTuple	newtup;
 			GISTInsertStack *item;
 			OffsetNumber downlinkoffnum;
+			bool		is_split;
 
 			downlinkoffnum = gistchoose(state.r, stack->page, itup, giststate);
 			iid = PageGetItemId(stack->page, downlinkoffnum);
@@ -803,8 +804,18 @@ gistdoinsert(Relation r, IndexTuple itup, Size freespace,
 				 * descend back to the half that's a better fit for the new
 				 * tuple.
 				 */
-				if (gistinserttuple(&state, stack, giststate, newtup,
-									downlinkoffnum))
+				is_split = gistinserttuple(&state, stack, giststate, newtup,
+										   downlinkoffnum);
+
+				/*
+				 * Later inserts into the widened subtree will not modify this
+				 * page, so the child inherits its predicate locks.  We hold
+				 * an exclusive lock on this page, as PredicateLockPageSplit()
+				 * requires.
+				 */
+				PredicateLockPageSplit(state.r, stack->blkno, childblkno);
+
+				if (is_split)
 				{
 					/*
 					 * If this was a root split, the root page continues to be
