@@ -39,12 +39,15 @@
 #include "catalog/catalog.h"
 #include "catalog/heap.h"
 #include "catalog/index.h"
+#include "catalog/namespace.h"
 #include "catalog/objectaccess.h"
+#include "catalog/objectaddress.h"
 #include "catalog/partition.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_attrdef.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_constraint.h"
+#include "catalog/pg_depend.h"
 #include "catalog/pg_foreign_table.h"
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_namespace.h"
@@ -735,6 +738,146 @@ CheckAttributeType(const char *attname,
 							format_type_be(atttypid)),
 					 errhint("Use the COLLATE clause to set the collation explicitly.")));
 	}
+}
+
+/*
+ * object_is_temp
+ *		Is the object in a temporary schema?
+ *
+ * Objects made by initdb are never temporary, so skip looking them up.
+ */
+static bool
+object_is_temp(const ObjectAddress *object)
+{
+	Oid			objnamespace;
+
+	if (object->objectId < FirstNormalObjectId)
+		return false;
+	objnamespace = get_object_namespace(object);
+	return OidIsValid(objnamespace) && isAnyTempNamespace(objnamespace);
+}
+
+/*
+ * type_uses_temp_object
+ *		Does a column of type typid depend on a temporary object?
+ *
+ * The type itself may be temporary, or be built from a temporary object: the
+ * base type or collation of a domain, the element type of an array, the
+ * subtype, collation or support functions of a range, a column of a
+ * composite type, and so on.  pg_depend records all of that, so follow it
+ * instead of knowing about each kind of type.  Return true and set *tempobj
+ * to the first temporary object found.
+ *
+ * *checked lists the types already looked at.  Without it, a composite type
+ * that uses another one in several columns would be walked once per path.
+ */
+static bool
+type_uses_temp_object(Oid typid, ObjectAddress *tempobj, List **checked)
+{
+	ObjectAddress typaddr;
+	Oid			typrelid;
+	Relation	depRel;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tup;
+	bool		found = false;
+
+	if (typid < FirstNormalObjectId || list_member_oid(*checked, typid))
+		return false;
+	*checked = lappend_oid(*checked, typid);
+
+	/* since this function recurses, it could be driven to stack overflow */
+	check_stack_depth();
+
+	ObjectAddressSet(typaddr, TypeRelationId, typid);
+	if (object_is_temp(&typaddr))
+	{
+		*tempobj = typaddr;
+		return true;
+	}
+
+	/* the attributes of a composite type are the columns of its relation */
+	typrelid = get_typ_typrelid(typid);
+
+	depRel = table_open(DependRelationId, AccessShareLock);
+	ScanKeyInit(&key[0], Anum_pg_depend_classid, BTEqualStrategyNumber,
+				F_OIDEQ, ObjectIdGetDatum(OidIsValid(typrelid) ?
+										  RelationRelationId : TypeRelationId));
+	ScanKeyInit(&key[1], Anum_pg_depend_objid, BTEqualStrategyNumber,
+				F_OIDEQ, ObjectIdGetDatum(OidIsValid(typrelid) ? typrelid : typid));
+	scan = systable_beginscan(depRel, DependDependerIndexId, true,
+							  NULL, 2, key);
+	while (!found && HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_depend dep = (Form_pg_depend) GETSTRUCT(tup);
+		ObjectAddress ref;
+
+		ObjectAddressSubSet(ref, dep->refclassid, dep->refobjid,
+							dep->refobjsubid);
+		if (ref.classId == TypeRelationId)
+			found = type_uses_temp_object(ref.objectId, tempobj, checked);
+		else if (object_is_temp(&ref))
+		{
+			*tempobj = ref;
+			found = true;
+		}
+	}
+	systable_endscan(scan);
+	table_close(depRel, AccessShareLock);
+
+	return found;
+}
+
+/* --------------------------------
+ *		CheckAttributeTypeNotTemp
+ *
+ *		Complain if a column of a permanent relation would depend on a
+ *		temporary object, through its type or its collation.
+ *
+ * A temporary object is dropped at the end of the session, with everything
+ * that depends on it.  For a column of a permanent relation, that drops the
+ * column and its data; for a composite type stored in other tables, it
+ * changes the stored values of that type.  So reject it up front, as for
+ * materialized views.
+ *
+ * attname is NULL when checking the type of a typed table (OF type).
+ * *checked is passed to type_uses_temp_object(); callers checking several
+ * columns share it.
+ * --------------------------------
+ */
+void
+CheckAttributeTypeNotTemp(const char *relname, char relkind,
+						  const char *attname, Oid atttypid,
+						  Oid attcollation, List **checked)
+{
+	ObjectAddress tempobj;
+	bool		direct;
+	char	   *tempdesc;
+
+	ObjectAddressSet(tempobj, CollationRelationId, attcollation);
+	if (OidIsValid(attcollation) && object_is_temp(&tempobj))
+		direct = true;
+	else if (type_uses_temp_object(atttypid, &tempobj, checked))
+		direct = (tempobj.classId == TypeRelationId &&
+				  tempobj.objectId == atttypid);
+	else
+		return;
+
+	tempdesc = getObjectDescription(&tempobj, false);
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 attname == NULL ?
+			 errmsg("permanent relation \"%s\" must not use temporary objects",
+					relname) :
+			 relkind == RELKIND_COMPOSITE_TYPE ?
+			 errmsg("attribute \"%s\" of permanent type \"%s\" must not use temporary objects",
+					attname, relname) :
+			 errmsg("column \"%s\" of permanent relation \"%s\" must not use temporary objects",
+					attname, relname),
+			 direct ?
+			 errdetail("It depends on temporary %s.", tempdesc) :
+			 errdetail("Its type %s depends on temporary %s.",
+					   format_type_be(atttypid), tempdesc)));
 }
 
 /*
@@ -1435,6 +1578,32 @@ heap_create_with_catalog(const char *relname,
 	 */
 	CheckAttributeNamesTypes(tupdesc, relkind,
 							 allow_system_table_mods ? CHKATYPE_ANYARRAY : 0);
+
+	/*
+	 * A permanent relation must not depend on temporary objects.  Skip the
+	 * transient heap of a rewrite, which copies an existing relation, and
+	 * bootstrap mode, where there are no temporary objects and no syscache to
+	 * look.
+	 */
+	if (relpersistence != RELPERSISTENCE_TEMP && !OidIsValid(relrewrite) &&
+		!IsBootstrapProcessingMode())
+	{
+		List	   *checked = NIL;
+
+		for (int i = 0; i < tupdesc->natts; i++)
+		{
+			Form_pg_attribute attr = TupleDescAttr(tupdesc, i);
+
+			if (!attr->attisdropped)
+				CheckAttributeTypeNotTemp(relname, relkind,
+										  NameStr(attr->attname), attr->atttypid,
+										  attr->attcollation, &checked);
+		}
+		if (OidIsValid(reloftypeid))
+			CheckAttributeTypeNotTemp(relname, relkind, NULL, reloftypeid,
+									  InvalidOid, &checked);
+		list_free(checked);
+	}
 
 	/*
 	 * This would fail later on anyway, if the relation already exists.  But

@@ -156,6 +156,10 @@ extern const FormData_pg_attribute *SystemAttributeByName(const char *attname);
 extern void CheckAttributeNamesTypes(TupleDesc tupdesc, char relkind,
 									 int flags);
 
+extern void CheckAttributeTypeNotTemp(const char *relname, char relkind,
+									  const char *attname, Oid atttypid,
+									  Oid attcollation, List **checked);
+
 extern void CheckAttributeType(const char *attname,
 							   Oid atttypid, Oid attcollation,
 							   List *containing_rowtypes,
