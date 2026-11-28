@@ -24,6 +24,7 @@
 #include "access/table.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_inherits.h"
+#include "catalog/pg_opfamily.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "executor/executor.h"
@@ -63,6 +64,7 @@
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/selfuncs.h"
+#include "utils/typcache.h"
 
 /* GUC parameters */
 double		cursor_tuple_fraction = DEFAULT_CURSOR_TUPLE_FRACTION;
@@ -171,6 +173,8 @@ static double preprocess_limit(PlannerInfo *root,
 							   double tuple_fraction,
 							   int64 *offset_est, int64 *count_est);
 static List *preprocess_groupclause(PlannerInfo *root, List *force);
+static void fix_pattern_ops_grouping(Query *parse);
+static void fix_pattern_ops_sortops(List *clauses, List *tlist);
 static List *extract_rollup_sets(List *groupingSets);
 static List *reorder_grouping_sets(List *groupingSets, List *sortclause);
 static void standard_qp_callback(PlannerInfo *root, void *extra);
@@ -1855,6 +1859,8 @@ grouping_planner(PlannerInfo *root, double tuple_fraction,
 		/* A recursive query should always have setOperations */
 		Assert(!root->hasRecursion);
 
+		fix_pattern_ops_grouping(parse);
+
 		/* Preprocess grouping sets and GROUP BY clause, if any */
 		if (parse->groupingSets)
 		{
@@ -3106,6 +3112,72 @@ limit_needed(Query *parse)
 }
 
 /*
+ * fix_pattern_ops_grouping
+ *		Don't group by a pattern_ops ordering under a nondeterministic collation.
+ *
+ * The parser copies ORDER BY operators into GROUP BY, DISTINCT and PARTITION
+ * BY items.  Grouping sorts by the sort operator and compares neighbors with
+ * the equality operator.  Under a nondeterministic collation the pattern_ops
+ * opfamilies sort apart values that their equality operator calls equal, so
+ * sort by the type's default ordering instead.  DISTINCT ON and aggregate
+ * DISTINCT must sort in ORDER BY order, so they are left alone.
+ */
+static void
+fix_pattern_ops_grouping(Query *parse)
+{
+	ListCell   *lc;
+
+	fix_pattern_ops_sortops(parse->groupClause, parse->targetList);
+	if (!parse->hasDistinctOn)
+		fix_pattern_ops_sortops(parse->distinctClause, parse->targetList);
+	foreach(lc, parse->windowClause)
+		fix_pattern_ops_sortops(lfirst_node(WindowClause, lc)->partitionClause,
+								parse->targetList);
+}
+
+/*
+ * fix_pattern_ops_sortops
+ *		Subroutine for fix_pattern_ops_grouping, for one list of clauses.
+ */
+static void
+fix_pattern_ops_sortops(List *clauses, List *tlist)
+{
+	foreach_node(SortGroupClause, sgc, clauses)
+	{
+		Node	   *expr = get_sortgroupclause_expr(sgc, tlist);
+		TypeCacheEntry *typentry;
+		Oid			collation;
+		Oid			opfamily;
+		Oid			opcintype;
+		CompareType cmptype;
+
+		if (!OidIsValid(sgc->sortop))
+			continue;
+
+		/* Fast path for the default ordering */
+		typentry = lookup_type_cache(exprType(expr),
+									 TYPECACHE_EQ_OPR | TYPECACHE_LT_OPR |
+									 TYPECACHE_GT_OPR);
+		if (sgc->sortop == typentry->lt_opr || sgc->sortop == typentry->gt_opr)
+			continue;
+
+		collation = exprCollation(expr);
+		if (!OidIsValid(collation) || get_collation_isdeterministic(collation))
+			continue;
+
+		if (!get_ordering_op_properties(sgc->sortop,
+										&opfamily, &opcintype, &cmptype) ||
+			(opfamily != TEXT_PATTERN_BTREE_FAM_OID &&
+			 opfamily != BPCHAR_PATTERN_BTREE_FAM_OID) ||
+			sgc->eqop != typentry->eq_opr)
+			continue;
+
+		sgc->sortop = (cmptype == COMPARE_GT) ?
+			typentry->gt_opr : typentry->lt_opr;
+	}
+}
+
+/*
  * preprocess_groupclause - do preparatory work on GROUP BY clause
  *
  * The idea here is to adjust the ordering of the GROUP BY elements
@@ -3934,7 +4006,8 @@ standard_qp_callback(PlannerInfo *root, void *extra)
 	 * that might just leave us failing to exploit an available sort order at
 	 * all.  Needs more thought.  The choice for DISTINCT versus ORDER BY is
 	 * much easier, since we know that the parser ensured that one is a
-	 * superset of the other.
+	 * superset of the other (fix_pattern_ops_grouping may have changed that,
+	 * but then any choice is fine).
 	 */
 	if (root->group_pathkeys)
 		root->query_pathkeys = root->group_pathkeys;

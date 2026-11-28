@@ -1590,6 +1590,19 @@ SELECT count(*) FROM (SELECT t1.x FROM sortkey_ci_t t1
   JOIN sortkey_ci_t t2 ON t1.x = t2.x ORDER BY t1.x USING ~<~) s;
 RESET enable_hashjoin;
 RESET enable_nestloop;
+-- GROUP BY, DISTINCT and PARTITION BY must not take ~<~ from ORDER BY
+SET enable_hashagg = off;
+SELECT count(*) FROM (SELECT x FROM sortkey_ci_t
+  GROUP BY x ORDER BY x USING ~<~) s;
+SELECT count(*) FROM (SELECT DISTINCT x FROM sortkey_ci_t
+  ORDER BY x USING ~<~) s;
+-- an expression, bpchar_pattern_ops, and a descending operator
+SELECT count(*) FROM (SELECT x::char(1) FROM sortkey_ci_t
+  GROUP BY 1 ORDER BY 1 USING ~>~) s;
+RESET enable_hashagg;
+SELECT x, count(*) OVER (PARTITION BY x ORDER BY x USING ~<~
+  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+  FROM sortkey_ci_t ORDER BY x USING ~<~;
 
 DROP TABLE sortkey_ci_t;
 

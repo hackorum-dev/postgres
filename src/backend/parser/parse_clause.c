@@ -2997,7 +2997,8 @@ transformDistinctClause(ParseState *pstate,
 	 * isn't necessarily unique within a DISTINCT group, so the results
 	 * wouldn't be well-defined.  This construction ensures we follow the rule
 	 * that sortClause and distinctClause match; in fact the sortClause will
-	 * always be a prefix of distinctClause.
+	 * always be a prefix of distinctClause.  (The planner may break that for
+	 * a pattern_ops ordering, see fix_pattern_ops_grouping.)
 	 *
 	 * Note a corner case: the same TLE could be in the ORDER BY list multiple
 	 * times with different sortops.  We have to include it in the
