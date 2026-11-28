@@ -591,9 +591,11 @@ flagInhAttrs(Archive *fout, DumpOptions *dopt, TableInfo *tblinfo, int numTables
 			/*
 			 * For versions >18, we must print the not-null constraint locally
 			 * for this table even if it isn't really locally defined, but is
-			 * valid for the child and no parent has it as valid.
+			 * valid for the child and no parent has it as valid.  Binary
+			 * upgrade is excluded, as it resets conislocal itself.
 			 */
-			if (fout->remoteVersion >= 180000 && allNotNullsInvalid)
+			if (fout->remoteVersion >= 180000 && allNotNullsInvalid &&
+				!dopt->binary_upgrade)
 				tbinfo->notnull_islocal[j] = true;
 
 			/*
