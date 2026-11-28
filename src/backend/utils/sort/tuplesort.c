@@ -680,6 +680,7 @@ tuplesort_begin_batch(Tuplesortstate *state)
 	state->status = TSS_INITIAL;
 	state->bounded = false;
 	state->boundUsed = false;
+	state->base.boundedRoot = NULL;
 
 	state->availMem = state->allowedMem;
 
@@ -1067,6 +1068,29 @@ noalloc:
 	/* If for any reason we didn't realloc, shut off future attempts */
 	state->growmemtuples = false;
 	return false;
+}
+
+/*
+ * Replace the root of the full bounded heap with a copied tuple already
+ * known to sort before it.
+ */
+void
+tuplesort_bounded_puttuple(Tuplesortstate *state, SortTuple *tuple,
+						   Size tuplen)
+{
+	MemoryContext oldcontext = MemoryContextSwitchTo(state->base.sortcontext);
+
+	Assert(state->status == TSS_BOUNDED);
+	Assert(state->base.boundedRoot == &state->memtuples[0]);
+
+	/* account for the memory used for this tuple */
+	USEMEM(state, tuplen);
+	state->tupleMem += tuplen;
+
+	free_sort_tuple(state, &state->memtuples[0]);
+	tuplesort_heap_replace_top(state, tuple);
+
+	MemoryContextSwitchTo(oldcontext);
 }
 
 /*
@@ -2534,6 +2558,7 @@ make_bounded_heap(Tuplesortstate *state)
 
 	Assert(state->memtupcount == state->bound);
 	state->status = TSS_BOUNDED;
+	state->base.boundedRoot = &state->memtuples[0];
 }
 
 /*
@@ -2572,6 +2597,7 @@ sort_bounded_heap(Tuplesortstate *state)
 
 	state->status = TSS_SORTEDINMEM;
 	state->boundUsed = true;
+	state->base.boundedRoot = NULL;
 }
 
 

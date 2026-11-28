@@ -3268,6 +3268,7 @@ TupleHashTableData
 TupleQueueReader
 TupleTableSlot
 TupleTableSlotOps
+TuplesortBoundedCheck
 TuplesortClusterArg
 TuplesortDatumArg
 TuplesortIndexArg

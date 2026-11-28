@@ -216,6 +216,9 @@ typedef struct
 
 	bool		tuples;			/* Can SortTuple.tuple ever be set? */
 
+	/* Root of the full bounded heap during input, or NULL. */
+	SortTuple  *boundedRoot;
+
 	void	   *arg;			/* Specific information for the sort variant */
 } TuplesortPublic;
 
@@ -344,6 +347,19 @@ extern Tuplesortstate *tuplesort_begin_common(int workMem,
 											  int sortopt);
 extern void tuplesort_set_bound(Tuplesortstate *state, int64 bound);
 extern bool tuplesort_used_bound(Tuplesortstate *state);
+
+/*
+ * Result of comparing an input tuple's leading key with that of boundedRoot.
+ */
+typedef enum TuplesortBoundedCheck
+{
+	TUPLESORT_BOUNDED_UNKNOWN,	/* not compared; add the tuple as usual */
+	TUPLESORT_BOUNDED_DISCARD,
+	TUPLESORT_BOUNDED_REPLACE,
+} TuplesortBoundedCheck;
+
+extern void tuplesort_bounded_puttuple(Tuplesortstate *state,
+									   SortTuple *tuple, Size tuplen);
 extern void tuplesort_puttuple_common(Tuplesortstate *state,
 									  SortTuple *tuple, bool useAbbrev,
 									  Size tuplen);

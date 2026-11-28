@@ -28,6 +28,7 @@
 #include "catalog/index.h"
 #include "catalog/pg_collation.h"
 #include "executor/executor.h"
+#include "miscadmin.h"
 #include "pg_trace.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
@@ -740,6 +741,36 @@ tuplesort_begin_datum(Oid datumType, Oid sortOperator, Oid sortCollation,
 }
 
 /*
+ * Compare an input's leading key with that of the bounded heap's root, to
+ * decide whether the input is kept.
+ */
+static inline TuplesortBoundedCheck
+bounded_check(TuplesortPublic *base, Datum datum1, bool isnull1)
+{
+	MemoryContext oldcontext;
+	int			compare;
+
+	/* tuplesort_set_bound() disabled abbreviated keys */
+	Assert(base->sortKeys->abbrev_converter == NULL);
+	/* one sort key, so a tie is final and the input is discarded */
+	Assert(base->nKeys == 1);
+
+	/* Use the same context as tuplesort_puttuple_common(). */
+	oldcontext = MemoryContextSwitchTo(base->sortcontext);
+	compare = ApplySortComparator(datum1, isnull1,
+								  base->boundedRoot->datum1,
+								  base->boundedRoot->isnull1,
+								  base->sortKeys);
+	MemoryContextSwitchTo(oldcontext);
+
+	if (compare > 0)
+		return TUPLESORT_BOUNDED_REPLACE;
+
+	CHECK_FOR_INTERRUPTS();
+	return TUPLESORT_BOUNDED_DISCARD;
+}
+
+/*
  * Accept one tuple while collecting input data for sort.
  *
  * Note that the input data is always copied; the caller need not save it.
@@ -940,7 +971,7 @@ tuplesort_putgintuple(Tuplesortstate *state, GinTuple *tuple, Size size)
 /*
  * Accept one Datum while collecting input data for sort.
  *
- * If the Datum is pass-by-ref type, the value will be copied.
+ * If the Datum is pass-by-ref type, the value will be copied if it is kept.
  */
 void
 tuplesort_putdatum(Tuplesortstate *state, Datum val, bool isNull)
@@ -950,6 +981,7 @@ tuplesort_putdatum(Tuplesortstate *state, Datum val, bool isNull)
 	TuplesortDatumArg *arg = (TuplesortDatumArg *) base->arg;
 	SortTuple	stup;
 	Size		tuplen;
+	TuplesortBoundedCheck check = TUPLESORT_BOUNDED_UNKNOWN;
 
 	/*
 	 * Pass-by-value types or null values are just stored directly in
@@ -976,6 +1008,16 @@ tuplesort_putdatum(Tuplesortstate *state, Datum val, bool isNull)
 	}
 	else
 	{
+		if (base->boundedRoot != NULL)
+		{
+			check = bounded_check(base, val, false);
+			if (check == TUPLESORT_BOUNDED_DISCARD)
+			{
+				MemoryContextSwitchTo(oldcontext);
+				return;
+			}
+		}
+
 		stup.isnull1 = false;
 		stup.datum1 = datumCopy(val, false, arg->datumTypeLen);
 		stup.tuple = DatumGetPointer(stup.datum1);
@@ -989,9 +1031,13 @@ tuplesort_putdatum(Tuplesortstate *state, Datum val, bool isNull)
 			tuplen = GetMemoryChunkSpace(stup.tuple);
 	}
 
-	tuplesort_puttuple_common(state, &stup,
-							  base->tuples &&
-							  base->sortKeys->abbrev_converter && !isNull, tuplen);
+	if (check == TUPLESORT_BOUNDED_UNKNOWN)
+		tuplesort_puttuple_common(state, &stup,
+								  base->tuples &&
+								  base->sortKeys->abbrev_converter && !isNull,
+								  tuplen);
+	else
+		tuplesort_bounded_puttuple(state, &stup, tuplen);
 
 	MemoryContextSwitchTo(oldcontext);
 }
