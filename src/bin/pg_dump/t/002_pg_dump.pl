@@ -1120,6 +1120,17 @@ my %tests = (
 		},
 	},
 
+	# binary upgrade must not leave the child's constraint marked local
+	'CONSTRAINT NOT NULL / NOT VALID (child1, binary upgrade)' => {
+		regexp => qr/^
+		\QUPDATE pg_catalog.pg_constraint\E\n
+		\QSET conislocal = false\E\n
+		\QWHERE contype = 'n' AND conrelid = 'dump_test.test_table_nn_chld1'::pg_catalog.regclass AND\E\n
+		\Qconname IN ('nn');\E
+		/xm,
+		like => { binary_upgrade => 1, },
+	},
+
 	'CONSTRAINT NOT NULL / NO INHERIT' => {
 		create_sql => 'CREATE TABLE dump_test.test_table_nonn (
 		col1 int NOT NULL NO INHERIT,
