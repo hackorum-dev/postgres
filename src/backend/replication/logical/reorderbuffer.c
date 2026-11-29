@@ -278,6 +278,7 @@ static void ReorderBufferTruncateTXN(ReorderBuffer *rb, ReorderBufferTXN *txn,
 									 bool txn_prepared);
 static void ReorderBufferMaybeMarkTXNStreamed(ReorderBuffer *rb, ReorderBufferTXN *txn);
 static bool ReorderBufferCheckAndTruncateAbortedTXN(ReorderBuffer *rb, ReorderBufferTXN *txn);
+static inline bool ReorderBufferCanReportAbortStats(ReorderBuffer *rb);
 static void ReorderBufferCleanupSerializedTXNs(const char *slotname);
 static void ReorderBufferSerializedPath(char *path, ReplicationSlot *slot,
 										TransactionId xid, XLogSegNo segno);
@@ -396,6 +397,8 @@ ReorderBufferAllocate(void)
 	buffer->memExceededCount = 0;
 	buffer->totalTxns = 0;
 	buffer->totalBytes = 0;
+	buffer->abortedTxns = 0;
+	buffer->abortedBytes = 0;
 
 	buffer->current_restart_decoding_lsn = InvalidXLogRecPtr;
 
@@ -814,8 +817,23 @@ ReorderBufferQueueChange(ReorderBuffer *rb, TransactionId xid, XLogRecPtr lsn,
 						 ReorderBufferChange *change, bool toast_insert)
 {
 	ReorderBufferTXN *txn;
+	bool		is_streamable;
+	Size		sz;
 
 	txn = ReorderBufferTXNByXid(rb, xid, true, NULL, lsn, true);
+
+	/*
+	 * The changes that are sent downstream are considered streamable.  We
+	 * remember such transactions so that only those will later be considered
+	 * for streaming, and only count these real changes in decoded_bytes /
+	 * abortedBytes.
+	 */
+	is_streamable = (change->action == REORDER_BUFFER_CHANGE_INSERT ||
+					 change->action == REORDER_BUFFER_CHANGE_UPDATE ||
+					 change->action == REORDER_BUFFER_CHANGE_DELETE ||
+					 change->action == REORDER_BUFFER_CHANGE_INTERNAL_SPEC_INSERT ||
+					 change->action == REORDER_BUFFER_CHANGE_TRUNCATE ||
+					 change->action == REORDER_BUFFER_CHANGE_MESSAGE);
 
 	/*
 	 * If we have detected that the transaction is aborted while streaming the
@@ -824,6 +842,24 @@ ReorderBufferQueueChange(ReorderBuffer *rb, TransactionId xid, XLogRecPtr lsn,
 	 */
 	if (rbtxn_is_aborted(txn))
 	{
+		if (is_streamable)
+		{
+			sz = ReorderBufferChangeSize(change);
+
+			if (ReorderBufferCanReportAbortStats(rb))
+			{
+				if (!rbtxn_is_abort_counted(txn))
+				{
+					rb->abortedTxns++;
+					txn->txn_flags |= RBTXN_ABORT_COUNTED;
+				}
+				rb->abortedBytes += txn->decoded_bytes + sz;
+				txn->decoded_bytes = 0;
+			}
+			else
+				txn->decoded_bytes += sz;
+		}
+
 		/*
 		 * We don't need to update memory accounting for this change as we
 		 * have not added it to the queue yet.
@@ -832,21 +868,14 @@ ReorderBufferQueueChange(ReorderBuffer *rb, TransactionId xid, XLogRecPtr lsn,
 		return;
 	}
 
-	/*
-	 * The changes that are sent downstream are considered streamable.  We
-	 * remember such transactions so that only those will later be considered
-	 * for streaming.
-	 */
-	if (change->action == REORDER_BUFFER_CHANGE_INSERT ||
-		change->action == REORDER_BUFFER_CHANGE_UPDATE ||
-		change->action == REORDER_BUFFER_CHANGE_DELETE ||
-		change->action == REORDER_BUFFER_CHANGE_INTERNAL_SPEC_INSERT ||
-		change->action == REORDER_BUFFER_CHANGE_TRUNCATE ||
-		change->action == REORDER_BUFFER_CHANGE_MESSAGE)
+	sz = ReorderBufferChangeSize(change);
+
+	if (is_streamable)
 	{
 		ReorderBufferTXN *toptxn = rbtxn_get_toptxn(txn);
 
 		toptxn->txn_flags |= RBTXN_HAS_STREAMABLE_CHANGE;
+		txn->decoded_bytes += sz;
 	}
 
 	change->lsn = lsn;
@@ -858,8 +887,7 @@ ReorderBufferQueueChange(ReorderBuffer *rb, TransactionId xid, XLogRecPtr lsn,
 	txn->nentries_mem++;
 
 	/* update memory accounting information */
-	ReorderBufferChangeMemoryUpdate(rb, change, NULL, true,
-									ReorderBufferChangeSize(change));
+	ReorderBufferChangeMemoryUpdate(rb, change, NULL, true, sz);
 
 	/* process partial change */
 	ReorderBufferProcessPartialChange(rb, txn, change, toast_insert);
@@ -1763,6 +1791,58 @@ ReorderBufferTruncateTXN(ReorderBuffer *rb, ReorderBufferTXN *txn, bool txn_prep
 }
 
 /*
+ * Returns true if we should report abort statistics at the current WAL
+ * position (i.e. we have a consistent snapshot and have reached
+ * start_decoding_at).
+ */
+static inline bool
+ReorderBufferCanReportAbortStats(ReorderBuffer *rb)
+{
+	LogicalDecodingContext *ctx = rb->private_data;
+	SnapBuild  *builder = ctx->snapshot_builder;
+
+	return SnapBuildCurrentState(builder) >= SNAPBUILD_CONSISTENT &&
+		!SnapBuildXactNeedsSkip(builder, ctx->reader->ReadRecPtr);
+}
+
+/*
+ * Account decoded transaction data belonging to an aborted transaction (and
+ * any attached subtransactions) in the reorder buffer statistics.
+ */
+static void
+ReorderBufferAccountAbortedTXN(ReorderBuffer *rb, ReorderBufferTXN *txn)
+{
+	dlist_iter	iter;
+
+	if (!ReorderBufferCanReportAbortStats(rb))
+		return;
+
+	dlist_foreach(iter, &txn->subtxns)
+	{
+		ReorderBufferTXN *subtxn;
+
+		subtxn = dlist_container(ReorderBufferTXN, node, iter.cur);
+
+		Assert(rbtxn_is_known_subxact(subtxn));
+		Assert(subtxn->nsubtxns == 0);
+
+		ReorderBufferAccountAbortedTXN(rb, subtxn);
+	}
+
+	if (txn->decoded_bytes > 0)
+	{
+		if (!rbtxn_is_abort_counted(txn))
+		{
+			rb->abortedTxns++;
+			txn->txn_flags |= RBTXN_ABORT_COUNTED;
+		}
+
+		rb->abortedBytes += txn->decoded_bytes;
+		txn->decoded_bytes = 0;
+	}
+}
+
+/*
  * Check the transaction status by CLOG lookup and discard all changes if
  * the transaction is aborted. The transaction status is cached in
  * txn->txn_flags so we can skip future changes and avoid CLOG lookups on the
@@ -1816,6 +1896,7 @@ ReorderBufferCheckAndTruncateAbortedTXN(ReorderBuffer *rb, ReorderBufferTXN *txn
 	 * and the toast reconstruction data. The full cleanup will happen as part
 	 * of decoding ABORT record of this transaction.
 	 */
+	ReorderBufferAccountAbortedTXN(rb, txn);
 	ReorderBufferTruncateTXN(rb, txn, rbtxn_is_prepared(txn));
 	ReorderBufferToastReset(rb, txn);
 
@@ -2802,6 +2883,7 @@ ReorderBufferProcessTXN(ReorderBuffer *rb, ReorderBufferTXN *txn,
 			/* Remember the transaction is aborted. */
 			Assert(!rbtxn_is_committed(curtxn));
 			curtxn->txn_flags |= RBTXN_IS_ABORTED;
+			ReorderBufferAccountAbortedTXN(rb, curtxn);
 
 			/* Mark the transaction is streamed if appropriate */
 			if (stream_started)
@@ -3101,7 +3183,10 @@ ReorderBufferFinishPrepared(ReorderBuffer *rb, TransactionId xid,
 	if (is_commit)
 		rb->commit_prepared(rb, txn, commit_lsn);
 	else
+	{
 		rb->rollback_prepared(rb, txn, prepare_end_lsn, prepare_time);
+		ReorderBufferAccountAbortedTXN(rb, txn);
+	}
 
 	/* cleanup: make sure there's no cache pollution */
 	ReorderBufferExecuteInvalidations(txn->ninvalidations,
@@ -3156,6 +3241,8 @@ ReorderBufferAbort(ReorderBuffer *rb, TransactionId xid, XLogRecPtr lsn,
 	/* cosmetic... */
 	txn->final_lsn = lsn;
 
+	ReorderBufferAccountAbortedTXN(rb, txn);
+
 	/* remove potential on-disk data, and deallocate */
 	ReorderBufferCleanupTXN(rb, txn);
 }
@@ -3192,6 +3279,8 @@ ReorderBufferAbortOld(ReorderBuffer *rb, TransactionId oldestRunningXid)
 			/* Notify the remote node about the crash/immediate restart. */
 			if (rbtxn_is_streamed(txn))
 				rb->stream_abort(rb, txn, InvalidXLogRecPtr);
+
+			ReorderBufferAccountAbortedTXN(rb, txn);
 
 			/* remove potential on-disk data, and deallocate this tx */
 			ReorderBufferCleanupTXN(rb, txn);

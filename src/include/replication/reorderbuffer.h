@@ -182,6 +182,7 @@ typedef struct ReorderBufferChange
 #define RBTXN_IS_COMMITTED			0x0400
 #define RBTXN_IS_ABORTED			0x0800
 #define RBTXN_DISTR_INVAL_OVERFLOWED	0x1000
+#define RBTXN_ABORT_COUNTED			0x2000
 
 #define RBTXN_PREPARE_STATUS_MASK	(RBTXN_IS_PREPARED | RBTXN_SKIPPED_PREPARE | RBTXN_SENT_PREPARE)
 
@@ -275,6 +276,12 @@ typedef struct ReorderBufferChange
 #define rbtxn_distr_inval_overflowed(txn) \
 ( \
 	((txn)->txn_flags & RBTXN_DISTR_INVAL_OVERFLOWED) != 0 \
+)
+
+/* Has this aborted transaction already been counted in decoding stats? */
+#define rbtxn_is_abort_counted(txn) \
+( \
+	((txn)->txn_flags & RBTXN_ABORT_COUNTED) != 0 \
 )
 
 /* Is this a top-level transaction? */
@@ -465,6 +472,12 @@ typedef struct ReorderBufferTXN
 
 	/* Size of top-transaction including sub-transactions. */
 	Size		total_size;
+
+	/*
+	 * Total bytes of decoded changes queued for this transaction (in-memory,
+	 * spilled, or streamed) not yet accounted as aborted.
+	 */
+	uint64		decoded_bytes;
 
 	/*
 	 * Private data pointer of the output plugin.
@@ -706,6 +719,13 @@ struct ReorderBuffer
 	 */
 	int64		totalTxns;		/* total number of transactions sent */
 	int64		totalBytes;		/* total amount of data decoded */
+
+	/*
+	 * Statistics about aborted transactions decoded. Includes both toplevel
+	 * transactions and subtransactions.
+	 */
+	int64		abortedTxns;	/* number of aborted transactions */
+	int64		abortedBytes;	/* amount of data decoded for aborted txns */
 };
 
 
