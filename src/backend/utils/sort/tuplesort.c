@@ -1071,24 +1071,37 @@ noalloc:
 }
 
 /*
- * Replace the root of the full bounded heap with a copied tuple already
- * known to sort before it.
+ * Add a copied tuple to the full bounded heap, given how its leading key
+ * compared with the root's.
  */
 void
 tuplesort_bounded_puttuple(Tuplesortstate *state, SortTuple *tuple,
-						   Size tuplen)
+						   Size tuplen, TuplesortBoundedCheck check)
 {
 	MemoryContext oldcontext = MemoryContextSwitchTo(state->base.sortcontext);
 
 	Assert(state->status == TSS_BOUNDED);
 	Assert(state->base.boundedRoot == &state->memtuples[0]);
+	Assert(check == TUPLESORT_BOUNDED_REPLACE ||
+		   (check == TUPLESORT_BOUNDED_TIE && state->base.nKeys > 1));
 
 	/* account for the memory used for this tuple */
 	USEMEM(state, tuplen);
 	state->tupleMem += tuplen;
 
-	free_sort_tuple(state, &state->memtuples[0]);
-	tuplesort_heap_replace_top(state, tuple);
+	/* a tie on the leading key is settled by the remaining keys */
+	if (check == TUPLESORT_BOUNDED_TIE &&
+		state->base.comparetup_tiebreak(tuple, &state->memtuples[0],
+										state) <= 0)
+	{
+		free_sort_tuple(state, tuple);
+		CHECK_FOR_INTERRUPTS();
+	}
+	else
+	{
+		free_sort_tuple(state, &state->memtuples[0]);
+		tuplesort_heap_replace_top(state, tuple);
+	}
 
 	MemoryContextSwitchTo(oldcontext);
 }

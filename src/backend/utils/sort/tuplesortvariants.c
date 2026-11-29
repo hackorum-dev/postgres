@@ -37,6 +37,12 @@
 #include "utils/rel.h"
 #include "utils/tuplesort.h"
 
+/*
+ * Stride for read_tuple_lines(): cache lines are at least 64 bytes on common
+ * systems.
+ */
+#define TUPLE_READ_STRIDE	64
+
 
 /* sort-type codes for sort__start probes */
 #define HEAP_SORT		0
@@ -752,8 +758,6 @@ bounded_check(TuplesortPublic *base, Datum datum1, bool isnull1)
 
 	/* tuplesort_set_bound() disabled abbreviated keys */
 	Assert(base->sortKeys->abbrev_converter == NULL);
-	/* one sort key, so a tie is final and the input is discarded */
-	Assert(base->nKeys == 1);
 
 	/* Use the same context as tuplesort_puttuple_common(). */
 	oldcontext = MemoryContextSwitchTo(base->sortcontext);
@@ -766,14 +770,75 @@ bounded_check(TuplesortPublic *base, Datum datum1, bool isnull1)
 	if (compare > 0)
 		return TUPLESORT_BOUNDED_REPLACE;
 
+	if (compare == 0 && base->nKeys > 1)
+		return TUPLESORT_BOUNDED_TIE;
+
 	CHECK_FOR_INTERRUPTS();
 	return TUPLESORT_BOUNDED_DISCARD;
 }
 
 /*
+ * Read every cache line of the given range, so that the sparse reads that
+ * follow do not each wait on memory.
+ */
+static inline void
+read_tuple_lines(const void *start, uint32 len)
+{
+	const volatile char *p = (const volatile char *) start;
+
+	Assert(len > 0);
+
+	/* volatile keeps the reads; (void) silences the unused-value warning */
+	for (uint32 off = 0; off < len; off += TUPLE_READ_STRIDE)
+		(void) p[off];
+
+	/* the start may be unaligned; touch the last line too */
+	(void) p[len - 1];
+}
+
+/*
+ * Decide whether a bounded sort will keep this slot's tuple before copying
+ * it, and return its leading key.  Return UNKNOWN when the tuple cannot be
+ * checked this way.
+ */
+static TuplesortBoundedCheck
+puttupleslot_check(TuplesortPublic *base, TupleTableSlot *slot,
+				   Datum *datum1, bool *isnull1)
+{
+	AttrNumber	attno = base->sortKeys[0].ssup_attno;
+	HeapTupleData src;
+
+	Assert(attno > 0);
+
+	if (slot->tts_ops->get_heap_tuple != NULL)
+		src = *ExecFetchSlotHeapTuple(slot, false, NULL);
+	else if (slot->tts_ops->get_minimal_tuple != NULL)
+	{
+		MinimalTuple mtup = ExecFetchSlotMinimalTuple(slot, NULL);
+
+		/* make the compact tuple readable by heap_getattr() */
+		src.t_len = mtup->t_len + MINIMAL_TUPLE_OFFSET;
+		src.t_data = (HeapTupleHeader) ((char *) mtup - MINIMAL_TUPLE_OFFSET);
+	}
+	else
+	{
+		/* no physical tuple to check; use the usual copy path */
+		return TUPLESORT_BOUNDED_UNKNOWN;
+	}
+
+	read_tuple_lines((char *) src.t_data + MINIMAL_TUPLE_OFFSET,
+					 src.t_len - MINIMAL_TUPLE_OFFSET);
+
+	*datum1 = heap_getattr(&src, attno, (TupleDesc) base->arg, isnull1);
+
+	return bounded_check(base, *datum1, *isnull1);
+}
+
+/*
  * Accept one tuple while collecting input data for sort.
  *
- * Note that the input data is always copied; the caller need not save it.
+ * Note that the input data is copied if it is kept; the caller need not save
+ * it.
  */
 void
 tuplesort_puttupleslot(Tuplesortstate *state, TupleTableSlot *slot)
@@ -785,6 +850,20 @@ tuplesort_puttupleslot(Tuplesortstate *state, TupleTableSlot *slot)
 	MinimalTuple tuple;
 	HeapTupleData htup;
 	Size		tuplen;
+	TuplesortBoundedCheck check = TUPLESORT_BOUNDED_UNKNOWN;
+	Datum		datum1 = (Datum) 0;
+	bool		isnull1 = false;
+
+	/* in a bounded sort, avoid copying a tuple that would be discarded */
+	if (base->boundedRoot != NULL)
+	{
+		check = puttupleslot_check(base, slot, &datum1, &isnull1);
+		if (check == TUPLESORT_BOUNDED_DISCARD)
+		{
+			MemoryContextSwitchTo(oldcontext);
+			return;
+		}
+	}
 
 	/* copy the tuple into sort storage */
 	tuple = ExecCopySlotMinimalTuple(slot);
@@ -792,10 +871,19 @@ tuplesort_puttupleslot(Tuplesortstate *state, TupleTableSlot *slot)
 	/* set up first-column key value */
 	htup.t_len = tuple->t_len + MINIMAL_TUPLE_OFFSET;
 	htup.t_data = (HeapTupleHeader) ((char *) tuple - MINIMAL_TUPLE_OFFSET);
-	stup.datum1 = heap_getattr(&htup,
-							   base->sortKeys[0].ssup_attno,
-							   tupDesc,
-							   &stup.isnull1);
+	if (check != TUPLESORT_BOUNDED_UNKNOWN &&
+		TupleDescCompactAttr(tupDesc,
+							 base->sortKeys[0].ssup_attno - 1)->attbyval)
+	{
+		/* a pass-by-value key read for the check is still valid */
+		stup.datum1 = datum1;
+		stup.isnull1 = isnull1;
+	}
+	else
+		stup.datum1 = heap_getattr(&htup,
+								   base->sortKeys[0].ssup_attno,
+								   tupDesc,
+								   &stup.isnull1);
 
 	/* GetMemoryChunkSpace is not supported for bump contexts */
 	if (TupleSortUseBumpTupleCxt(base->sortopt))
@@ -803,9 +891,12 @@ tuplesort_puttupleslot(Tuplesortstate *state, TupleTableSlot *slot)
 	else
 		tuplen = GetMemoryChunkSpace(tuple);
 
-	tuplesort_puttuple_common(state, &stup,
-							  base->sortKeys->abbrev_converter &&
-							  !stup.isnull1, tuplen);
+	if (check == TUPLESORT_BOUNDED_UNKNOWN)
+		tuplesort_puttuple_common(state, &stup,
+								  base->sortKeys->abbrev_converter &&
+								  !stup.isnull1, tuplen);
+	else
+		tuplesort_bounded_puttuple(state, &stup, tuplen, check);
 
 	MemoryContextSwitchTo(oldcontext);
 }
@@ -1037,7 +1128,7 @@ tuplesort_putdatum(Tuplesortstate *state, Datum val, bool isNull)
 								  base->sortKeys->abbrev_converter && !isNull,
 								  tuplen);
 	else
-		tuplesort_bounded_puttuple(state, &stup, tuplen);
+		tuplesort_bounded_puttuple(state, &stup, tuplen, check);
 
 	MemoryContextSwitchTo(oldcontext);
 }

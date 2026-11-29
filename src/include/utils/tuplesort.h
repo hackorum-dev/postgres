@@ -356,10 +356,12 @@ typedef enum TuplesortBoundedCheck
 	TUPLESORT_BOUNDED_UNKNOWN,	/* not compared; add the tuple as usual */
 	TUPLESORT_BOUNDED_DISCARD,
 	TUPLESORT_BOUNDED_REPLACE,
+	TUPLESORT_BOUNDED_TIE,		/* leading keys tie; later keys decide */
 } TuplesortBoundedCheck;
 
 extern void tuplesort_bounded_puttuple(Tuplesortstate *state,
-									   SortTuple *tuple, Size tuplen);
+									   SortTuple *tuple, Size tuplen,
+									   TuplesortBoundedCheck check);
 extern void tuplesort_puttuple_common(Tuplesortstate *state,
 									  SortTuple *tuple, bool useAbbrev,
 									  Size tuplen);
