@@ -18,6 +18,7 @@
 #include "postgres.h"
 
 #include "access/stratnum.h"
+#include "catalog/pg_collation.h"
 #include "catalog/pg_opfamily.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/cost.h"
@@ -31,7 +32,6 @@
 /* Consider reordering of GROUP BY keys? */
 bool		enable_group_by_reordering = true;
 
-static bool pathkey_is_redundant(PathKey *new_pathkey, List *pathkeys);
 static bool matches_boolean_partition_clause(RestrictInfo *rinfo,
 											 RelOptInfo *partrel,
 											 int partkeycol);
@@ -155,7 +155,7 @@ append_pathkeys(List *target, List *source)
  * Because the equivclass.c machinery forms only one copy of any EC per query,
  * pointer comparison is enough to decide whether canonical ECs are the same.
  */
-static bool
+bool
 pathkey_is_redundant(PathKey *new_pathkey, List *pathkeys)
 {
 	EquivalenceClass *new_ec = new_pathkey->pk_eclass;
@@ -175,6 +175,23 @@ pathkey_is_redundant(PathKey *new_pathkey, List *pathkeys)
 	}
 
 	return false;
+}
+
+/*
+ * is_nondet_pattern_ops
+ *	  Is this a pattern_ops opfamily used with a nondeterministic collation?
+ *
+ * The pattern_ops opfamilies sort by bytes, but their equality operator
+ * follows the collation.  These disagree if it's nondeterministic.  Like
+ * index_create(), we have no better way to identify those opfamilies.
+ */
+bool
+is_nondet_pattern_ops(Oid opfamily, Oid collation)
+{
+	return (opfamily == TEXT_PATTERN_BTREE_FAM_OID ||
+			opfamily == BPCHAR_PATTERN_BTREE_FAM_OID) &&
+		OidIsValid(collation) &&
+		!get_collation_isdeterministic(collation);
 }
 
 /*
@@ -230,6 +247,13 @@ make_pathkey_from_sortinfo(PlannerInfo *root,
 	if (!opfamilies)			/* certainly should find some */
 		elog(ERROR, "could not find opfamilies for equality operator %u",
 			 equality_op);
+
+	/*
+	 * A pattern_ops sort key that disagrees with its collation's equality is
+	 * really a sort by C collation, whose equality does agree.
+	 */
+	if (is_nondet_pattern_ops(opfamily, collation))
+		collation = C_COLLATION_OID;
 
 	/* Now find or (optionally) create a matching EquivalenceClass */
 	eclass = get_eclass_for_sort_expr(root, expr,
