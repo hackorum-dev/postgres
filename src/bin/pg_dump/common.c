@@ -86,6 +86,9 @@ static void flagInhTables(Archive *fout, TableInfo *tblinfo, int numTables,
 static void flagInhIndexes(Archive *fout, TableInfo *tblinfo, int numTables);
 static void flagInhAttrs(Archive *fout, DumpOptions *dopt, TableInfo *tblinfo,
 						 int numTables);
+static void addInvalidNotNullDependencies(TableInfo *tbinfo,
+										  const char *attname,
+										  ConstraintInfo *childcon);
 static int	strInArray(const char *pattern, char **arr, int arr_size);
 static IndxInfo *findIndexByOid(Oid oid);
 
@@ -581,6 +584,16 @@ flagInhAttrs(Archive *fout, DumpOptions *dopt, TableInfo *tblinfo, int numTables
 			}
 
 			/*
+			 * If this table has its own NOT VALID not-null constraint on the
+			 * column, it must be restored before those of its ancestors.
+			 */
+			if (tbinfo->notnull_invalidcon &&
+				tbinfo->notnull_invalidcon[j] &&
+				tbinfo->notnull_invalidcon[j]->conislocal)
+				addInvalidNotNullDependencies(tbinfo, tbinfo->attnames[j],
+											  tbinfo->notnull_invalidcon[j]);
+
+			/*
 			 * In versions < 18, for lack of a better system, we arbitrarily
 			 * decide that a not-null constraint is not locally defined if at
 			 * least one of the parents has it.
@@ -644,6 +657,44 @@ flagInhAttrs(Archive *fout, DumpOptions *dopt, TableInfo *tblinfo, int numTables
 				!tbinfo->ispartition && !dopt->binary_upgrade)
 				tbinfo->attrdefs[j]->dobj.dump = DUMP_COMPONENT_NONE;
 		}
+	}
+}
+
+/*
+ * addInvalidNotNullDependencies
+ *	  Make the NOT VALID not-null constraints on column attname of all of
+ *	  tbinfo's ancestors depend on childcon, a NOT VALID not-null constraint
+ *	  that a descendant of theirs defines locally on that column.
+ *
+ * Adding a NOT VALID not-null constraint to a table also adds it to its
+ * inheritance children, and a child that has no not-null constraint on the
+ * column yet gets one with the parent's name.  If the child has its own
+ * constraint with a different name and the parent's is restored first,
+ * creating the child's then fails.  Restoring the child's first lets the
+ * parent's merge into it, as in the original database.
+ *
+ * Tables in between that have no constraint of their own are walked through
+ * too, since adding a constraint to a table recurses to all its descendants.
+ */
+static void
+addInvalidNotNullDependencies(TableInfo *tbinfo, const char *attname,
+							  ConstraintInfo *childcon)
+{
+	for (int k = 0; k < tbinfo->numParents; k++)
+	{
+		TableInfo  *parent = tbinfo->parents[k];
+		int			inhAttrInd;
+
+		inhAttrInd = strInArray(attname, parent->attnames, parent->numatts);
+		if (inhAttrInd < 0)
+			continue;
+
+		if (parent->notnull_invalidcon &&
+			parent->notnull_invalidcon[inhAttrInd])
+			addObjectDependency(&parent->notnull_invalidcon[inhAttrInd]->dobj,
+								childcon->dobj.dumpId);
+
+		addInvalidNotNullDependencies(parent, attname, childcon);
 	}
 }
 
