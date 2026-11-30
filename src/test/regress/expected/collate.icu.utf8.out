@@ -4102,6 +4102,23 @@ SELECT string_agg(DISTINCT f1, y::text ORDER BY f1 USING ~<~, y::text)
  A1a
 (1 row)
 
+-- WITH TIES and window peers must agree with the ~<~ order
+SELECT f1 FROM outer_text ORDER BY f1 USING <, f1 USING ~<~
+  FETCH FIRST ROW WITH TIES;
+ f1 
+----
+ A
+(1 row)
+
+SELECT f1, rank() OVER (ORDER BY f1 USING <, f1 USING ~<~) FROM outer_text;
+ f1 | rank 
+----+------
+ A  |    1
+ a  |    2
+ B  |    3
+ b  |    4
+(4 rows)
+
 -- virtual generated columns
 CREATE TABLE t5 (
     a int,
