@@ -9752,6 +9752,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 		int			i_conname;
 		int			i_consrc;
 		int			i_conislocal;
+		int			i_conattnum;
 
 		pg_log_info("finding invalid not-null constraints");
 
@@ -9759,7 +9760,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 		appendPQExpBuffer(q,
 						  "SELECT c.tableoid, c.oid, conrelid, conname, "
 						  "pg_catalog.pg_get_constraintdef(c.oid) AS consrc, "
-						  "conislocal, convalidated "
+						  "conislocal, convalidated, conkey[1] AS conattnum "
 						  "FROM unnest('%s'::pg_catalog.oid[]) AS src(conoid)\n"
 						  "JOIN pg_catalog.pg_constraint c ON (src.conoid = c.oid)\n"
 						  "ORDER BY c.conrelid, c.conname",
@@ -9776,6 +9777,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 		i_conname = PQfnumber(res, "conname");
 		i_consrc = PQfnumber(res, "consrc");
 		i_conislocal = PQfnumber(res, "conislocal");
+		i_conattnum = PQfnumber(res, "conattnum");
 
 		/* As above, this loop iterates once per table, not once per row */
 		curtblindx = -1;
@@ -9803,8 +9805,19 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 			if (curtblindx >= numTables)
 				pg_fatal("unrecognized table OID %u", conrelid);
 
+			/* flagInhAttrs needs each column's constraint object */
+			tbinfo->notnull_invalidcon = pg_malloc0_array(ConstraintInfo *,
+														  tbinfo->numatts);
+
 			for (int c = 0; c < numcons; c++, j++)
 			{
+				int			attnum = atoi(PQgetvalue(res, j, i_conattnum));
+
+				if (attnum < 1 || attnum > tbinfo->numatts)
+					pg_fatal("invalid column number %d for table \"%s\"",
+							 attnum, tbinfo->dobj.name);
+				tbinfo->notnull_invalidcon[attnum - 1] = &constrs[j];
+
 				constrs[j].dobj.objType = DO_CONSTRAINT;
 				constrs[j].dobj.catId.tableoid = atooid(PQgetvalue(res, j, i_tableoid));
 				constrs[j].dobj.catId.oid = atooid(PQgetvalue(res, j, i_oid));
@@ -10032,6 +10045,12 @@ determineNotNullFlags(Archive *fout, PGresult *res, int r,
 	DumpOptions *dopt = fout->dopt;
 
 	/*
+	 * notnull_noinh is straight from the query result.  It is set for invalid
+	 * constraints too, as flagInhAttrs needs it for them.
+	 */
+	tbinfo->notnull_noinh[j] = PQgetvalue(res, r, i_notnull_noinherit)[0] == 't';
+
+	/*
 	 * If this not-null constraint is not valid, list its OID in
 	 * invalidnotnulloids and do nothing further.  It'll be processed
 	 * elsewhere later.
@@ -10065,10 +10084,9 @@ determineNotNullFlags(Archive *fout, PGresult *res, int r,
 	}
 
 	/*
-	 * notnull_noinh is straight from the query result. notnull_islocal also,
-	 * though flagInhAttrs may change that one later.
+	 * notnull_islocal is straight from the query result too, though
+	 * flagInhAttrs may change it later.
 	 */
-	tbinfo->notnull_noinh[j] = PQgetvalue(res, r, i_notnull_noinherit)[0] == 't';
 	tbinfo->notnull_islocal[j] = PQgetvalue(res, r, i_notnull_islocal)[0] == 't';
 	tbinfo->notnull_invalid[j] = false;
 
