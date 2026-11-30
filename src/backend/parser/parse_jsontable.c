@@ -166,9 +166,15 @@ transformJsonTable(ParseState *pstate, JsonTable *jt)
 	 * Assign collations now, because assign_query_collations() doesn't look
 	 * into the range table.  This must happen before the PASSING arguments
 	 * are copied into tf->passingvalexprs below, so that the copies carry the
-	 * collations too.
+	 * collations too.  The PASSING arguments are independent of each other,
+	 * so process them separately rather than through the JsonExpr, which
+	 * would complain if they had different explicit collations.
 	 */
-	assign_expr_collations(pstate, tf->docexpr);
+	je = castNode(JsonExpr, tf->docexpr);
+	assign_expr_collations(pstate, je->formatted_expr);
+	assign_expr_collations(pstate, je->path_spec);
+	assign_list_collations(pstate, je->passing_values);
+	assign_expr_collations(pstate, (Node *) je->on_error);
 
 	/*
 	 * Create a JsonTablePlan that will generate row pattern that becomes
@@ -187,7 +193,6 @@ transformJsonTable(ParseState *pstate, JsonTable *jt)
 	 * TableFunc.docexpr.  JsonExpr.passing_values is still kept around for
 	 * get_json_table().
 	 */
-	je = (JsonExpr *) tf->docexpr;
 	tf->passingvalexprs = copyObject(je->passing_values);
 
 	tf->ordinalitycol = -1;		/* undefine ordinality column number */
