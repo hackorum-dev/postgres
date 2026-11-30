@@ -263,6 +263,7 @@
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/execPartition.h"
+#include "foreign/fdwapi.h"
 #include "libpq/pqformat.h"
 #include "miscadmin.h"
 #include "optimizer/optimizer.h"
@@ -3838,6 +3839,25 @@ apply_handle_truncate(StringInfo s)
 				{
 					table_close(childrel, lockmode);
 					continue;
+				}
+
+				/*
+				 * A partition can be a foreign table.  ExecuteTruncateGuts()
+				 * relies on its caller to have verified that the foreign
+				 * data wrapper supports TRUNCATE, as truncate_check_rel()
+				 * does for the SQL command; without that it would call a
+				 * NULL ExecForeignTruncate callback.
+				 */
+				if (childrel->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
+				{
+					FdwRoutine *fdwroutine;
+
+					fdwroutine = GetFdwRoutineForRelation(childrel, false);
+					if (fdwroutine->ExecForeignTruncate == NULL)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("cannot truncate foreign table \"%s\"",
+										RelationGetRelationName(childrel))));
 				}
 
 				TargetPrivilegesCheck(childrel, ACL_TRUNCATE);
