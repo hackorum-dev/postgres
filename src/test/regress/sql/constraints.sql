@@ -1045,6 +1045,13 @@ SELECT conrelid::regclass, contype, convalidated, conislocal
 FROM pg_catalog.pg_constraint
 WHERE conrelid in ('notnull_parent_upg'::regclass, 'notnull_child_upg'::regclass)
 ORDER BY 1;
+-- Child with its own NOT VALID constraint, differently named, for pg_upgrade
+CREATE TABLE notnull_parent2_upg (a int);
+ALTER TABLE notnull_parent2_upg ADD CONSTRAINT nn NOT NULL a NOT VALID;
+CREATE TABLE notnull_child2_upg (a int);
+ALTER TABLE notnull_child2_upg ADD NOT NULL a NOT VALID;
+ALTER TABLE notnull_child2_upg INHERIT notnull_parent2_upg;
+EXECUTE get_nnconstraint_info('{notnull_parent2_upg, notnull_child2_upg}');
 
 -- Partition table test, for pg_upgrade
 CREATE TABLE notnull_part1_upg (a int, b int) PARTITION BY LIST (a);
