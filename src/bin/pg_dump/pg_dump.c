@@ -9872,6 +9872,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 				constrs[j].contable = tbinfo;
 				constrs[j].condomain = NULL;
 				constrs[j].contype = 'n';
+				constrs[j].inhcreator = 0;
 				constrs[j].condef = pg_strdup(PQgetvalue(res, j, i_consrc));
 				constrs[j].confrelid = InvalidOid;
 				constrs[j].conindex = 0;
@@ -19300,12 +19301,18 @@ dumpTableConstraintComment(Archive *fout, const ConstraintInfo *coninfo)
 	appendPQExpBuffer(conprefix, "CONSTRAINT %s ON",
 					  fmtId(coninfo->dobj.name));
 
+	/*
+	 * An inherited NOT VALID not-null constraint is not dumped itself, but
+	 * created by its ancestor's, so the comment must follow that one.
+	 */
 	if (coninfo->dobj.dump & DUMP_COMPONENT_COMMENT)
 		dumpComment(fout, conprefix->data, qtabname,
 					tbinfo->dobj.namespace->dobj.name,
 					tbinfo->rolname,
 					coninfo->dobj.catId, 0,
-					coninfo->separate ? coninfo->dobj.dumpId : tbinfo->dobj.dumpId);
+					!coninfo->separate ? tbinfo->dobj.dumpId :
+					(coninfo->contype == 'n' && coninfo->inhcreator != 0) ?
+					coninfo->inhcreator : coninfo->dobj.dumpId);
 
 	destroyPQExpBuffer(conprefix);
 	pg_free(qtabname);
