@@ -691,6 +691,28 @@ assign_collations_walker(Node *node, assign_collations_context *context)
 															&loccontext);
 						}
 						break;
+					case T_JsonExpr:
+						{
+							/*
+							 * The PASSING arguments only supply values for
+							 * JSON path variables.  They are independent of
+							 * each other and don't contribute to the node's
+							 * collation.
+							 */
+							JsonExpr   *expr = (JsonExpr *) node;
+
+							assign_list_collations(context->pstate,
+												   expr->passing_values);
+							(void) assign_collations_walker(expr->formatted_expr,
+															&loccontext);
+							(void) assign_collations_walker(expr->path_spec,
+															&loccontext);
+							(void) assign_collations_walker((Node *) expr->on_empty,
+															&loccontext);
+							(void) assign_collations_walker((Node *) expr->on_error,
+															&loccontext);
+						}
+						break;
 					default:
 
 						/*
