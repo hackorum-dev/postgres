@@ -19,6 +19,7 @@
 #include "access/sysattr.h"
 #include "access/transam.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_collation.h"
 #include "foreign/fdwapi.h"
 #include "miscadmin.h"
 #include "nodes/extensible.h"
@@ -108,6 +109,7 @@ static Unique *create_unique_plan(PlannerInfo *root, UniquePath *best_path, int 
 static Agg *create_agg_plan(PlannerInfo *root, AggPath *best_path);
 static Plan *create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path);
 static Result *create_minmaxagg_plan(PlannerInfo *root, MinMaxAggPath *best_path);
+static Oid	get_peer_collation(SortGroupClause *sgc, TargetEntry *tle);
 static WindowAgg *create_windowagg_plan(PlannerInfo *root, WindowAggPath *best_path);
 static SetOp *create_setop_plan(PlannerInfo *root, SetOpPath *best_path,
 								int flags);
@@ -2521,6 +2523,31 @@ create_minmaxagg_plan(PlannerInfo *root, MinMaxAggPath *best_path)
 }
 
 /*
+ * get_peer_collation
+ *	  Get the collation to use when comparing ORDER BY values for equality.
+ *
+ * This must match what make_pathkey_from_sortinfo() sorted by.
+ */
+static Oid
+get_peer_collation(SortGroupClause *sgc, TargetEntry *tle)
+{
+	Oid			collation = exprCollation((Node *) tle->expr);
+	Oid			opfamily;
+	Oid			opcintype;
+	CompareType cmptype;
+
+	/* Avoid the pg_amop lookup in the usual case */
+	if (OidIsValid(collation) &&
+		!get_collation_isdeterministic(collation) &&
+		get_ordering_op_properties(sgc->sortop,
+								   &opfamily, &opcintype, &cmptype) &&
+		is_nondet_pattern_ops(opfamily, collation))
+		return C_COLLATION_OID;
+
+	return collation;
+}
+
+/*
  * create_windowagg_plan
  *
  *	  Create a WindowAgg plan for 'best_path' and (recursively) plans
@@ -2590,7 +2617,7 @@ create_windowagg_plan(PlannerInfo *root, WindowAggPath *best_path)
 		Assert(OidIsValid(sgc->eqop));
 		ordColIdx[ordNumCols] = tle->resno;
 		ordOperators[ordNumCols] = sgc->eqop;
-		ordCollations[ordNumCols] = exprCollation((Node *) tle->expr);
+		ordCollations[ordNumCols] = get_peer_collation(sgc, tle);
 		ordNumCols++;
 	}
 
@@ -2784,7 +2811,7 @@ create_limit_plan(PlannerInfo *root, LimitPath *best_path, int flags)
 
 			uniqColIdx[numUniqkeys] = tle->resno;
 			uniqOperators[numUniqkeys] = sortcl->eqop;
-			uniqCollations[numUniqkeys] = exprCollation((Node *) tle->expr);
+			uniqCollations[numUniqkeys] = get_peer_collation(sortcl, tle);
 			numUniqkeys++;
 		}
 	}
