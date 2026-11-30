@@ -1571,6 +1571,47 @@ SELECT count(*) FROM (SELECT NULLIF(a, NULL::text COLLATE case_insensitive) FROM
 
 DROP TABLE simplify_collation_t;
 
+-- sort keys using ~<~ must not be merged with "=" or other sort keys
+SELECT f1 FROM outer_text ORDER BY f1 USING <, f1 USING ~<~;
+SELECT f1 FROM outer_text WHERE f1 = 'a' ORDER BY f1 USING ~<~;
+SET enable_hashjoin = off;
+SET enable_nestloop = off;
+SELECT count(*) FROM (SELECT t1.f1 FROM outer_text t1
+  JOIN outer_text t2 ON t1.f1 = t2.f1 ORDER BY t1.f1 USING ~<~) s;
+RESET enable_hashjoin;
+RESET enable_nestloop;
+-- an incremental sort must not treat "A" and "a" as one presorted group
+SET enable_sort = off;
+SELECT f1 FROM (SELECT f1 FROM outer_text, generate_series(1, 100)
+    WHERE f1 < 'b' ORDER BY f1 USING ~<~ OFFSET 0) s
+  ORDER BY f1 USING ~<~, f1 USING <, f1 COLLATE "C" = 'A' LIMIT 1;
+RESET enable_sort;
+-- grouping must not take ~<~ from ORDER BY
+SET enable_hashagg = off;
+SELECT count(*) FROM (SELECT f1::char(1) FROM outer_text
+  GROUP BY 1 ORDER BY 1 USING ~>~) s;
+SELECT count(*) FROM (SELECT DISTINCT f1 FROM outer_text
+  ORDER BY f1 USING ~<~) s;
+RESET enable_hashagg;
+SELECT f1, count(*) OVER (PARTITION BY f1 ORDER BY f1 USING ~<~
+  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+  FROM outer_text ORDER BY f1 USING ~<~;
+-- DISTINCT ON must not either, but must still choose rows by ORDER BY
+SELECT DISTINCT ON (f1) f1 FROM outer_text ORDER BY f1 USING ~<~;
+SELECT DISTINCT ON (f1, y) f1, y FROM outer_text, generate_series(1, 2) y
+  ORDER BY f1 USING <, f1 USING ~<~, y;
+-- presorting for DISTINCT must not use a ~<~ key that "=" makes redundant
+SELECT length(string_agg(DISTINCT f1, y::text ORDER BY f1 USING <, f1 USING ~<~, y::text))
+  FROM outer_text, generate_series(1, 2) y;
+SELECT length(string_agg(DISTINCT f1, y::text ORDER BY f1 USING ~<~, y::text))
+  FROM outer_text, generate_series(1, 2) y WHERE f1 = 'a';
+SELECT length(string_agg(DISTINCT f1, y::text ORDER BY f1 USING ~<~, y::text))
+  FROM outer_text, generate_series(1, 2) y GROUP BY f1;
+-- but the aggregate's own sort must use it
+SELECT string_agg(DISTINCT f1, y::text ORDER BY f1 USING ~<~, y::text)
+  FILTER (WHERE (f1 COLLATE "C", y) IN (('a', 1), ('A', 2)))
+  FROM outer_text, generate_series(1, 2) y WHERE f1 = 'a';
+
 -- virtual generated columns
 CREATE TABLE t5 (
     a int,
