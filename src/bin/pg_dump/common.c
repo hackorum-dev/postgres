@@ -86,6 +86,9 @@ static void flagInhTables(Archive *fout, TableInfo *tblinfo, int numTables,
 static void flagInhIndexes(Archive *fout, TableInfo *tblinfo, int numTables);
 static void flagInhAttrs(Archive *fout, DumpOptions *dopt, TableInfo *tblinfo,
 						 int numTables);
+static void addInvalidNotNullDependencies(TableInfo *tbinfo,
+										  const char *attname,
+										  ConstraintInfo *childcon);
 static int	strInArray(const char *pattern, char **arr, int arr_size);
 static IndxInfo *findIndexByOid(Oid oid);
 
@@ -581,6 +584,16 @@ flagInhAttrs(Archive *fout, DumpOptions *dopt, TableInfo *tblinfo, int numTables
 			}
 
 			/*
+			 * If this table has its own NOT VALID not-null constraint on the
+			 * column, it must be restored before those of its ancestors.
+			 */
+			if (tbinfo->notnull_invalidcon &&
+				tbinfo->notnull_invalidcon[j] &&
+				tbinfo->notnull_invalidcon[j]->conislocal)
+				addInvalidNotNullDependencies(tbinfo, tbinfo->attnames[j],
+											  tbinfo->notnull_invalidcon[j]);
+
+			/*
 			 * In versions < 18, for lack of a better system, we arbitrarily
 			 * decide that a not-null constraint is not locally defined if at
 			 * least one of the parents has it.
@@ -645,6 +658,76 @@ flagInhAttrs(Archive *fout, DumpOptions *dopt, TableInfo *tblinfo, int numTables
 				tbinfo->attrdefs[j]->dobj.dump = DUMP_COMPONENT_NONE;
 		}
 	}
+}
+
+/*
+ * addInvalidNotNullDependencies
+ *	  Make the NOT VALID not-null constraints on column attname of all of
+ *	  tbinfo's ancestors depend on childcon, a NOT VALID not-null constraint
+ *	  that a descendant of theirs defines locally on that column.
+ *
+ * Adding a NOT VALID not-null constraint to a table also adds it to its
+ * inheritance children, and a child that has no not-null constraint on the
+ * column yet gets one with the parent's name.  If the child has its own
+ * constraint with a different name and the parent's is restored first,
+ * creating the child's then fails.  Restoring the child's first lets the
+ * parent's merge into it, as in the original database.
+ *
+ * Tables in between that have no constraint of their own are walked through
+ * too, since adding a constraint to a table recurses to all its descendants.
+ * So are ancestors whose columns were not loaded (only direct parents of
+ * dumped tables get them), since their ancestors may still be dumped.  A
+ * NO INHERIT constraint does not reach the descendants, so it needs no
+ * ordering.  Each ancestor is visited once, which also copes with an
+ * inheritance cycle.
+ */
+static void
+addInvalidNotNullDependencies(TableInfo *tbinfo, const char *attname,
+							  ConstraintInfo *childcon)
+{
+	TableInfo **visited;
+	int			nvisited = 0;
+	int			maxvisited = 8;
+
+	visited = pg_malloc_array(TableInfo *, maxvisited);
+	visited[nvisited++] = tbinfo;
+
+	/* visited[] doubles as the queue of tables whose parents to look at */
+	for (int i = 0; i < nvisited; i++)
+	{
+		TableInfo  *tab = visited[i];
+
+		for (int k = 0; k < tab->numParents; k++)
+		{
+			TableInfo  *parent = tab->parents[k];
+			int			inhAttrInd;
+			bool		seen = false;
+
+			for (int m = 0; m < nvisited && !seen; m++)
+				seen = (visited[m] == parent);
+			if (seen)
+				continue;
+
+			if (nvisited == maxvisited)
+			{
+				maxvisited *= 2;
+				visited = pg_realloc_array(visited, TableInfo *, maxvisited);
+			}
+			visited[nvisited++] = parent;
+
+			inhAttrInd = strInArray(attname, parent->attnames, parent->numatts);
+			if (inhAttrInd < 0)
+				continue;
+
+			if (parent->notnull_invalidcon &&
+				parent->notnull_invalidcon[inhAttrInd] &&
+				!parent->notnull_noinh[inhAttrInd])
+				addObjectDependency(&parent->notnull_invalidcon[inhAttrInd]->dobj,
+									childcon->dobj.dumpId);
+		}
+	}
+
+	free(visited);
 }
 
 /*
