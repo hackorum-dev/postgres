@@ -8148,6 +8148,7 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 			{
 				NULL, NULL
 			};
+			indxinfo[j].numSkippedChildren = 0;
 
 			if (indxinfo[j].parentidx == 0)
 				indexkind = RELKIND_INDEX;
