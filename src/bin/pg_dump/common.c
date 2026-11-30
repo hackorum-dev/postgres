@@ -584,12 +584,11 @@ flagInhAttrs(Archive *fout, DumpOptions *dopt, TableInfo *tblinfo, int numTables
 			}
 
 			/*
-			 * If this table has its own NOT VALID not-null constraint on the
-			 * column, it must be restored before those of its ancestors.
+			 * Order a NOT VALID not-null constraint on this column relative
+			 * to those of its ancestors; see addInvalidNotNullDependencies.
 			 */
 			if (tbinfo->notnull_invalidcon &&
-				tbinfo->notnull_invalidcon[j] &&
-				tbinfo->notnull_invalidcon[j]->conislocal)
+				tbinfo->notnull_invalidcon[j])
 				addInvalidNotNullDependencies(tbinfo, tbinfo->attnames[j],
 											  tbinfo->notnull_invalidcon[j]);
 
@@ -662,16 +661,23 @@ flagInhAttrs(Archive *fout, DumpOptions *dopt, TableInfo *tblinfo, int numTables
 
 /*
  * addInvalidNotNullDependencies
- *	  Make the NOT VALID not-null constraints on column attname of all of
- *	  tbinfo's ancestors depend on childcon, a NOT VALID not-null constraint
- *	  that a descendant of theirs defines locally on that column.
+ *	  Order childcon, a NOT VALID not-null constraint on column attname of
+ *	  tbinfo or of a descendant of it, relative to the NOT VALID not-null
+ *	  constraints on that column of tbinfo's ancestors.
  *
  * Adding a NOT VALID not-null constraint to a table also adds it to its
  * inheritance children, and a child that has no not-null constraint on the
  * column yet gets one with the parent's name.  If the child has its own
  * constraint with a different name and the parent's is restored first,
  * creating the child's then fails.  Restoring the child's first lets the
- * parent's merge into it, as in the original database.
+ * parent's merge into it, as in the original database.  So if childcon is
+ * defined locally, the ancestors' constraints are made to depend on it.
+ *
+ * If childcon is only inherited, it is not dumped itself, but created by the
+ * nearest ancestor that defines a constraint of the same name locally.  Make
+ * childcon depend on that one and record it, so that a comment on childcon
+ * is restored after it, both in a plain dump and by pg_restore (see
+ * dumpTableConstraintComment).
  *
  * Tables in between that have no constraint of their own are walked through
  * too, since adding a constraint to a table recurses to all its descendants.
@@ -722,8 +728,18 @@ addInvalidNotNullDependencies(TableInfo *tbinfo, const char *attname,
 			if (parent->notnull_invalidcon &&
 				parent->notnull_invalidcon[inhAttrInd] &&
 				!parent->notnull_noinh[inhAttrInd])
-				addObjectDependency(&parent->notnull_invalidcon[inhAttrInd]->dobj,
-									childcon->dobj.dumpId);
+			{
+				ConstraintInfo *parentcon = parent->notnull_invalidcon[inhAttrInd];
+
+				if (childcon->conislocal)
+					addObjectDependency(&parentcon->dobj, childcon->dobj.dumpId);
+				else if (childcon->inhcreator == 0 && parentcon->conislocal &&
+						 strcmp(parentcon->dobj.name, childcon->dobj.name) == 0)
+				{
+					childcon->inhcreator = parentcon->dobj.dumpId;
+					addObjectDependency(&childcon->dobj, parentcon->dobj.dumpId);
+				}
+			}
 		}
 	}
 
