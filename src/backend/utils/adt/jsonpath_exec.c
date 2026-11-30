@@ -980,9 +980,13 @@ executeItemOptUnwrapTarget(JsonPathExecContext *cxt, JsonPathItem *jsp,
 						(index_from < 0 ||
 						 index_from > index_to ||
 						 index_to >= size))
+					{
+						/* the error may be suppressed, so restore first */
+						cxt->innermostArraySize = innermostArraySize;
 						RETURN_ERROR(ereport(ERROR,
 											 (errcode(ERRCODE_INVALID_SQL_JSON_SUBSCRIPT),
 											  errmsg("jsonpath array subscript is out of bounds"))));
+					}
 
 					if (index_from < 0)
 						index_from = 0;
@@ -1010,7 +1014,11 @@ executeItemOptUnwrapTarget(JsonPathExecContext *cxt, JsonPathItem *jsp,
 						}
 
 						if (!hasNext && !found)
-							return jperOk;
+						{
+							/* innermostArraySize must be restored first */
+							res = jperOk;
+							break;
+						}
 
 						res = executeNextItem(cxt, jsp, &elem, v, found);
 
