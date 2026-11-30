@@ -728,6 +728,22 @@ EXPLAIN (COSTS OFF) SELECT * FROM TEXT_TBL WHERE f1 SIMILAR TO '[|a]%' ESCAPE '|
    Filter: (f1 ~ '^(?:[\a].*)$'::text)
 (2 rows)
 
+EXPLAIN (COSTS OFF) SELECT * FROM TEXT_TBL WHERE f1 SIMILAR TO U&'[\00FCa]%' ESCAPE U&'\00FC';
+              QUERY PLAN               
+---------------------------------------
+ Seq Scan on text_tbl
+   Filter: (f1 ~ '^(?:[\a].*)$'::text)
+(2 rows)
+
+-- Multi-byte escape char and multi-byte character at the beginning of
+-- a character class
+EXPLAIN (COSTS OFF) SELECT * FROM TEXT_TBL WHERE f1 SIMILAR TO U&'[\00E9].' ESCAPE U&'\00FC';
+              QUERY PLAN              
+--------------------------------------
+ Seq Scan on text_tbl
+   Filter: (f1 ~ '^(?:[Ã©]\.)$'::text)
+(2 rows)
+
 -- Test backslash escapes in regexp_replace's replacement string
 SELECT regexp_replace('1112223333', E'(\\d{3})(\\d{3})(\\d{4})', E'(\\1) \\2-\\3');
  regexp_replace 
