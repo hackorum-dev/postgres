@@ -128,7 +128,7 @@ ConnectDatabaseAhx(Archive *AHX,
 	AH->connection = ConnectDatabase(cparams->dbname, NULL, cparams->pghost,
 									 cparams->pgport, cparams->username,
 									 prompt_password, true,
-									 progname, NULL, NULL, password, cparams->override_dbname);
+									 progname, NULL, NULL, &password, cparams->override_dbname);
 
 	/* Start strict; later phases may override this. */
 	PQclear(ExecuteSqlQueryForSingleRow((Archive *) AH,
