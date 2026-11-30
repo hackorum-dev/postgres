@@ -625,3 +625,8 @@ SELECT JSON_VALUE(x, '$' RETURNING json) FROM (VALUES ('1'::json), ('null'), ('2
 SELECT JSON_VALUE(x, '$.a' RETURNING jsonb) FROM (VALUES ('{"a": 1}'::jsonb), ('{}'), ('{"a": 2}')) v(x);
 SELECT JSON_VALUE(x, 'strict $.a' RETURNING jsonb) FROM (VALUES ('{"a": 1}'::jsonb), ('[]'), ('{"a": 2}')) v(x);
 SELECT JSON_VALUE(x, '$' RETURNING jsonb) FROM (VALUES ('1'::jsonb), (NULL), ('2')) v(x);
+
+-- PASSING arguments must not affect the result collation, and needn't agree
+-- with each other (bug #19872)
+SELECT pg_collation_for(JSON_VALUE(jsonb '"a"', '$'
+	PASSING 'b' COLLATE "C" AS x, 'c' COLLATE "POSIX" AS y));

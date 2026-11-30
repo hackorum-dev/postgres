@@ -1842,3 +1842,12 @@ SELECT JSON_VALUE(x, '$' RETURNING jsonb) FROM (VALUES ('1'::jsonb), (NULL), ('2
  2
 (3 rows)
 
+-- PASSING arguments must not affect the result collation, and needn't agree
+-- with each other (bug #19872)
+SELECT pg_collation_for(JSON_VALUE(jsonb '"a"', '$'
+	PASSING 'b' COLLATE "C" AS x, 'c' COLLATE "POSIX" AS y));
+ pg_collation_for 
+------------------
+ "default"
+(1 row)
+
