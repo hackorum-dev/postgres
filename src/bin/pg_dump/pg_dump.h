@@ -530,6 +530,8 @@ typedef struct _constraintInfo
 	bool		conperiod;		/* true if the constraint is WITHOUT OVERLAPS */
 	bool		conislocal;		/* true if constraint has local definition */
 	bool		separate;		/* true if must dump as separate item */
+	DumpId		inhcreator;		/* inherited NOT VALID not-null: the
+								 * ancestor's constraint that creates it, or 0 */
 } ConstraintInfo;
 
 typedef struct _procLangInfo
