@@ -31,6 +31,8 @@ static char *constructConnStr(const char **keywords, const char **values);
  *
  * If fail_on_error is false, we return NULL without printing any message
  * on failure, but preserve any prompted password for the next try.
+ * To that end, 'password' must be non-NULL, and *password is updated if a
+ * password is prompted for.
  *
  * On success, the 'connstr' is set to a connection string containing
  * the options used and 'server_version' is set to version so that caller
@@ -40,7 +42,7 @@ PGconn *
 ConnectDatabase(const char *dbname, const char *connection_string,
 				const char *pghost, const char *pgport, const char *pguser,
 				trivalue prompt_password, bool fail_on_error, const char *progname,
-				const char **connstr, int *server_version, char *password,
+				const char **connstr, int *server_version, char **password,
 				char *override_dbname)
 {
 	PGconn	   *conn;
@@ -52,8 +54,10 @@ ConnectDatabase(const char *dbname, const char *connection_string,
 	PQconninfoOption *conn_opts = NULL;
 	int			server_version_temp;
 
-	if (prompt_password == TRI_YES && !password)
-		password = simple_prompt("Password: ", false);
+	Assert(password != NULL);
+
+	if (prompt_password == TRI_YES && !*password)
+		*password = simple_prompt("Password: ", false);
 
 	/*
 	 * Start the connection.  Loop until we have a password if requested by
@@ -127,10 +131,10 @@ ConnectDatabase(const char *dbname, const char *connection_string,
 			values[i] = pguser;
 			i++;
 		}
-		if (password)
+		if (*password)
 		{
 			keywords[i] = "password";
-			values[i] = password;
+			values[i] = *password;
 			i++;
 		}
 		if (dbname)
@@ -158,11 +162,11 @@ ConnectDatabase(const char *dbname, const char *connection_string,
 
 		if (PQstatus(conn) == CONNECTION_BAD &&
 			PQconnectionNeedsPassword(conn) &&
-			!password &&
+			!*password &&
 			prompt_password != TRI_NO)
 		{
 			PQfinish(conn);
-			password = simple_prompt("Password: ", false);
+			*password = simple_prompt("Password: ", false);
 			new_pass = true;
 		}
 	} while (new_pass);
