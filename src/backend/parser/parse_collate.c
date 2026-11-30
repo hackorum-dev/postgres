@@ -546,6 +546,15 @@ assign_collations_walker(Node *node, assign_collations_context *context)
 		case T_CaseTestExpr:
 		case T_SetToDefault:
 		case T_CurrentOfExpr:
+		case T_JsonExpr:
+
+			/*
+			 * A JsonExpr's collation is determined solely by its RETURNING
+			 * clause, and was already set during parse analysis, so
+			 * exprCollation() gives the right answer.  Its subexpressions
+			 * don't contribute to it; transformJsonFuncExpr() has already
+			 * assigned their collations.
+			 */
 
 			/*
 			 * General case for childless expression nodes.  These should

@@ -4607,6 +4607,8 @@ transformJsonFuncExpr(ParseState *pstate, JsonFuncExpr *func)
 													default_format,
 													JSONBOID,
 													false);
+	assign_expr_collations(pstate, jsexpr->formatted_expr);
+
 	jsexpr->format = func->context_item->format;
 
 	path_spec = transformExprRecurse(pstate, func->pathspec);
@@ -4618,6 +4620,8 @@ transformJsonFuncExpr(ParseState *pstate, JsonFuncExpr *func)
 											  COERCION_EXPLICIT,
 											  COERCE_IMPLICIT_CAST,
 											  pathspec_loc);
+	assign_expr_collations(pstate, coerced_path_spec);
+
 	if (coerced_path_spec == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATATYPE_MISMATCH),
@@ -4793,6 +4797,7 @@ transformJsonPassingArgs(ParseState *pstate, const char *constructName,
 		Node	   *expr = transformJsonValueExpr(pstate, constructName,
 												  arg->val, format,
 												  InvalidOid, true);
+		assign_expr_collations(pstate, expr);
 
 		*passing_values = lappend(*passing_values, expr);
 		*passing_names = lappend(*passing_names, makeString(arg->name));
@@ -4999,6 +5004,7 @@ transformJsonBehavior(ParseState *pstate, JsonExpr *jsexpr,
 		behavior = makeJsonBehavior(btype, expr, location);
 
 	behavior->coerce = coerce_at_runtime;
+	assign_expr_collations(pstate, behavior->expr);
 
 	return behavior;
 }
