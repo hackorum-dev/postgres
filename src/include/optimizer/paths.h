@@ -223,6 +223,8 @@ typedef enum
 	PATHKEYS_DIFFERENT,			/* neither pathkey includes the other */
 } PathKeysComparison;
 
+extern bool pathkey_is_redundant(PathKey *new_pathkey, List *pathkeys);
+extern bool is_nondet_pattern_ops(Oid opfamily, Oid collation);
 extern PathKeysComparison compare_pathkeys(List *keys1, List *keys2);
 extern bool pathkeys_contained_in(List *keys1, List *keys2);
 extern bool pathkeys_count_contained_in(List *keys1, List *keys2, int *n_common);
