@@ -84,7 +84,13 @@ intr2num(const Interval *i)
 static float8
 gbt_intv_dist(const void *a, const void *b, FmgrInfo *flinfo)
 {
-	return fabs(intr2num((const Interval *) a) - intr2num((const Interval *) b));
+	const Interval *ia = (const Interval *) a;
+	const Interval *ib = (const Interval *) b;
+
+	if (INTERVAL_NOT_FINITE(ia) || INTERVAL_NOT_FINITE(ib))
+		return gbt_intveq(ia, ib, flinfo) ? 0.0 : get_float8_infinity();
+
+	return fabs(intr2num(ia) - intr2num(ib));
 }
 
 /*
@@ -177,6 +183,21 @@ interval_dist(PG_FUNCTION_ARGS)
 		INTERVAL_NOEND(result);
 
 	PG_RETURN_INTERVAL_P(result);
+}
+
+static float8
+gbt_intv_leaf_dist(const Interval *a, const Interval *b)
+{
+	Interval   *distance;
+
+	distance = DatumGetIntervalP(DirectFunctionCall2(interval_dist,
+												 IntervalPGetDatum((Interval *) a),
+												 IntervalPGetDatum((Interval *) b)));
+
+	if (INTERVAL_NOT_FINITE(distance))
+		return get_float8_infinity();
+
+	return fabs(intr2num(distance));
 }
 
 
@@ -287,7 +308,10 @@ gbt_intv_distance(PG_FUNCTION_ARGS)
 	key.lower = (GBT_NUMKEY *) &kkk->lower;
 	key.upper = (GBT_NUMKEY *) &kkk->upper;
 
-	PG_RETURN_FLOAT8(gbt_num_distance(&key, query, GIST_LEAF(entry),
+	if (GIST_LEAF(entry))
+		PG_RETURN_FLOAT8(gbt_intv_leaf_dist(query, &kkk->lower));
+
+	PG_RETURN_FLOAT8(gbt_num_distance(&key, query, false,
 									  &tinfo, fcinfo->flinfo));
 }
 
