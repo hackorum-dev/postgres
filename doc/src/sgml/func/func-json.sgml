@@ -3717,6 +3717,21 @@ where <replaceable class="parameter">json_table_column</replaceable> is:
      is called the <firstterm>row pattern</firstterm>, which is used as the
      source for row values in the constructed view.
     </para>
+
+    <tip>
+     <para>
+      A <literal>PASSING</literal> <replaceable>value</replaceable> can be
+      evaluated more than once, for the row pattern and again for each
+      column of each row.  So if it is volatile, the same variable can have
+      different values within one row.  To use a single value, compute it
+      in a sub-select in <literal>FROM</literal>, for example:
+<programlisting>
+SELECT jt.* FROM (SELECT random() AS r) AS s,
+  JSON_TABLE(jsonb '[1, 2]', '$[*]' PASSING s.r AS x
+    COLUMNS (a float8 PATH '$x', b float8 PATH '$x')) AS jt;
+</programlisting>
+     </para>
+    </tip>
     </listitem>
    </varlistentry>
 
