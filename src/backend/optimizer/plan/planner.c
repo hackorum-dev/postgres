@@ -63,6 +63,7 @@
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/selfuncs.h"
+#include "utils/typcache.h"
 
 /* GUC parameters */
 double		cursor_tuple_fraction = DEFAULT_CURSOR_TUPLE_FRACTION;
@@ -171,6 +172,10 @@ static double preprocess_limit(PlannerInfo *root,
 							   double tuple_fraction,
 							   int64 *offset_est, int64 *count_est);
 static List *preprocess_groupclause(PlannerInfo *root, List *force);
+static void fix_pattern_ops_grouping(Query *parse);
+static void fix_pattern_ops_sortops(List *clauses, List *tlist);
+static List *get_presort_distinct_clauses(PlannerInfo *root, Aggref *aggref);
+static Oid	get_grouping_sortop(SortGroupClause *sgc, List *tlist);
 static List *extract_rollup_sets(List *groupingSets);
 static List *reorder_grouping_sets(List *groupingSets, List *sortclause);
 static void standard_qp_callback(PlannerInfo *root, void *extra);
@@ -1855,6 +1860,8 @@ grouping_planner(PlannerInfo *root, double tuple_fraction,
 		/* A recursive query should always have setOperations */
 		Assert(!root->hasRecursion);
 
+		fix_pattern_ops_grouping(parse);
+
 		/* Preprocess grouping sets and GROUP BY clause, if any */
 		if (parse->groupingSets)
 		{
@@ -3106,6 +3113,105 @@ limit_needed(Query *parse)
 }
 
 /*
+ * fix_pattern_ops_grouping
+ *		Don't group by a pattern_ops ordering under a nondeterministic collation.
+ *
+ * The parser copies ORDER BY operators into GROUP BY, DISTINCT and PARTITION
+ * BY items.  Grouping sorts by the sort operator and compares neighbors with
+ * the equality operator, but is_nondet_pattern_ops() orderings sort apart
+ * values that are equal.  Use the default ordering for those instead.
+ */
+static void
+fix_pattern_ops_grouping(Query *parse)
+{
+	fix_pattern_ops_sortops(parse->groupClause, parse->targetList);
+	fix_pattern_ops_sortops(parse->distinctClause, parse->targetList);
+	foreach_node(WindowClause, wc, parse->windowClause)
+		fix_pattern_ops_sortops(wc->partitionClause, parse->targetList);
+}
+
+/*
+ * fix_pattern_ops_sortops
+ *		Subroutine for fix_pattern_ops_grouping, for one list of clauses.
+ */
+static void
+fix_pattern_ops_sortops(List *clauses, List *tlist)
+{
+	foreach_node(SortGroupClause, sgc, clauses)
+		sgc->sortop = get_grouping_sortop(sgc, tlist);
+}
+
+/*
+ * get_presort_distinct_clauses
+ *		Get the items of the Aggref's DISTINCT list that presorting must sort by.
+ *
+ * This leaves out any pattern_ops item whose default ordering is redundant,
+ * given GROUP BY and the preceding items.  Sorting by it would only separate
+ * values that are equal.
+ */
+static List *
+get_presort_distinct_clauses(PlannerInfo *root, Aggref *aggref)
+{
+	List	   *result = NIL;
+
+	foreach_node(SortGroupClause, sgc, aggref->aggdistinct)
+	{
+		Oid			sortop = get_grouping_sortop(sgc, aggref->args);
+
+		if (sortop != sgc->sortop)
+		{
+			SortGroupClause *newsgc = copyObject(sgc);
+			List	   *newkeys;
+			List	   *oldkeys;
+
+			newsgc->sortop = sortop;
+			newkeys = make_pathkeys_for_sortclauses(root, list_make1(newsgc),
+													aggref->args);
+			oldkeys = make_pathkeys_for_sortclauses(root, result,
+													aggref->args);
+			if (newkeys == NIL ||
+				pathkey_is_redundant(linitial(newkeys), root->group_pathkeys) ||
+				pathkey_is_redundant(linitial(newkeys), oldkeys))
+				continue;
+		}
+		result = lappend(result, sgc);
+	}
+	return result;
+}
+
+/*
+ * get_grouping_sortop
+ *		Get the sort operator to use when grouping by the given clause.
+ *
+ * This is the clause's own operator, unless that is a pattern_ops operator
+ * that mustn't be used for grouping.
+ */
+static Oid
+get_grouping_sortop(SortGroupClause *sgc, List *tlist)
+{
+	Oid			collation = exprCollation(get_sortgroupclause_expr(sgc, tlist));
+	Oid			opfamily;
+	Oid			opcintype;
+	CompareType cmptype;
+	TypeCacheEntry *typentry;
+
+	/* Avoid the pg_amop lookup in the usual case */
+	if (!OidIsValid(collation) ||
+		get_collation_isdeterministic(collation))
+		return sgc->sortop;
+
+	if (!OidIsValid(sgc->sortop) ||
+		!get_ordering_op_properties(sgc->sortop,
+									&opfamily, &opcintype, &cmptype) ||
+		!is_nondet_pattern_ops(opfamily, collation))
+		return sgc->sortop;
+
+	typentry = lookup_type_cache(opcintype,
+								 TYPECACHE_LT_OPR | TYPECACHE_GT_OPR);
+	return (cmptype == COMPARE_GT) ? typentry->gt_opr : typentry->lt_opr;
+}
+
+/*
  * preprocess_groupclause - do preparatory work on GROUP BY clause
  *
  * The idea here is to adjust the ordering of the GROUP BY elements
@@ -3645,7 +3751,7 @@ adjust_group_pathkeys_for_groupagg(PlannerInfo *root)
 			List	   *pathkeys;
 
 			if (aggref->aggdistinct != NIL)
-				sortlist = aggref->aggdistinct;
+				sortlist = get_presort_distinct_clauses(root, aggref);
 			else
 				sortlist = aggref->aggorder;
 
@@ -3934,7 +4040,8 @@ standard_qp_callback(PlannerInfo *root, void *extra)
 	 * that might just leave us failing to exploit an available sort order at
 	 * all.  Needs more thought.  The choice for DISTINCT versus ORDER BY is
 	 * much easier, since we know that the parser ensured that one is a
-	 * superset of the other.
+	 * superset of the other.  (fix_pattern_ops_grouping may have changed
+	 * that, but this is only a hint, so it's fine to choose either.)
 	 */
 	if (root->group_pathkeys)
 		root->query_pathkeys = root->group_pathkeys;
@@ -5405,18 +5512,20 @@ create_final_distinct_paths(PlannerInfo *root, RelOptInfo *input_rel,
 		 * Also, if we do have to do an explicit sort, we might as well use
 		 * the more rigorous ordering to avoid a second sort later.  (Note
 		 * that the parser will have ensured that one clause is a prefix of
-		 * the other.)
+		 * the other.  fix_pattern_ops_grouping may have changed that, so sort
+		 * by the DISTINCT keys followed by any other ORDER BY keys.)
 		 */
 		List	   *needed_pathkeys;
 		ListCell   *lc;
 		double		limittuples = root->distinct_pathkeys == NIL ? 1.0 : -1.0;
 
-		if (parse->hasDistinctOn &&
-			list_length(root->distinct_pathkeys) <
-			list_length(root->sort_pathkeys))
+		if (!parse->hasDistinctOn)
+			needed_pathkeys = root->distinct_pathkeys;
+		else if (root->distinct_pathkeys == NIL)
 			needed_pathkeys = root->sort_pathkeys;
 		else
-			needed_pathkeys = root->distinct_pathkeys;
+			needed_pathkeys = append_pathkeys(list_copy(root->distinct_pathkeys),
+											  root->sort_pathkeys);
 
 		foreach(lc, input_rel->pathlist)
 		{
