@@ -1053,6 +1053,11 @@ ALTER TABLE notnull_child2_upg ADD NOT NULL a NOT VALID;
 ALTER TABLE notnull_child2_upg INHERIT notnull_parent2_upg;
 EXECUTE get_nnconstraint_info('{notnull_parent2_upg, notnull_child2_upg}');
 
+-- Comment on a child's inherited NOT VALID constraint, for pg_upgrade
+CREATE TABLE notnull_parent3_upg (a int);
+CREATE TABLE notnull_child3_upg () INHERITS (notnull_parent3_upg);
+ALTER TABLE notnull_parent3_upg ADD NOT NULL a NOT VALID;
+COMMENT ON CONSTRAINT notnull_parent3_upg_a_not_null ON notnull_child3_upg IS 'on the child';
 -- Partition table test, for pg_upgrade
 CREATE TABLE notnull_part1_upg (a int, b int) PARTITION BY LIST (a);
 ALTER TABLE notnull_part1_upg ADD CONSTRAINT notnull_con NOT NULL a NOT VALID; --ok
