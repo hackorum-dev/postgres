@@ -132,6 +132,12 @@ select 'a' ~ '.. ()|\1';
 select 'a' ~ '()*\1';
 select 'a' ~ '()+\1';
 
+-- Test that groups capture zero-length strings
+select '' ~ '(a*)*\1';
+select '' ~ '(a*?)*\1';
+select regexp_match('', '(a*)*');
+select regexp_match('', '(a*?)*');
+
 -- Test incorrect removal of capture groups within {0}
 select 'xxx' ~ '(.){0}(\1)' as f;
 select 'xxx' ~ '((.)){0}(\2)' as f;
