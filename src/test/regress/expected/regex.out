@@ -565,6 +565,31 @@ select 'a' ~ '()+\1';
  t
 (1 row)
 
+-- Test that groups capture zero-length strings
+select '' ~ '(a*)*\1';
+ ?column? 
+----------
+ t
+(1 row)
+
+select '' ~ '(a*?)*\1';
+ ?column? 
+----------
+ t
+(1 row)
+
+select regexp_match('', '(a*)*');
+ regexp_match 
+--------------
+ {""}
+(1 row)
+
+select regexp_match('', '(a*?)*');
+ regexp_match 
+--------------
+ {""}
+(1 row)
+
 -- Test incorrect removal of capture groups within {0}
 select 'xxx' ~ '(.){0}(\1)' as f;
  f 
