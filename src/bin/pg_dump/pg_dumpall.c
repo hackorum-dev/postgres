@@ -205,6 +205,7 @@ main(int argc, char *argv[])
 	bool		schema_only = false;
 	bool		tablespaces_only = false;
 	PGconn	   *conn;
+	char	   *password = NULL;
 	int			encoding;
 	int			c,
 				ret;
@@ -519,7 +520,7 @@ main(int argc, char *argv[])
 	{
 		conn = ConnectDatabase(pgdb, connstr, pghost, pgport, pguser,
 							   prompt_password, false,
-							   progname, &connstr, &server_version, NULL, NULL);
+							   progname, &connstr, &server_version, &password, NULL);
 
 		if (!conn)
 			pg_fatal("could not connect to database \"%s\"", pgdb);
@@ -528,11 +529,11 @@ main(int argc, char *argv[])
 	{
 		conn = ConnectDatabase("postgres", connstr, pghost, pgport, pguser,
 							   prompt_password, false,
-							   progname, &connstr, &server_version, NULL, NULL);
+							   progname, &connstr, &server_version, &password, NULL);
 		if (!conn)
 			conn = ConnectDatabase("template1", connstr, pghost, pgport, pguser,
 								   prompt_password, true,
-								   progname, &connstr, &server_version, NULL, NULL);
+								   progname, &connstr, &server_version, &password, NULL);
 
 		if (!conn)
 		{
