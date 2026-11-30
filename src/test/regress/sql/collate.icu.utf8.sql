@@ -1611,6 +1611,10 @@ SELECT length(string_agg(DISTINCT f1, y::text ORDER BY f1 USING ~<~, y::text))
 SELECT string_agg(DISTINCT f1, y::text ORDER BY f1 USING ~<~, y::text)
   FILTER (WHERE (f1 COLLATE "C", y) IN (('a', 1), ('A', 2)))
   FROM outer_text, generate_series(1, 2) y WHERE f1 = 'a';
+-- WITH TIES and window peers must agree with the ~<~ order
+SELECT f1 FROM outer_text ORDER BY f1 USING <, f1 USING ~<~
+  FETCH FIRST ROW WITH TIES;
+SELECT f1, rank() OVER (ORDER BY f1 USING <, f1 USING ~<~) FROM outer_text;
 
 -- virtual generated columns
 CREATE TABLE t5 (
