@@ -593,6 +593,8 @@ brin_evacuate_page(Relation idxRel, BlockNumber pagesPerRange,
 
 			LockBuffer(buf, BUFFER_LOCK_UNLOCK);
 
+			INJECTION_POINT("brin-evacuate-page-before-move", NULL);
+
 			if (!brin_doupdate(idxRel, pagesPerRange, revmap, tup->bt_blkno,
 							   buf, off, tup, sz, tup, sz, false))
 				off--;			/* retry */
