@@ -1372,6 +1372,7 @@ vac_estimate_reltuples(Relation relation,
 	BlockNumber sampleable_pages;
 	double		old_rel_tuples = relation->rd_rel->reltuples;
 	double		old_density;
+	double		new_density;
 	double		unscanned_pages;
 	double		total_tuples;
 
@@ -1419,14 +1420,26 @@ vac_estimate_reltuples(Relation relation,
 		return old_rel_tuples;
 
 	/*
+	 * Similar to the above, but in case there are a lot of dead pages and
+	 * VACUUM scans only a few (less than 2%) tuples, or comes up with a much
+	 * lower (more than three times) density (tuples per page) than before, keep
+	 * the existing value as well.
+	 */
+	old_density = old_rel_tuples / old_rel_pages;
+	unscanned_pages = (double) sampleable_pages - (double) sampled_pages;
+	total_tuples = old_density * unscanned_pages + scanned_tuples;
+	new_density = total_tuples / total_pages;
+	if (old_rel_pages == total_pages &&
+		(scanned_tuples < (double) old_rel_tuples * 0.02 ||
+		 old_density / new_density > 3.0))
+		return old_rel_tuples;
+
+	/*
 	 * Okay, we've covered the corner cases.  The normal calculation is to
 	 * convert the old measurement to a density (tuples per page), then
 	 * estimate the number of tuples in the unscanned pages using that figure,
 	 * and finally add on the number of tuples in the scanned pages.
 	 */
-	old_density = old_rel_tuples / old_rel_pages;
-	unscanned_pages = (double) sampleable_pages - (double) sampled_pages;
-	total_tuples = old_density * unscanned_pages + scanned_tuples;
 	return floor(total_tuples + 0.5);
 }
 
