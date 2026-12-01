@@ -49,3 +49,4 @@ SELECT 'infinity'::interval <-> 'infinity'::interval AS same_pos,
        '1 day'::interval <-> 'infinity'::interval AS finite_inf;
 SELECT '178000000 years'::interval <-> '-178000000 years'::interval AS sub_overflow;
 SELECT '-178956970 years -7 months'::interval <-> '1 mon'::interval AS negate_overflow;
+SELECT make_interval(days => 178956971, hours => -2147483647) <-> make_interval(hours => 2147483647) AS fields_cancel;

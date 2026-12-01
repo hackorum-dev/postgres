@@ -6,6 +6,7 @@
 #include "btree_gist.h"
 #include "btree_utils_num.h"
 #include "common/int.h"
+#include "common/int128.h"
 #include "utils/fmgrprotos.h"
 #include "utils/rel.h"
 #include "utils/sortsupport.h"
@@ -174,7 +175,31 @@ interval_dist(PG_FUNCTION_ARGS)
 		pg_sub_s32_overflow(a->day, b->day, &result->day) ||
 		pg_sub_s64_overflow(a->time, b->time, &result->time) ||
 		INTERVAL_NOT_FINITE(result))
-		INTERVAL_NOEND(result);
+	{
+		/*
+		 * A field overflowed, but the inputs can still be close together,
+		 * since the fields may have opposite signs.  Compute the difference
+		 * in the linear form that interval comparison uses (a month is 30
+		 * days, a day is 24 hours), and return it as a pure time interval if
+		 * it fits; only otherwise is the distance +Infinity.
+		 */
+		INT128		span = int64_to_int128(a->time);
+
+		int128_add_int64_mul_int64(&span,
+								   a->month * INT64CONST(30) + a->day,
+								   USECS_PER_DAY);
+		int128_sub_int64(&span, b->time);
+		int128_sub_int64_mul_int64(&span,
+								   b->month * INT64CONST(30) + b->day,
+								   USECS_PER_DAY);
+
+		result->month = 0;
+		result->day = 0;
+		if (int128_compare(span, int64_to_int128(PG_INT64_MAX)) < 0)
+			result->time = int128_to_int64(span);
+		else
+			INTERVAL_NOEND(result);
+	}
 
 	PG_RETURN_INTERVAL_P(result);
 }
