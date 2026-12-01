@@ -1138,6 +1138,12 @@ SELECT typname FROM pg_type WHERE typname LIKE 'int_' AND typname <> 'INT2'::tex
 SELECT typname FROM pg_type WHERE typname LIKE 'int_' AND 'INT2'::text <> typname
   COLLATE case_insensitive ORDER BY typname;
 
+-- name values that are equal under the collation must hash equal
+SELECT hashname('abc' COLLATE case_insensitive) =
+       hashname('ABC' COLLATE case_insensitive) AS hash,
+       hashnameextended('abc' COLLATE case_insensitive, 1) =
+       hashnameextended('ABC' COLLATE case_insensitive, 1) AS hash_ext;
+
 -- test case adapted from subselect.sql
 CREATE TEMP TABLE outer_text (f1 text COLLATE case_insensitive, f2 text);
 INSERT INTO outer_text VALUES ('a', 'a');
