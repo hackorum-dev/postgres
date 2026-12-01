@@ -45,6 +45,7 @@
 #include "storage/predicate.h"
 #include "storage/procarray.h"
 #include "storage/smgr.h"
+#include "storage/standby.h"
 #include "utils/builtins.h"
 #include "utils/rel.h"
 #include "utils/tuplesort.h"
@@ -636,8 +637,16 @@ heapam_relation_copy_for_cluster(Relation OldHeap, Relation NewHeap,
 	 * needed in concurrent mode.
 	 */
 	if (!concurrent)
+	{
+		TransactionId conflict_xid = OldestXmin;
+
 		rwstate = begin_heap_rewrite(OldHeap, NewHeap, OldestXmin,
 									 *xid_cutoff, *multi_cutoff);
+
+		/* Dead tuples are left out and older xmins get frozen */
+		TransactionIdRetreat(conflict_xid);
+		LogStandbySnapshotConflict(OldHeap, conflict_xid);
+	}
 	else
 		rwstate = NULL;
 
@@ -1158,6 +1167,7 @@ heapam_index_build_range_scan(Relation heapRelation,
 	Snapshot	snapshot;
 	bool		need_unregister_snapshot = false;
 	TransactionId OldestXmin;
+	TransactionId conflict_xid = InvalidTransactionId;
 	BlockNumber previous_blkno = InvalidBlockNumber;
 	BlockNumber root_blkno = InvalidBlockNumber;
 	OffsetNumber root_offsets[MaxHeapTuplesPerPage];
@@ -1380,6 +1390,8 @@ heapam_index_build_range_scan(Relation heapRelation,
 			{
 				case HEAPTUPLE_DEAD:
 					/* Definitely dead, we can ignore it */
+					HeapTupleHeaderAdvanceConflictHorizon(heapTuple->t_data,
+														  &conflict_xid);
 					indexIt = false;
 					tupleIsAlive = false;
 					break;
@@ -1690,6 +1702,8 @@ heapam_index_build_range_scan(Relation heapRelation,
 	}
 
 	table_endscan(scan);
+
+	LogStandbySnapshotConflict(heapRelation, conflict_xid);
 
 	/* we can now forget our snapshot, if set and registered by us */
 	if (need_unregister_snapshot)

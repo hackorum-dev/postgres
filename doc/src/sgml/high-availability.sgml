@@ -1900,6 +1900,14 @@ postgres=# WAIT FOR LSN '0/306EE20';
          the data to be removed is visible.
         </para>
        </listitem>
+       <listitem>
+        <para>
+         Building an index on the primary conflicts with standby transactions
+         whose snapshots can still <quote>see</quote> any of the rows left out
+         of the index.  Rewriting a table conflicts with all standby snapshots
+         that are older than the ones in use on the primary.
+        </para>
+       </listitem>
       </itemizedlist>
    </para>
 

@@ -34,6 +34,7 @@
 #include "utils/hsearch.h"
 #include "utils/injection_point.h"
 #include "utils/ps_status.h"
+#include "utils/rel.h"
 #include "utils/timeout.h"
 #include "utils/timestamp.h"
 #include "utils/wait_event.h"
@@ -1243,6 +1244,16 @@ standby_redo(XLogReaderState *record)
 											 xlrec->dbId,
 											 xlrec->tsId);
 	}
+	else if (info == XLOG_STANDBY_SNAPSHOT_CONFLICT)
+	{
+		xl_standby_snapshot_conflict *xlrec =
+			(xl_standby_snapshot_conflict *) XLogRecGetData(record);
+
+		if (InHotStandby)
+			ResolveRecoveryConflictWithSnapshot(xlrec->snapshotConflictHorizon,
+												xlrec->isCatalogRel,
+												xlrec->locator);
+	}
 	else
 		elog(PANIC, "standby_redo: unknown op code %u", info);
 }
@@ -1524,6 +1535,28 @@ LogAccessExclusiveLockPrepare(void)
 	 * InvalidTransactionId which we later assert cannot happen.
 	 */
 	(void) GetCurrentTransactionId();
+}
+
+/*
+ * Log a snapshot conflict for removed or frozen tuples that no other WAL
+ * record has a conflict horizon for.
+ */
+void
+LogStandbySnapshotConflict(Relation rel, TransactionId snapshotConflictHorizon)
+{
+	xl_standby_snapshot_conflict xlrec;
+
+	if (!TransactionIdIsValid(snapshotConflictHorizon) ||
+		!RelationNeedsWAL(rel) || !XLogStandbyInfoActive())
+		return;
+
+	xlrec.locator = rel->rd_locator;
+	xlrec.snapshotConflictHorizon = snapshotConflictHorizon;
+	xlrec.isCatalogRel = RelationIsAccessibleInLogicalDecoding(rel);
+
+	XLogBeginInsert();
+	XLogRegisterData(&xlrec, SizeOfStandbySnapshotConflict);
+	XLogInsert(RM_STANDBY_ID, XLOG_STANDBY_SNAPSHOT_CONFLICT);
 }
 
 /*
