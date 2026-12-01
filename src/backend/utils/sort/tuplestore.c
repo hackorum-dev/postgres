@@ -1358,11 +1358,52 @@ tuplestore_seek(Tuplestorestate *state, int64 row)
 			pg_fallthrough;
 
 		case TSS_READFILE:
+			/* The end of the stored rows is the write position, so go there */
+			if (row >= state->tuples)
+			{
+				if (!readptr->eof_reached &&
+					BufFileSeek(state->myfile,
+								state->writepos_file, state->writepos_offset,
+								SEEK_SET) != 0)
+					ereport(ERROR,
+							(errcode_for_file_access(),
+							 errmsg("could not seek in tuplestore temporary file")));
+				readptr->eof_reached = (row > state->tuples);
+				readptr->row = state->tuples;
+				return true;
+			}
+
 			/* We must seek the file to the correct tuple */
 			if (readptr->eof_reached)
 			{
 				/* Return to the state of being just past the last tuple */
 				readptr->eof_reached = false;
+				readptr->row = state->tuples;
+			}
+
+			/*
+			 * Start walking from the start of the file or its end instead, if
+			 * either is nearer.  Stepping back from the end needs the extra
+			 * length words written for backward scans.
+			 */
+			if (row < readptr->row &&
+				row - state->rowstrimmed < readptr->row - row)
+			{
+				if (BufFileSeek(state->myfile, 0, 0, SEEK_SET) != 0)
+					ereport(ERROR,
+							(errcode_for_file_access(),
+							 errmsg("could not seek in tuplestore temporary file")));
+				readptr->row = state->rowstrimmed;
+			}
+			else if (row > readptr->row && state->backward &&
+					 state->tuples - row < row - readptr->row)
+			{
+				if (BufFileSeek(state->myfile,
+								state->writepos_file, state->writepos_offset,
+								SEEK_SET) != 0)
+					ereport(ERROR,
+							(errcode_for_file_access(),
+							 errmsg("could not seek in tuplestore temporary file")));
 				readptr->row = state->tuples;
 			}
 
