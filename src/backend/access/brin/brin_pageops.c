@@ -792,19 +792,21 @@ brin_getinsertbuffer(Relation irel, Buffer oldbuf, Size itemsz,
 				 * it first.
 				 */
 				if (*extended)
-					brin_initialize_empty_new_buffer(irel, buf);
-
-				if (extensionLockHeld)
-					UnlockRelationForExtension(irel, ExclusiveLock);
-
-				ReleaseBuffer(buf);
-
-				if (*extended)
 				{
+					LockBuffer(buf, BUFFER_LOCK_EXCLUSIVE);
+					if (extensionLockHeld)
+						UnlockRelationForExtension(irel, ExclusiveLock);
+
+					/* A revmap extension might already have claimed it. */
+					if (PageIsNew(BufferGetPage(buf)))
+						brin_initialize_empty_new_buffer(irel, buf);
+					UnlockReleaseBuffer(buf);
 					FreeSpaceMapVacuumRange(irel, newblk, newblk + 1);
 					/* shouldn't matter, but don't confuse caller */
 					*extended = false;
 				}
+				else
+					ReleaseBuffer(buf);
 
 				return InvalidBuffer;
 			}
@@ -888,8 +890,8 @@ brin_getinsertbuffer(Relation irel, Buffer oldbuf, Size itemsz,
  * Also, because we would not WAL-log the action that would initialize the
  * page, the page would go uninitialized in a standby (or after recovery).
  *
- * While we record the page in FSM here, caller is responsible for doing FSM
- * upper-page update if that seems appropriate.
+ * The caller must hold an exclusive lock on the buffer and is responsible for
+ * updating the upper FSM pages if appropriate.
  */
 static void
 brin_initialize_empty_new_buffer(Relation idxrel, Buffer buffer)
