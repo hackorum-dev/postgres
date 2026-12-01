@@ -32,6 +32,11 @@ CREATE TABLE regtest_table_2 (c text) inherits (regtest_table_1);
 
 CREATE TABLE regtest_table_3 (x int primary key, y text);
 
+-- The FK added below is only checked against the referenced table when the
+-- referencing table is non-empty, so give it a row to check.
+INSERT INTO regtest_table_1 VALUES (1, 'abc');
+INSERT INTO regtest_table_3 VALUES (1, 'abc');
+
 ---
 -- partitioned table parent
 CREATE TABLE regtest_ptable_1 (o int, p text) PARTITION BY RANGE (o);
@@ -120,6 +125,10 @@ ALTER TABLE regtest_table ALTER b SET STATISTICS -1;
 ALTER TABLE regtest_table ALTER b SET (n_distinct = 999);
 ALTER TABLE regtest_table ALTER b SET STORAGE PLAIN;
 ALTER TABLE regtest_table ADD CONSTRAINT test_fk FOREIGN KEY (a) REFERENCES regtest_table_3(x); -- not supported
+-- remove the row again (quietly), so later commands see an empty table
+SET sepgsql.debug_audit = false;
+DELETE FROM regtest_table;
+SET sepgsql.debug_audit = true;
 ALTER TABLE regtest_table ADD CONSTRAINT test_ck CHECK (b like '%abc%') NOT VALID;      -- not supported
 ALTER TABLE regtest_table VALIDATE CONSTRAINT test_ck;  -- not supported
 ALTER TABLE regtest_table DROP CONSTRAINT test_ck;      -- not supported
