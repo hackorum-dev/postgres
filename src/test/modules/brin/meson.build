@@ -18,6 +18,7 @@ tests += {
       't/02_wal_consistency.pl',
       't/04_desummarize_lock_order.pl',
       't/05_interrupted_evacuation.pl',
+      't/06_extend_after_evacuation.pl',
     ],
   },
 }
