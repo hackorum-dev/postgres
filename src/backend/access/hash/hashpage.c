@@ -1135,9 +1135,7 @@ _hash_splitbucket(Relation rel,
 			Bucket		bucket;
 			bool		found = false;
 
-			/* skip dead tuples */
-			if (ItemIdIsDead(PageGetItemId(opage, ooffnum)))
-				continue;
+			/* LP_DEAD tuples move too, a standby might still need them. */
 
 			/*
 			 * Before inserting a tuple, probe the hash table containing TIDs
