@@ -923,10 +923,7 @@ readpage:
 			IndexTuple	itup;
 			Size		itemsz;
 
-			/* skip dead tuples */
-			if (ItemIdIsDead(PageGetItemId(rpage, roffnum)))
-				continue;
-
+			/* LP_DEAD tuples move too, a standby might still need them. */
 			itup = (IndexTuple) PageGetItem(rpage,
 											PageGetItemId(rpage, roffnum));
 			itemsz = IndexTupleSize(itup);
