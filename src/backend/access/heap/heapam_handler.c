@@ -37,6 +37,7 @@
 #include "commands/progress.h"
 #include "executor/executor.h"
 #include "miscadmin.h"
+#include "optimizer/optimizer.h"
 #include "pgstat.h"
 #include "storage/bufmgr.h"
 #include "storage/bufpage.h"
@@ -52,6 +53,14 @@
 static void reform_and_rewrite_tuple(HeapTuple tuple,
 									 Relation OldHeap, Relation NewHeap,
 									 Datum *values, bool *isnull, RewriteState rwstate);
+static bool recently_dead_toast_may_be_gone(Relation rel);
+static bool heap_tuple_toast_is_complete(HeapTuple tuple, TupleDesc tupdesc,
+										 Datum *values, bool *isnull);
+static Bitmapset *index_referenced_varlena_attrs(Relation heap,
+												 IndexInfo *indexInfo);
+static bool fetch_recently_dead_toast(TupleDesc tupdesc,
+									  const Bitmapset *attrs,
+									  Datum *values, bool *isnull);
 static void heap_insert_for_repack(HeapTuple tuple, Relation OldHeap,
 								   Relation NewHeap, Datum *values, bool *isnull,
 								   BulkInsertState bistate);
@@ -708,6 +717,7 @@ heapam_relation_copy_for_cluster(Relation OldHeap, Relation NewHeap,
 		HeapTuple	tuple;
 		Buffer		buf;
 		bool		isdead;
+		bool		recently_dead = false;
 
 		CHECK_FOR_INTERRUPTS();
 
@@ -794,6 +804,7 @@ heapam_relation_copy_for_cluster(Relation OldHeap, Relation NewHeap,
 					break;
 				case HEAPTUPLE_RECENTLY_DEAD:
 					*tups_recently_dead += 1;
+					recently_dead = true;
 					pg_fallthrough;
 				case HEAPTUPLE_LIVE:
 					/* Live or recently dead, must copy it */
@@ -836,6 +847,24 @@ heapam_relation_copy_for_cluster(Relation OldHeap, Relation NewHeap,
 			}
 
 			LockBuffer(buf, BUFFER_LOCK_UNLOCK);
+
+			/*
+			 * Other backends may consider a RECENTLY_DEAD tuple dead already,
+			 * so VACUUM or pruning of the TOAST relation may have removed its
+			 * TOAST data before this command started.  Nobody can see such a
+			 * tuple anymore, so treat it as dead rather than fail to copy it.
+			 * We hold AccessExclusiveLock on the TOAST relation, so no TOAST
+			 * data can go away from now on, and it is enough to check here
+			 * even if the tuple is written out only after the sort.
+			 */
+			if (recently_dead && HeapTupleHasExternal(tuple) &&
+				recently_dead_toast_may_be_gone(OldHeap) &&
+				!heap_tuple_toast_is_complete(tuple, oldTupDesc,
+											  values, isnull))
+			{
+				*tups_recently_dead -= 1;
+				isdead = true;
+			}
 
 			if (isdead)
 			{
@@ -1161,6 +1190,8 @@ heapam_index_build_range_scan(Relation heapRelation,
 	BlockNumber previous_blkno = InvalidBlockNumber;
 	BlockNumber root_blkno = InvalidBlockNumber;
 	OffsetNumber root_offsets[MaxHeapTuplesPerPage];
+	Bitmapset  *detoast_attrs = NULL;
+	TupleTableSlot *detoast_slot = NULL;
 
 	/*
 	 * sanity checks
@@ -1257,6 +1288,20 @@ heapam_index_build_range_scan(Relation heapRelation,
 		   !TransactionIdIsValid(OldestXmin));
 	Assert(snapshot == SnapshotAny || !anyvisible);
 
+	/*
+	 * Find the varlena columns whose TOAST data the predicate and the index
+	 * columns may need, for RECENTLY_DEAD tuples; see below.
+	 */
+	if (TransactionIdIsValid(OldestXmin) &&
+		recently_dead_toast_may_be_gone(heapRelation))
+	{
+		detoast_attrs = index_referenced_varlena_attrs(heapRelation,
+													   indexInfo);
+		if (detoast_attrs != NULL)
+			detoast_slot = MakeSingleTupleTableSlot(RelationGetDescr(heapRelation),
+													&TTSOpsVirtual);
+	}
+
 	/* Publish number of blocks to scan */
 	if (progress)
 	{
@@ -1294,6 +1339,7 @@ heapam_index_build_range_scan(Relation heapRelation,
 	while ((heapTuple = heap_getnext(scan, ForwardScanDirection)) != NULL)
 	{
 		bool		tupleIsAlive;
+		bool		recently_dead = false;
 
 		CHECK_FOR_INTERRUPTS();
 
@@ -1416,6 +1462,7 @@ heapam_index_build_range_scan(Relation heapRelation,
 						indexIt = true;
 					/* In any case, exclude the tuple from unique-checking */
 					tupleIsAlive = false;
+					recently_dead = true;
 					break;
 				case HEAPTUPLE_INSERT_IN_PROGRESS:
 
@@ -1594,6 +1641,38 @@ heapam_index_build_range_scan(Relation heapRelation,
 
 		/* Set up for predicate or expression evaluation */
 		ExecStoreBufferHeapTuple(heapTuple, slot, hscan->rs_cbuf);
+		econtext->ecxt_scantuple = slot;
+
+		/*
+		 * Other backends may consider a RECENTLY_DEAD tuple dead already, and
+		 * we hold no lock that keeps VACUUM or pruning of the TOAST relation
+		 * from removing its TOAST data, before or while we look at the tuple.
+		 * So fetch the TOAST data that the predicate and the index columns
+		 * may need up front, into a virtual slot that they are evaluated on,
+		 * and skip the tuple if that data is gone: nobody can see the tuple
+		 * anymore.  The TOAST data of the other tuples that we index cannot
+		 * go away, as they are live or their deleter is still running.
+		 */
+		if (recently_dead && detoast_slot != NULL &&
+			HeapTupleHasExternal(heapTuple))
+		{
+			TupleDesc	desc = RelationGetDescr(heapRelation);
+			MemoryContext oldcxt;
+			bool		complete;
+
+			ExecClearTuple(detoast_slot);
+			oldcxt = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
+			heap_deform_tuple(heapTuple, desc, detoast_slot->tts_values,
+							  detoast_slot->tts_isnull);
+			complete = fetch_recently_dead_toast(desc, detoast_attrs,
+												 detoast_slot->tts_values,
+												 detoast_slot->tts_isnull);
+			MemoryContextSwitchTo(oldcxt);
+			if (!complete)
+				continue;
+			ExecStoreVirtualTuple(detoast_slot);
+			econtext->ecxt_scantuple = detoast_slot;
+		}
 
 		/*
 		 * In a partial index, discard tuples that don't satisfy the
@@ -1611,7 +1690,7 @@ heapam_index_build_range_scan(Relation heapRelation,
 		 * of any expressions needed.
 		 */
 		FormIndexDatum(indexInfo,
-					   slot,
+					   econtext->ecxt_scantuple,
 					   estate,
 					   values,
 					   isnull);
@@ -1696,6 +1775,9 @@ heapam_index_build_range_scan(Relation heapRelation,
 		UnregisterSnapshot(snapshot);
 
 	ExecDropSingleTupleTableSlot(slot);
+	if (detoast_slot != NULL)
+		ExecDropSingleTupleTableSlot(detoast_slot);
+	bms_free(detoast_attrs);
 
 	FreeExecutorState(estate);
 
@@ -2357,6 +2439,135 @@ reform_and_rewrite_tuple(HeapTuple tuple,
 	rewrite_heap_tuple(rwstate, tuple, newtuple);
 
 	heap_freetuple(newtuple);
+}
+
+/*
+ * Can a RECENTLY_DEAD tuple of rel whose TOAST data is gone be treated as
+ * dead?
+ *
+ * Not if logical decoding may still need the tuple.  The TOAST table of a
+ * user_catalog_table does not inherit that option, so VACUUM of it ignores
+ * the replication slots' catalog_xmin, which the table itself respects.
+ * Skipping such a tuple could silently lose a row that logical decoding
+ * reads, so keep failing in that case.  The TOAST table of a system catalog
+ * respects catalog_xmin as well.
+ */
+static bool
+recently_dead_toast_may_be_gone(Relation rel)
+{
+	return !RelationIsAccessibleInLogicalDecoding(rel) ||
+		IsCatalogRelation(rel);
+}
+
+/*
+ * Check that the TOAST data of the on-disk external values of a tuple, other
+ * than those of dropped columns, is all there.
+ *
+ * values and isnull are caller-provided workspace of tupdesc->natts entries.
+ */
+static bool
+heap_tuple_toast_is_complete(HeapTuple tuple, TupleDesc tupdesc,
+							 Datum *values, bool *isnull)
+{
+	heap_deform_tuple(tuple, tupdesc, values, isnull);
+
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		CompactAttribute *att = TupleDescCompactAttr(tupdesc, i);
+		varlena    *value;
+
+		/* reform_tuple() throws away dropped columns */
+		if (att->attlen != -1 || isnull[i] || att->attisdropped)
+			continue;
+
+		value = (varlena *) DatumGetPointer(values[i]);
+		if (VARATT_IS_EXTERNAL_ONDISK(value) &&
+			!heap_toast_value_is_complete(value))
+			return false;
+	}
+
+	return true;
+}
+
+/*
+ * Return the varlena columns of heap that the index columns, expressions and
+ * predicate of the index reference, as plain attribute numbers, or NULL if
+ * there are none.  A whole-row reference needs all of them.
+ */
+static Bitmapset *
+index_referenced_varlena_attrs(Relation heap, IndexInfo *indexInfo)
+{
+	TupleDesc	desc = RelationGetDescr(heap);
+	Bitmapset  *refattrs = NULL;
+	Bitmapset  *result = NULL;
+	bool		wholerow;
+
+	for (int i = 0; i < indexInfo->ii_NumIndexAttrs; i++)
+	{
+		AttrNumber	attnum = indexInfo->ii_IndexAttrNumbers[i];
+
+		if (attnum != 0)
+			refattrs = bms_add_member(refattrs,
+									  attnum - FirstLowInvalidHeapAttributeNumber);
+	}
+	pull_varattnos((Node *) indexInfo->ii_Expressions, 1, &refattrs);
+	pull_varattnos((Node *) indexInfo->ii_Predicate, 1, &refattrs);
+
+	wholerow = bms_is_member(InvalidAttrNumber - FirstLowInvalidHeapAttributeNumber,
+							 refattrs);
+
+	for (AttrNumber attnum = 1; attnum <= desc->natts; attnum++)
+	{
+		if (TupleDescCompactAttr(desc, attnum - 1)->attlen != -1)
+			continue;
+		if (wholerow ||
+			bms_is_member(attnum - FirstLowInvalidHeapAttributeNumber,
+						  refattrs))
+			result = bms_add_member(result, attnum);
+	}
+	bms_free(refattrs);
+
+	return result;
+}
+
+/*
+ * Replace the on-disk external values of the columns in attrs, in the
+ * deformed tuple values/isnull, with their TOAST data, fetched into the
+ * current memory context.  Dropped columns are nulled out, so that a
+ * whole-row reference does not try to fetch their TOAST data either.
+ *
+ * Returns false if TOAST data is gone.
+ */
+static bool
+fetch_recently_dead_toast(TupleDesc tupdesc, const Bitmapset *attrs,
+						  Datum *values, bool *isnull)
+{
+	int			attnum = -1;
+
+	while ((attnum = bms_next_member(attrs, attnum)) >= 0)
+	{
+		int			i = attnum - 1;
+		varlena    *value;
+
+		if (isnull[i])
+			continue;
+		if (TupleDescCompactAttr(tupdesc, i)->attisdropped)
+		{
+			isnull[i] = true;
+			continue;
+		}
+
+		value = (varlena *) DatumGetPointer(values[i]);
+		if (!VARATT_IS_EXTERNAL_ONDISK(value))
+			continue;
+
+		value = heap_toast_fetch_value_if_complete(value);
+		if (value == NULL)
+			return false;
+		values[i] = PointerGetDatum(value);
+	}
+
+	return true;
 }
 
 /*
