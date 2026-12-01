@@ -326,6 +326,7 @@ brinRevmapDesummarizeRange(Relation idxrel, BlockNumber heapBlk)
 	BlockNumber pagesPerRange;
 	RevmapContents *contents;
 	ItemPointerData *iptr;
+	ItemPointerData regTid;
 	ItemPointerData invalidIptr;
 	BlockNumber revmapBlk;
 	Buffer		revmapBuf;
@@ -346,34 +347,43 @@ brinRevmapDesummarizeRange(Relation idxrel, BlockNumber heapBlk)
 		return true;
 	}
 
-	/* Lock the revmap page, obtain the index tuple pointer from it */
-	revmapBuf = brinLockRevmapPageForUpdate(revmap, heapBlk);
+	/*
+	 * Read the tuple's location, but don't hold the revmap lock while
+	 * acquiring the regular page lock.  Updates lock the regular pages before
+	 * the revmap page.
+	 */
+	revmapBuf = revmap_get_buffer(revmap, heapBlk);
+	LockBuffer(revmapBuf, BUFFER_LOCK_SHARE);
 	revmapPg = BufferGetPage(revmapBuf);
 	revmapOffset = HEAPBLK_TO_REVMAP_INDEX(revmap->rm_pagesPerRange, heapBlk);
 
 	contents = (RevmapContents *) PageGetContents(revmapPg);
 	iptr = contents->rm_tids;
 	iptr += revmapOffset;
+	regTid = *iptr;
+	LockBuffer(revmapBuf, BUFFER_LOCK_UNLOCK);
 
-	if (!ItemPointerIsValid(iptr))
+	if (!ItemPointerIsValid(&regTid))
 	{
 		/* no index tuple: range not summarized, we're done */
-		LockBuffer(revmapBuf, BUFFER_LOCK_UNLOCK);
 		brinRevmapTerminate(revmap);
 		return true;
 	}
 
-	regBuf = ReadBuffer(idxrel, ItemPointerGetBlockNumber(iptr));
+	regBuf = ReadBuffer(idxrel, ItemPointerGetBlockNumber(&regTid));
 	LockBuffer(regBuf, BUFFER_LOCK_EXCLUSIVE);
 	regPg = BufferGetPage(regBuf);
 
 	/* if this is no longer a regular page, tell caller to start over */
 	if (!BRIN_IS_REGULAR_PAGE(regPg))
+		goto retry;
+
+	/* A concurrent update could have moved the tuple while we waited. */
+	LockBuffer(revmapBuf, BUFFER_LOCK_EXCLUSIVE);
+	if (!ItemPointerIsValid(iptr) || !ItemPointerEquals(iptr, &regTid))
 	{
 		LockBuffer(revmapBuf, BUFFER_LOCK_UNLOCK);
-		LockBuffer(regBuf, BUFFER_LOCK_UNLOCK);
-		brinRevmapTerminate(revmap);
-		return false;
+		goto retry;
 	}
 
 	regOffset = ItemPointerGetOffsetNumber(iptr);
@@ -431,6 +441,12 @@ brinRevmapDesummarizeRange(Relation idxrel, BlockNumber heapBlk)
 	brinRevmapTerminate(revmap);
 
 	return true;
+
+retry:
+	UnlockReleaseBuffer(regBuf);
+	brinRevmapTerminate(revmap);
+	CHECK_FOR_INTERRUPTS();
+	return false;
 }
 
 /*
