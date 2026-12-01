@@ -1846,7 +1846,9 @@ summarize_range(IndexInfo *indexInfo, BrinBuildState *state, Relation heapRel,
 		 */
 		newtup = brin_form_tuple(state->bs_bdesc,
 								 heapBlk, state->bs_dtuple, &newsize);
+		LockBuffer(phbuf, BUFFER_LOCK_SHARE);
 		samepage = brin_can_do_samepage_update(phbuf, phsz, newsize);
+		LockBuffer(phbuf, BUFFER_LOCK_UNLOCK);
 		didupdate =
 			brin_doupdate(state->bs_irel, state->bs_pagesPerRange,
 						  state->bs_rmAccess, heapBlk, phbuf, offset,
