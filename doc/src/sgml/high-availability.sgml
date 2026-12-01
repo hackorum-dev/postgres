@@ -1904,8 +1904,11 @@ postgres=# WAIT FOR LSN '0/306EE20';
         <para>
          Building an index on the primary conflicts with standby transactions
          whose snapshots can still <quote>see</quote> any of the rows left out
-         of the index.  Rewriting a table conflicts with all standby snapshots
-         that are older than the ones in use on the primary.
+         of the index.  <xref linkend="guc-hot-standby-feedback"/> does not
+         prevent this conflict for <command>CREATE INDEX CONCURRENTLY</command>
+         and <command>REINDEX CONCURRENTLY</command>.  Rewriting a table
+         conflicts with all standby snapshots that are older than the ones in
+         use on the primary.
         </para>
        </listitem>
       </itemizedlist>
