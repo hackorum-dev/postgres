@@ -173,8 +173,7 @@ brin_doupdate(Relation idxrel, BlockNumber pagesPerRange,
 	 * caller told us there isn't, if a concurrent update moved another tuple
 	 * elsewhere or replaced a tuple with a smaller one.
 	 */
-	if (((BrinPageFlags(oldpage) & BRIN_EVACUATE_PAGE) == 0) &&
-		brin_can_do_samepage_update(oldbuf, origsz, newsz))
+	if (brin_can_do_samepage_update(oldbuf, origsz, newsz))
 	{
 		START_CRIT_SECTION();
 		if (!PageIndexTupleOverwrite(oldpage, oldoff, newtup, newsz))
@@ -220,8 +219,8 @@ brin_doupdate(Relation idxrel, BlockNumber pagesPerRange,
 	else if (newbuf == InvalidBuffer)
 	{
 		/*
-		 * Not enough space, but caller said that there was. Tell them to
-		 * start over.
+		 * The caller expected to update in place, but the page no longer has
+		 * room or is being evacuated.  Have the caller start over.
 		 */
 		LockBuffer(oldbuf, BUFFER_LOCK_UNLOCK);
 		return false;
@@ -319,14 +318,21 @@ brin_doupdate(Relation idxrel, BlockNumber pagesPerRange,
 }
 
 /*
- * Return whether brin_doupdate can do a samepage update.
+ * Return whether brin_doupdate can do a samepage update.  The caller must
+ * hold a lock on the buffer.
  */
 bool
 brin_can_do_samepage_update(Buffer buffer, Size origsz, Size newsz)
 {
-	return
-		((newsz <= origsz) ||
-		 PageGetExactFreeSpace(BufferGetPage(buffer)) >= (newsz - origsz));
+	Page		page = BufferGetPage(buffer);
+
+	Assert(BufferIsLockedByMe(buffer));
+
+	/* Even a tuple that fits must move off a page marked for evacuation. */
+	if (BrinPageFlags(page) & BRIN_EVACUATE_PAGE)
+		return false;
+
+	return newsz <= origsz || PageGetExactFreeSpace(page) >= (newsz - origsz);
 }
 
 /*
