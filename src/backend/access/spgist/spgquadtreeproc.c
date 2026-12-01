@@ -354,7 +354,31 @@ spg_quad_inner_consistent(PG_FUNCTION_ARGS)
 					which &= (1 << 1) | (1 << 2);
 				break;
 			case RTSameStrategyNumber:
-				which &= (1 << getQuadrant(centroid, query));
+
+				/*
+				 * Point equality is fuzzy, so a stored point within EPSILON
+				 * of the query can sit on either side of the centroid even
+				 * when the query itself does not.  Descend into every
+				 * quadrant that such a point could occupy: on each axis keep
+				 * the side(s) reachable within the fuzzy band of the query.
+				 */
+				{
+					bool		xhi = !FPlt(query->x + EPSILON, centroid->x);
+					bool		xlo = !FPgt(query->x - EPSILON, centroid->x);
+					bool		yhi = !FPlt(query->y + EPSILON, centroid->y);
+					bool		ylo = !FPgt(query->y - EPSILON, centroid->y);
+					int			q = 0;
+
+					if (xhi && yhi)
+						q |= (1 << 1);
+					if (xhi && ylo)
+						q |= (1 << 2);
+					if (xlo && ylo)
+						q |= (1 << 3);
+					if (xlo && yhi)
+						q |= (1 << 4);
+					which &= q;
+				}
 				break;
 			case RTBelowStrategyNumber:
 			case RTOldBelowStrategyNumber:

@@ -446,3 +446,17 @@ SELECT count(*) FROM radix_text_tbl WHERE starts_with(t, 'Worth');
 RESET enable_seqscan;
 RESET enable_indexscan;
 RESET enable_bitmapscan;
+
+-- Fuzzy point equality: a stored point within EPSILON of the query can be
+-- routed to a different quad-tree quadrant than the query, so the ~= search
+-- must descend into every quadrant a fuzzy-equal point could occupy.
+CREATE TABLE quad_point_fuzzy AS
+    SELECT point(0, y) AS p FROM generate_series(-1000, 1000) y;
+INSERT INTO quad_point_fuzzy VALUES (point(-0.8e-6, 5000));
+CREATE INDEX ON quad_point_fuzzy USING spgist (p quad_point_ops);
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+SELECT count(*) FROM quad_point_fuzzy WHERE p ~= point(-1.5e-6, 5000);
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+DROP TABLE quad_point_fuzzy;
