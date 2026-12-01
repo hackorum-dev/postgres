@@ -645,6 +645,19 @@ function_inlinable(llvm::Function &F,
 			return false;
 		}
 
+		/*
+		 * Cloning an address-significant constant changes its identity.
+		 * The original module may already have passed its address to code
+		 * outside the JIT module, so only import constants whose address is
+		 * explicitly insignificant.
+		 */
+		if (!rv->hasGlobalUnnamedAddr())
+		{
+			ilog(DEBUG1, "cannot inline %s due to address-significant variable %s",
+				 F.getName().data(), rv->getName().data());
+			return false;
+		}
+
 		ilog(DEBUG1, "memorizing global var %s linkage %d for inlining",
 			 rv->getName().data(), (int)rv->getLinkage());
 
