@@ -1,9 +1,12 @@
 # src/test/modules/brin/Makefile
 
-EXTRA_INSTALL = contrib/pageinspect contrib/pg_walinspect
+EXTRA_INSTALL = contrib/pageinspect contrib/pg_walinspect \
+	src/test/modules/injection_points
 
 ISOLATION = summarization-and-inprogress-insertion
 TAP_TESTS = 1
+
+export enable_injection_points
 
 ifdef USE_PGXS
 PG_CONFIG = pg_config

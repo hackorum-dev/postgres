@@ -19,6 +19,7 @@
 #include "storage/bufmgr.h"
 #include "storage/freespace.h"
 #include "storage/lmgr.h"
+#include "utils/injection_point.h"
 #include "utils/rel.h"
 
 /*
@@ -236,6 +237,8 @@ brin_doupdate(Relation idxrel, BlockNumber pagesPerRange,
 		ItemPointerData newtid;
 		OffsetNumber newoff;
 		Size		freespace = 0;
+
+		INJECTION_POINT("brin-doupdate-before-revmap-lock", NULL);
 
 		revmapbuf = brinLockRevmapPageForUpdate(revmap, heapBlk);
 

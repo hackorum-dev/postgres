@@ -10,9 +10,13 @@ tests += {
     ],
   },
   'tap': {
+    'env': {
+      'enable_injection_points': get_option('injection_points') ? 'yes' : 'no',
+    },
     'tests': [
       't/01_workitems.pl',
       't/02_wal_consistency.pl',
+      't/04_desummarize_lock_order.pl',
     ],
   },
 }
