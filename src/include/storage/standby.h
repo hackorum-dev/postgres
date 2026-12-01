@@ -20,6 +20,7 @@
 #include "storage/standbydefs.h"
 
 typedef struct PGPROC PGPROC;
+typedef struct RelationData *Relation;
 typedef struct VirtualTransactionId VirtualTransactionId;
 
 /* User-settable GUC parameters */
@@ -146,5 +147,7 @@ extern void LogAccessExclusiveLockPrepare(void);
 extern XLogRecPtr LogStandbySnapshot(void);
 extern void LogStandbyInvalidations(int nmsgs, SharedInvalidationMessage *msgs,
 									bool relcacheInitFileInval);
+extern void LogStandbySnapshotConflict(Relation rel,
+									   TransactionId snapshotConflictHorizon);
 
 #endif							/* STANDBY_H */
