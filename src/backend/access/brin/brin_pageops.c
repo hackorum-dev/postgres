@@ -83,6 +83,8 @@ brin_doupdate(Relation idxrel, BlockNumber pagesPerRange,
 
 	if (!samepage)
 	{
+		INJECTION_POINT("brin-doupdate-before-getinsertbuffer", NULL);
+
 		/* need a page on which to put the item */
 		newbuf = brin_getinsertbuffer(idxrel, oldbuf, newsz, &extended);
 		if (!BufferIsValid(newbuf))
