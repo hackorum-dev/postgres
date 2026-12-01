@@ -16,6 +16,7 @@ OBJS = \
 	ipc.o \
 	ipci.o \
 	latch.o \
+	numa_policy.o \
 	pmsignal.o \
 	procarray.o \
 	procsignal.o \

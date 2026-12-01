@@ -1841,6 +1841,55 @@ include_dir 'conf.d'
       </listitem>
      </varlistentry>
 
+     <varlistentry id="guc-numa-nodes" xreflabel="numa_nodes">
+      <term><varname>numa_nodes</varname> (<type>string</type>)
+      <indexterm>
+       <primary><varname>numa_nodes</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        Restricts the server to the given NUMA nodes.  The postmaster confines
+        its CPU affinity to the CPUs of these nodes, and every child process
+        inherits that affinity when it is forked.
+       </para>
+       <para>
+        The value uses the same node-list syntax as the
+        <option>--membind</option> option of <command>numactl</command>, for
+        example <literal>0,1</literal> or <literal>0-3</literal>.  An empty
+        value, the default, applies no NUMA policy.  This parameter can only
+        be set at server start, and only in a server built with
+        <option>--with-libnuma</option>.
+       </para>
+       <para>
+        No memory policy is applied.  Once the CPUs are confined, the default
+        first-touch policy allocates memory on the nodes those CPUs belong
+        to, so a separate memory policy is not required to keep allocations
+        local.
+       </para>
+       <para>
+        On a machine with more than one processor socket, list the nodes that
+        belong to a single socket.  Spreading an instance across sockets costs
+        much more than the additional CPUs are worth, because the backends
+        then satisfy a large share of their memory accesses from the other
+        socket; adding the CPUs of a second socket can reduce throughput
+        rather than increase it.  The mapping from nodes to sockets is
+        reported by <command>numactl --hardware</command> and by
+        <command>lscpu</command>.
+       </para>
+       <para>
+        On a single-socket machine the choice of nodes matters much less, and
+        fewer nodes is not reliably better, so measure rather than assume.
+        Whether the node that handles network interrupts should be included is
+        also best decided by measurement.
+       </para>
+       <para>
+        The <structname>pg_shmem_allocations_numa</structname> view can be
+        used to see where shared memory actually ended up.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="guc-huge-pages" xreflabel="huge_pages">
       <term><varname>huge_pages</varname> (<type>enum</type>)
       <indexterm>

@@ -2319,6 +2319,14 @@
   max => 'INT_MAX',
 },
 
+{ name => 'numa_nodes', type => 'string', context => 'PGC_POSTMASTER', group => 'RESOURCES_MEM',
+  short_desc => 'Restricts the server to the given NUMA nodes.',
+  long_desc => 'The postmaster confines its CPU affinity to the CPUs of these nodes, and every child process inherits it.  An empty value applies no NUMA policy.  The syntax is that of the numactl --membind option, for example 0,1 or 0-3.',
+  variable => 'numa_nodes',
+  boot_val => '""',
+  check_hook => 'check_numa_nodes',
+},
+
 { name => 'oauth_validator_libraries', type => 'string', context => 'PGC_SIGHUP', group => 'CONN_AUTH_AUTH',
   short_desc => 'Lists libraries that may be called to validate OAuth v2 bearer tokens.',
   flags => 'GUC_LIST_INPUT | GUC_LIST_QUOTE | GUC_SUPERUSER_ONLY',

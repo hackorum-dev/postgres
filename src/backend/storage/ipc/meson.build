@@ -8,6 +8,7 @@ backend_sources += files(
   'ipc.c',
   'ipci.c',
   'latch.c',
+  'numa_policy.c',
   'pmsignal.c',
   'procarray.c',
   'procsignal.c',
