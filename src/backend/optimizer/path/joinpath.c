@@ -1148,8 +1148,10 @@ try_nestloop_path(PlannerInfo *root,
  * try_partial_nestloop_path
  *	  Consider a partial nestloop join path; if it appears useful, push it into
  *	  the joinrel's partial_pathlist via add_partial_path().
+ *
+ * Returns true if the path was added to the partial_pathlist.
  */
-static void
+static bool
 try_partial_nestloop_path(PlannerInfo *root,
 						  RelOptInfo *joinrel,
 						  Path *outer_path,
@@ -1186,7 +1188,7 @@ try_partial_nestloop_path(PlannerInfo *root,
 			outerrelids = outerrel->relids;
 
 		if (!bms_is_subset(inner_paramrels, outerrelids))
-			return;
+			return false;
 	}
 
 	/*
@@ -1198,7 +1200,7 @@ try_partial_nestloop_path(PlannerInfo *root,
 	 */
 	if (PATH_PARAM_BY_PARENT(inner_path, outer_path->parent) &&
 		!path_is_reparameterizable_by_child(inner_path, outer_path->parent))
-		return;
+		return false;
 
 	/*
 	 * Before creating a path, get a quick lower bound on what it is likely to
@@ -1209,20 +1211,20 @@ try_partial_nestloop_path(PlannerInfo *root,
 	if (!add_partial_path_precheck(joinrel, workspace.disabled_nodes,
 								   workspace.startup_cost,
 								   workspace.total_cost, pathkeys))
-		return;
+		return false;
 
 	/* Might be good enough to be worth trying, so let's try it. */
-	add_partial_path(joinrel, (Path *)
-					 create_nestloop_path(root,
-										  joinrel,
-										  jointype,
-										  &workspace,
-										  extra,
-										  outer_path,
-										  inner_path,
-										  extra->restrictlist,
-										  pathkeys,
-										  NULL));
+	return add_partial_path(joinrel, (Path *)
+							create_nestloop_path(root,
+												 joinrel,
+												 jointype,
+												 &workspace,
+												 extra,
+												 outer_path,
+												 inner_path,
+												 extra->restrictlist,
+												 pathkeys,
+												 NULL));
 }
 
 /*
@@ -2260,6 +2262,7 @@ consider_parallel_nestloop(PlannerInfo *root,
 {
 	Path	   *inner_cheapest_total = innerrel->cheapest_total_path;
 	Path	   *matpath = NULL;
+	bool		matused = false;
 	ListCell   *lc1;
 
 	/*
@@ -2314,18 +2317,28 @@ consider_parallel_nestloop(PlannerInfo *root,
 			mpath = get_memoize_path(root, innerrel, outerrel,
 									 innerpath, outerpath, jointype,
 									 extra);
-			if (mpath != NULL)
-				try_partial_nestloop_path(root, joinrel, outerpath, mpath,
-										  pathkeys, jointype,
-										  PGS_NESTLOOP_MEMOIZE, extra);
+			if (mpath != NULL &&
+				!try_partial_nestloop_path(root, joinrel, outerpath, mpath,
+										   pathkeys, jointype,
+										   PGS_NESTLOOP_MEMOIZE, extra))
+			{
+				/* The cache key lists were built just for this path */
+				list_free(((MemoizePath *) mpath)->param_exprs);
+				list_free(((MemoizePath *) mpath)->hash_operators);
+				pfree(mpath);
+			}
 		}
 
 		/* Also consider materialized form of the cheapest inner path */
-		if (matpath != NULL)
+		if (matpath != NULL &&
 			try_partial_nestloop_path(root, joinrel, outerpath, matpath,
 									  pathkeys, jointype,
-									  PGS_NESTLOOP_MATERIALIZE, extra);
+									  PGS_NESTLOOP_MATERIALIZE, extra))
+			matused = true;
 	}
+
+	if (matpath != NULL && !matused)
+		pfree(matpath);
 }
 
 /*
