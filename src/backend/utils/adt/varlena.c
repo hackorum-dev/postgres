@@ -2771,6 +2771,8 @@ scan_quoted_identifier(char **endp, char **nextp)
 
 	for (;;)
 	{
+		CHECK_FOR_INTERRUPTS();
+
 		*endp = strchr(*nextp + 1, '"');
 		if (*endp == NULL)
 			return NULL;		/* mismatched quotes */
@@ -2884,6 +2886,8 @@ SplitIdentifierString(char *rawstring, char separator,
 	{
 		char	   *curname;
 		char	   *endp;
+
+		CHECK_FOR_INTERRUPTS();
 
 		curname = scan_identifier(&endp, &nextp, separator, true);
 		if (curname == NULL)
