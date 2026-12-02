@@ -129,11 +129,6 @@ hex_fail	\\x{hexdigit}{0,1}
 									return checkKeyword(yyscanner);
 								}
 
-<xnq>\/\*						{
-									yylval->str = yyextra->scanstring;
-									BEGIN xc;
-								}
-
 <xnq>({special}|\")				{
 									yylval->str = yyextra->scanstring;
 									yyless(0);
