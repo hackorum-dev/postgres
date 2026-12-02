@@ -2346,9 +2346,14 @@ CreatePartitionPruneState(EState *estate, PartitionPruneInfo *pruneinfo,
 
 			/*
 			 * Return all leaf partition indexes if we're skipping pruning in
-			 * the EXPLAIN (GENERIC_PLAN) case.
+			 * the EXPLAIN (GENERIC_PLAN) case.  That must include the
+			 * partitions of tables that have no initial pruning steps of
+			 * their own.  If a table higher up has such steps, the planner
+			 * leaves those partitions out of PlannedStmt.unprunableRelids too
+			 * (see add_prunable_leafparts()), so returning them here is the
+			 * only way they get into es_unpruned_relids.
 			 */
-			if (pinfo->initial_pruning_steps && !prunestate->do_initial_prune)
+			if (econtext->ecxt_estate->es_top_eflags & EXEC_FLAG_EXPLAIN_GENERIC)
 			{
 				int			part_index = -1;
 
