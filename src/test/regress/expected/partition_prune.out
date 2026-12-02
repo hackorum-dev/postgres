@@ -4816,6 +4816,64 @@ execute update_part_abc_view (3, 'a');
 (0 rows)
 
 deallocate update_part_abc_view;
+-- When a partition that is itself partitioned is pruned, everything beneath
+-- it is pruned too, even though there is nothing to prune its own partitions
+-- with.
+create table part_abc_sub partition of part_abc for values in (5) partition by list (c);
+create table part_abc_sub_1 partition of part_abc_sub for values in (true);
+create table part_abc_sub_2 partition of part_abc_sub for values in (false);
+prepare update_part_abc as update part_abc set b = $2 where a = $1;
+-- part_abc_sub's partitions should not be shown in the list of relations to
+-- be updated
+explain (costs off) execute update_part_abc (1, 'e');
+             QUERY PLAN             
+------------------------------------
+ Update on part_abc
+   Update on part_abc_1
+   ->  Append
+         Subplans Removed: 3
+         ->  Seq Scan on part_abc_1
+               Filter: (a = $1)
+(6 rows)
+
+-- Only part_abc_sub's partitions should be shown
+explain (costs off) execute update_part_abc (5, 'e');
+                    QUERY PLAN                     
+---------------------------------------------------
+ Update on part_abc
+   Update on part_abc_sub_2 part_abc_1
+   Update on part_abc_sub_1 part_abc_2
+   ->  Append
+         Subplans Removed: 2
+         ->  Seq Scan on part_abc_sub_2 part_abc_1
+               Filter: (a = $1)
+         ->  Seq Scan on part_abc_sub_1 part_abc_2
+               Filter: (a = $1)
+(9 rows)
+
+-- All partitions should be shown with EXPLAIN (GENERIC_PLAN), which doesn't
+-- perform initial pruning
+explain (generic_plan, costs off) update part_abc set b = $2 where a = $1;
+                    QUERY PLAN                     
+---------------------------------------------------
+ Update on part_abc
+   Update on part_abc_1
+   Update on part_abc_2
+   Update on part_abc_sub_2 part_abc_3
+   Update on part_abc_sub_1 part_abc_4
+   ->  Append
+         ->  Seq Scan on part_abc_1
+               Filter: (a = $1)
+         ->  Seq Scan on part_abc_2
+               Filter: (a = $1)
+         ->  Seq Scan on part_abc_sub_2 part_abc_3
+               Filter: (a = $1)
+         ->  Seq Scan on part_abc_sub_1 part_abc_4
+               Filter: (a = $1)
+(14 rows)
+
+deallocate update_part_abc;
+drop table part_abc_sub;
 -- Runtime pruning on MERGE using a stable function
 create function stable_one() returns int as $$ begin return 1; end; $$ language plpgsql stable;
 explain (costs off)
