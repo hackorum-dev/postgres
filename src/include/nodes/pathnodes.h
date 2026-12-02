@@ -403,6 +403,13 @@ struct PlannerInfo
 	struct HTAB *join_rel_hash pg_node_attr(read_write_ignore);
 
 	/*
+	 * child_rinfo_hash holds the RestrictInfos translated for child joins by
+	 * adjust_appendrel_restrictlist(), so that they can be reused for other
+	 * child joins needing the same translation.  It's NULL until first used.
+	 */
+	struct HTAB *child_rinfo_hash pg_node_attr(read_write_ignore);
+
+	/*
 	 * When doing a dynamic-programming-style join search, join_rel_level[k]
 	 * is a list of all join-relation RelOptInfos of level k, and
 	 * join_cur_level is the current level.  New join-relation RelOptInfos are

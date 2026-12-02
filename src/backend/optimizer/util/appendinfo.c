@@ -17,6 +17,7 @@
 #include "access/htup_details.h"
 #include "access/sysattr.h"
 #include "access/table.h"
+#include "common/hashfn.h"
 #include "foreign/fdwapi.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
@@ -24,6 +25,7 @@
 #include "optimizer/pathnode.h"
 #include "optimizer/planmain.h"
 #include "parser/parsetree.h"
+#include "utils/hsearch.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -36,12 +38,44 @@ typedef struct
 	AppendRelInfo **appinfos;
 } adjust_appendrel_attrs_context;
 
+typedef struct
+{
+	int			nappinfos;
+	AppendRelInfo **appinfos;
+	bool	   *used;			/* is appinfos[i] needed for the translation? */
+} find_used_appinfos_context;
+
+/*
+ * Hash key and entry of root->child_rinfo_hash.  The key consists of the
+ * parent RestrictInfo, and the child relids of the AppendRelInfos used to
+ * translate it, in the order of the AppendRelInfo array.
+ */
+typedef struct ChildRinfoKey
+{
+	RestrictInfo *parent_rinfo;
+	int			nrelids;
+	Index	   *child_relids;
+} ChildRinfoKey;
+
+typedef struct ChildRinfoEntry
+{
+	ChildRinfoKey key;			/* hash key --- MUST BE FIRST */
+	RestrictInfo *child_rinfo;
+} ChildRinfoEntry;
+
 static void make_inh_translation_list(Relation oldrelation,
 									  Relation newrelation,
 									  Index newvarno,
 									  AppendRelInfo *appinfo);
 static Node *adjust_appendrel_attrs_mutator(Node *node,
 											adjust_appendrel_attrs_context *context);
+static bool find_used_appinfos_walker(Node *node,
+									  find_used_appinfos_context *context);
+static void find_used_appinfos_relids(Relids relids,
+									  find_used_appinfos_context *context);
+static uint32 child_rinfo_key_hash(const void *key, Size keysize);
+static int	child_rinfo_key_match(const void *key1, const void *key2,
+								  Size keysize);
 
 
 /*
@@ -215,6 +249,9 @@ adjust_appendrel_attrs(PlannerInfo *root, Node *node, int nappinfos,
 	return adjust_appendrel_attrs_mutator(node, &context);
 }
 
+/*
+ * Note: find_used_appinfos_walker() must consider everything this translates.
+ */
 static Node *
 adjust_appendrel_attrs_mutator(Node *node,
 							   adjust_appendrel_attrs_context *context)
@@ -582,6 +619,237 @@ adjust_appendrel_attrs_mutator(Node *node,
 	Assert(!IsA(node, JoinExpr));
 
 	return expression_tree_mutator(node, adjust_appendrel_attrs_mutator, context);
+}
+
+/*
+ * adjust_appendrel_restrictlist
+ *	  Translate a list of RestrictInfos like adjust_appendrel_attrs() does,
+ *	  but reuse the RestrictInfos translated earlier where possible.
+ *
+ * Partitionwise join translates the restrictlist of every pair of parent
+ * relations it joins, and the joininfo list of every parent join relation,
+ * for each of the child joins.  The same parent RestrictInfo appears in many
+ * such lists (for example, a clause derived from an EquivalenceClass is used
+ * by all the joins that need it), so it would get translated many times for
+ * the same child relations, each time producing an identical copy.  Instead,
+ * remember the translations in root->child_rinfo_hash, and return the same
+ * child RestrictInfo whenever the parent RestrictInfo needs to be translated
+ * with the same AppendRelInfos again.  The child joins thus share the child
+ * RestrictInfos, including the selectivity and cost estimates cached in them,
+ * in the same way the parent joins share the parent RestrictInfos.
+ *
+ * The hash key is the address of the parent RestrictInfo (RestrictInfos are
+ * not freed during join search, except by GEQO, which uses a separate hash
+ * table for each tour), plus the child relids of the AppendRelInfos actually
+ * used by the translation.  Those are the children of the relations the
+ * clause references, so a child RestrictInfo can be reused for every child
+ * join containing them.
+ *
+ * The returned List is newly built, but the RestrictInfos in it are shared,
+ * so they must not be modified (other than their cached estimates).
+ */
+List *
+adjust_appendrel_restrictlist(PlannerInfo *root, List *restrictlist,
+							  int nappinfos, AppendRelInfo **appinfos)
+{
+	List	   *result = NIL;
+	find_used_appinfos_context context;
+	Index	   *child_relids;
+
+	/* If there's nothing to adjust, don't call this function. */
+	Assert(nappinfos >= 1 && appinfos != NULL);
+
+	if (restrictlist == NIL)
+		return NIL;
+
+	if (root->child_rinfo_hash == NULL)
+	{
+		HASHCTL		hash_ctl;
+
+		hash_ctl.keysize = sizeof(ChildRinfoKey);
+		hash_ctl.entrysize = sizeof(ChildRinfoEntry);
+		hash_ctl.hash = child_rinfo_key_hash;
+		hash_ctl.match = child_rinfo_key_match;
+		hash_ctl.hcxt = CurrentMemoryContext;
+		root->child_rinfo_hash = hash_create("ChildRestrictInfoHashTable",
+											 256L,
+											 &hash_ctl,
+											 HASH_ELEM | HASH_FUNCTION |
+											 HASH_COMPARE | HASH_CONTEXT);
+	}
+
+	context.nappinfos = nappinfos;
+	context.appinfos = appinfos;
+	context.used = palloc_array(bool, nappinfos);
+	child_relids = palloc_array(Index, nappinfos);
+
+	foreach_node(RestrictInfo, rinfo, restrictlist)
+	{
+		ChildRinfoKey key;
+		ChildRinfoEntry *entry;
+		bool		found;
+
+		/* Build the hash key from the AppendRelInfos the translation uses */
+		memset(context.used, 0, nappinfos * sizeof(bool));
+		(void) find_used_appinfos_walker((Node *) rinfo, &context);
+
+		key.parent_rinfo = rinfo;
+		key.nrelids = 0;
+		key.child_relids = child_relids;
+		for (int i = 0; i < nappinfos; i++)
+		{
+			if (context.used[i])
+				child_relids[key.nrelids++] = appinfos[i]->child_relid;
+		}
+
+		entry = (ChildRinfoEntry *) hash_search(root->child_rinfo_hash,
+												&key, HASH_ENTER, &found);
+		if (!found)
+		{
+			/* The key must not point to our local array */
+			if (key.nrelids > 0)
+			{
+				entry->key.child_relids = palloc_array(Index, key.nrelids);
+				memcpy(entry->key.child_relids, child_relids,
+					   key.nrelids * sizeof(Index));
+			}
+			else
+				entry->key.child_relids = NULL;
+
+			entry->child_rinfo = (RestrictInfo *)
+				adjust_appendrel_attrs(root, (Node *) rinfo,
+									   nappinfos, appinfos);
+		}
+
+		result = lappend(result, entry->child_rinfo);
+	}
+
+	pfree(context.used);
+	pfree(child_relids);
+
+	return result;
+}
+
+/*
+ * find_used_appinfos_walker
+ *	  Mark the AppendRelInfos adjust_appendrel_attrs_mutator() would use to
+ *	  translate the given node.
+ */
+static bool
+find_used_appinfos_walker(Node *node, find_used_appinfos_context *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Var))
+	{
+		Var		   *var = (Var *) node;
+
+		if (var->varlevelsup != 0)
+			return false;
+
+		/* Translation of a row identity Var may use any AppendRelInfo */
+		if (var->varno == ROWID_VAR)
+		{
+			memset(context->used, true, context->nappinfos * sizeof(bool));
+			return false;
+		}
+
+		for (int i = 0; i < context->nappinfos; i++)
+		{
+			if (var->varno == context->appinfos[i]->parent_relid)
+				context->used[i] = true;
+		}
+		return false;
+	}
+	if (IsA(node, CurrentOfExpr))
+	{
+		CurrentOfExpr *cexpr = (CurrentOfExpr *) node;
+
+		for (int i = 0; i < context->nappinfos; i++)
+		{
+			if (cexpr->cvarno == context->appinfos[i]->parent_relid)
+				context->used[i] = true;
+		}
+		return false;
+	}
+	if (IsA(node, PlaceHolderVar))
+	{
+		PlaceHolderVar *phv = (PlaceHolderVar *) node;
+
+		if (phv->phlevelsup == 0)
+			find_used_appinfos_relids(phv->phrels, context);
+		/* fall through to examine the contained expression */
+	}
+	if (IsA(node, RestrictInfo))
+	{
+		RestrictInfo *rinfo = (RestrictInfo *) node;
+
+		find_used_appinfos_relids(rinfo->clause_relids, context);
+		find_used_appinfos_relids(rinfo->required_relids, context);
+		find_used_appinfos_relids(rinfo->outer_relids, context);
+		find_used_appinfos_relids(rinfo->left_relids, context);
+		find_used_appinfos_relids(rinfo->right_relids, context);
+
+		if (find_used_appinfos_walker((Node *) rinfo->clause, context))
+			return true;
+		return find_used_appinfos_walker((Node *) rinfo->orclause, context);
+	}
+	return expression_tree_walker(node, find_used_appinfos_walker, context);
+}
+
+/*
+ * find_used_appinfos_relids
+ *	  Mark the AppendRelInfos adjust_child_relids() would use to translate
+ *	  the given relid set.
+ */
+static void
+find_used_appinfos_relids(Relids relids, find_used_appinfos_context *context)
+{
+	if (relids == NULL)
+		return;
+
+	for (int i = 0; i < context->nappinfos; i++)
+	{
+		if (bms_is_member(context->appinfos[i]->parent_relid, relids))
+			context->used[i] = true;
+	}
+}
+
+/*
+ * Hash and match functions for root->child_rinfo_hash.
+ */
+static uint32
+child_rinfo_key_hash(const void *key, Size keysize)
+{
+	const ChildRinfoKey *k = (const ChildRinfoKey *) key;
+	uint32		hashval;
+
+	Assert(keysize == sizeof(ChildRinfoKey));
+
+	hashval = (uint32) murmurhash64((uint64) (uintptr_t) k->parent_rinfo);
+	if (k->nrelids > 0)
+		hashval = hash_combine(hashval,
+							   hash_bytes((const unsigned char *) k->child_relids,
+										  k->nrelids * sizeof(Index)));
+
+	return hashval;
+}
+
+static int
+child_rinfo_key_match(const void *key1, const void *key2, Size keysize)
+{
+	const ChildRinfoKey *k1 = (const ChildRinfoKey *) key1;
+	const ChildRinfoKey *k2 = (const ChildRinfoKey *) key2;
+
+	Assert(keysize == sizeof(ChildRinfoKey));
+
+	if (k1->parent_rinfo != k2->parent_rinfo || k1->nrelids != k2->nrelids)
+		return 1;
+	if (k1->nrelids == 0)
+		return 0;
+
+	return memcmp(k1->child_relids, k2->child_relids,
+				  k1->nrelids * sizeof(Index));
 }
 
 /*
