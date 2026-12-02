@@ -842,6 +842,7 @@ FSMPage
 FSMPageData
 FakeRelCacheEntry
 FakeRelCacheEntryData
+FastPathExtra
 FastPathMeta
 FdwInfo
 FdwRoutine

@@ -330,7 +330,8 @@ typedef struct PGPROC
 	/*-- recording fast-path locks taken by this backend. --*/
 	LWLock		fpInfoLock;		/* protects per-backend fast-path state */
 	uint64	   *fpLockBits;		/* lock modes held for each fast-path slot */
-	Oid		   *fpRelId;		/* slots for rel oids */
+	Oid		   *fpIds;			/* slots for rel oids, or other object's ids */
+	FastPathExtra *fpExtra;		/* slots for extended lock data */
 	bool		fpVXIDLock;		/* are we holding a fast-path VXID lock? */
 	LocalTransactionId fpLocalTransactionId;	/* lxid for fast-path VXID
 												 * lock */

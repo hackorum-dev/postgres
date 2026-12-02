@@ -274,6 +274,15 @@ typedef struct LOCALLOCK
 #define LOCALLOCK_LOCKMETHOD(llock) ((llock).tag.lock.locktag_lockmethodid)
 #define LOCALLOCK_LOCKTAG(llock) ((LockTagType) (llock).tag.lock.locktag_type)
 
+typedef struct FastPathExtra
+{
+	/* field1 is implied by backend's database */
+	/* field2 is stored in the main fast-path ID slots */
+	uint32		locktag_field3; /* a 32-bit ID field */
+	uint16		locktag_field4; /* a 16-bit ID field */
+	uint8		locktag_type;	/* see enum LockTagType */
+	uint8		locktag_lockmethodid;	/* lockmethod indicator */
+} FastPathExtra;
 
 /*
  * These structures hold information passed from lmgr internals to the lock

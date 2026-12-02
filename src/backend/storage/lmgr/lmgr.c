@@ -1302,8 +1302,8 @@ DescribeLockTag(StringInfo buf, const LOCKTAG *tag)
 		case LOCKTAG_OBJECT:
 			appendStringInfo(buf,
 							 _("object %u of class %u of database %u"),
-							 tag->locktag_field3,
 							 tag->locktag_field2,
+							 tag->locktag_field3,
 							 tag->locktag_field1);
 			break;
 		case LOCKTAG_USERLOCK:

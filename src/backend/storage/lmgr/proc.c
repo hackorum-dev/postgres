@@ -105,16 +105,18 @@ CalculateFastPathLockShmemSize(void)
 {
 	Size		size = 0;
 	Size		fpLockBitsSize,
-				fpRelIdSize;
+				fpIdsSize,
+				fpExtraSize;
 
 	/*
 	 * Memory needed for PGPROC fast-path lock arrays. Make sure the sizes are
 	 * nicely aligned in each backend.
 	 */
 	fpLockBitsSize = MAXALIGN(FastPathLockGroupsPerBackend * sizeof(uint64));
-	fpRelIdSize = MAXALIGN(FastPathLockSlotsPerBackend() * sizeof(Oid));
+	fpIdsSize = MAXALIGN(FastPathLockSlotsPerBackend() * sizeof(Oid));
+	fpExtraSize = MAXALIGN(FastPathLockSlotsPerBackend() * sizeof(FastPathExtra));
 
-	size = add_size(size, mul_size(TotalProcs, (fpLockBitsSize + fpRelIdSize)));
+	size = add_size(size, mul_size(TotalProcs, (fpLockBitsSize + fpIdsSize + fpExtraSize)));
 
 	Assert(TotalProcs > 0);
 	Assert(size > 0);
@@ -229,7 +231,8 @@ ProcGlobalShmemInit(void *arg)
 	char	   *fpPtr,
 			   *fpEndPtr PG_USED_FOR_ASSERTS_ONLY;
 	Size		fpLockBitsSize,
-				fpRelIdSize;
+				fpIdsSize,
+				fpExtraSize;
 
 	Assert(ProcGlobal);
 	ProcGlobal->spins_per_delay = DEFAULT_SPINS_PER_DELAY;
@@ -282,7 +285,8 @@ ProcGlobalShmemInit(void *arg)
 	 * shared memory and then divide that between backends.
 	 */
 	fpLockBitsSize = MAXALIGN(FastPathLockGroupsPerBackend * sizeof(uint64));
-	fpRelIdSize = MAXALIGN(FastPathLockSlotsPerBackend() * sizeof(Oid));
+	fpIdsSize = MAXALIGN(FastPathLockSlotsPerBackend() * sizeof(Oid));
+	fpExtraSize = MAXALIGN(FastPathLockSlotsPerBackend() * sizeof(FastPathExtra));
 
 	fpPtr = FastPathLockArrayShmemPtr;
 	requestSize = FastPathLockArrayShmemSize;
@@ -307,8 +311,11 @@ ProcGlobalShmemInit(void *arg)
 		proc->fpLockBits = (uint64 *) fpPtr;
 		fpPtr += fpLockBitsSize;
 
-		proc->fpRelId = (Oid *) fpPtr;
-		fpPtr += fpRelIdSize;
+		proc->fpIds = (Oid *) fpPtr;
+		fpPtr += fpIdsSize;
+
+		proc->fpExtra = (FastPathExtra *) fpPtr;
+		fpPtr += fpExtraSize;
 
 		Assert(fpPtr <= fpEndPtr);
 

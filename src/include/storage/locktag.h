@@ -60,6 +60,16 @@ extern PGDLLIMPORT const char *const LockTagTypeNames[];
  *
  * We include lockmethodid in the locktag so that a single hash table in
  * shared memory can store locks of different lockmethods.
+ *
+ * To be eligible for fast-path locking:
+ *		 - the default lock method must be used;
+ *		 - locks should not be taken across database boundaries;
+ *		 - locktag_field1 must contain the database OID; and
+ *		 - locktag_field2 should contain a high-entropy identifier for the
+ *		   locked object.
+ *
+ * The fast-path locks can then lock the object without having to lock the
+ * shared lock table exclusively for low-level locks.
  */
 typedef struct LOCKTAG
 {
@@ -155,14 +165,16 @@ typedef struct LOCKTAG
 /*
  * ID info for an object is DB OID + CLASS OID + OBJECT OID + SUBID
  *
- * Note: object ID has same representation as in pg_depend and
+ * Note: object ID has comparable representation as in pg_depend and
  * pg_description, but notice that we are constraining SUBID to 16 bits.
- * Also, we use DB OID = 0 for shared objects such as tablespaces.
+ * Also, we use DB OID = 0 for shared objects such as tablespaces, and
+ * store objoid before classoid, so that fast-path locks use the objoid
+ * as primary identity, rather than classoid.
  */
 #define SET_LOCKTAG_OBJECT(locktag,dboid,classoid,objoid,objsubid) \
 	((locktag).locktag_field1 = (dboid), \
-	 (locktag).locktag_field2 = (classoid), \
-	 (locktag).locktag_field3 = (objoid), \
+	 (locktag).locktag_field2 = (objoid), \
+	 (locktag).locktag_field3 = (classoid), \
 	 (locktag).locktag_field4 = (objsubid), \
 	 (locktag).locktag_type = LOCKTAG_OBJECT, \
 	 (locktag).locktag_lockmethodid = DEFAULT_LOCKMETHOD)
