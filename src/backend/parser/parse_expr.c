@@ -3708,8 +3708,17 @@ makeJsonConstructorExpr(ParseState *pstate, JsonConstructorType type,
 	{
 		CaseTestExpr *cte = makeNode(CaseTestExpr);
 
-		cte->typeId = returning->format->format_type == JS_FORMAT_JSONB ?
-			JSONBOID : JSONOID;
+		/*
+		 * The placeholder must have the type of the value that will be
+		 * coerced.  JSON_SERIALIZE() coerces its argument, which is either
+		 * json or jsonb.  The other constructors coerce a new value that the
+		 * executor builds as json or jsonb according to the RETURNING format.
+		 */
+		if (type == JSCTOR_JSON_SERIALIZE)
+			cte->typeId = exprType(linitial(args));
+		else
+			cte->typeId = returning->format->format_type == JS_FORMAT_JSONB ?
+				JSONBOID : JSONOID;
 		cte->typeMod = -1;
 		cte->collation = InvalidOid;
 
