@@ -463,7 +463,8 @@ set_cheapest(RelOptInfo *parent_rel)
  * 'parent_rel' is the relation entry to which the path corresponds.
  * 'new_path' is a potential path for parent_rel.
  *
- * Returns nothing, but modifies parent_rel->pathlist.
+ * Returns true if new_path was added to parent_rel->pathlist, false if it
+ * was rejected (and freed).
  */
 void
 add_path(RelOptInfo *parent_rel, Path *new_path)
@@ -807,8 +808,11 @@ add_path_precheck(RelOptInfo *parent_rel, int disabled_nodes,
  *	  levels).  In that usage there are edge cases where add_path can keep a
  *	  Gather while add_partial_path will reject its underlying partial path,
  *	  so that if we pfree the partial path we'll have a broken Gather path.
+ *
+ *	  Returns true if new_path was added to parent_rel->partial_pathlist,
+ *	  false if it was rejected (and freed).
  */
-void
+bool
 add_partial_path(RelOptInfo *parent_rel, Path *new_path)
 {
 	bool		accept_new = true;	/* unless we find a superior old path */
@@ -919,6 +923,8 @@ add_partial_path(RelOptInfo *parent_rel, Path *new_path)
 		if (new_path->parent == parent_rel)
 			pfree(new_path);
 	}
+
+	return accept_new;
 }
 
 /*
