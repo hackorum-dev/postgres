@@ -431,6 +431,12 @@ CREATE TABLE people (
     </listitem>
     <listitem>
      <para>
+      A virtual generated column cannot be used in an index definition, so it
+      also cannot be part of a primary key, unique or exclusion constraint.
+     </para>
+    <listitem>
+    <listitem>
+     <para>
       A generated column cannot have a column default or an identity definition.
      </para>
     </listitem>
