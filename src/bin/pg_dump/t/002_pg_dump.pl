@@ -3396,7 +3396,7 @@ my %tests = (
 						 CONNECTION \'dbname=doesnotexist\' PUBLICATION pub1
 						 WITH (connect = false);',
 		regexp => qr/^
-			\QCREATE SUBSCRIPTION sub1 CONNECTION 'dbname=doesnotexist' PUBLICATION pub1 WITH (connect = false, slot_name = 'sub1', streaming = parallel);\E
+			\QCREATE SUBSCRIPTION sub1 CONNECTION 'dbname=doesnotexist' PUBLICATION pub1 WITH (connect = false, streaming = parallel);\E
 			/xm,
 		like => { %full_runs, section_post_data => 1, },
 		unlike => {
@@ -3411,7 +3411,7 @@ my %tests = (
 						 CONNECTION \'dbname=doesnotexist\' PUBLICATION pub1
 						 WITH (connect = false, origin = none, streaming = off);',
 		regexp => qr/^
-			\QCREATE SUBSCRIPTION sub2 CONNECTION 'dbname=doesnotexist' PUBLICATION pub1 WITH (connect = false, slot_name = 'sub2', streaming = off, origin = none);\E
+			\QCREATE SUBSCRIPTION sub2 CONNECTION 'dbname=doesnotexist' PUBLICATION pub1 WITH (connect = false, streaming = off, origin = none);\E
 			/xm,
 		like => { %full_runs, section_post_data => 1, },
 		unlike => {
@@ -3426,7 +3426,7 @@ my %tests = (
 						 CONNECTION \'dbname=doesnotexist\' PUBLICATION pub1
 						 WITH (connect = false, origin = any, streaming = on, conflict_log_destination = table);',
 		regexp => qr/^
-			\QCREATE SUBSCRIPTION sub3 CONNECTION 'dbname=doesnotexist' PUBLICATION pub1 WITH (connect = false, slot_name = 'sub3', streaming = on, conflict_log_destination = table);\E
+			\QCREATE SUBSCRIPTION sub3 CONNECTION 'dbname=doesnotexist' PUBLICATION pub1 WITH (connect = false, streaming = on, conflict_log_destination = table);\E
 			/xm,
 		like => { %full_runs, section_post_data => 1, },
 		unlike => {
@@ -3458,7 +3458,37 @@ my %tests = (
 						 CONNECTION \'dbname=doesnotexist\' PUBLICATION pub1
 						 WITH (connect = false, conflict_log_destination = all);',
 		regexp => qr/^
-			\QCREATE SUBSCRIPTION sub4 CONNECTION 'dbname=doesnotexist' PUBLICATION pub1 WITH (connect = false, slot_name = 'sub4', streaming = parallel, conflict_log_destination = all);\E
+			\QCREATE SUBSCRIPTION sub4 CONNECTION 'dbname=doesnotexist' PUBLICATION pub1 WITH (connect = false, streaming = parallel, conflict_log_destination = all);\E
+			/xm,
+		like => { %full_runs, section_post_data => 1, },
+		unlike => {
+			no_subscriptions => 1,
+			no_subscriptions_restore => 1,
+		},
+	},
+
+	'CREATE SUBSCRIPTION MySub' => {
+		create_order => 50,
+		create_sql => 'CREATE SUBSCRIPTION "MySub"
+						 CONNECTION \'dbname=doesnotexist\' PUBLICATION pub1
+						 WITH (connect = false);',
+		regexp => qr/^
+			\QCREATE SUBSCRIPTION "MySub" CONNECTION 'dbname=doesnotexist' PUBLICATION pub1 WITH (connect = false, streaming = parallel);\E
+			/xm,
+		like => { %full_runs, section_post_data => 1, },
+		unlike => {
+			no_subscriptions => 1,
+			no_subscriptions_restore => 1,
+		},
+	},
+
+	'CREATE SUBSCRIPTION sub_explicit' => {
+		create_order => 50,
+		create_sql => 'CREATE SUBSCRIPTION sub_explicit
+						 CONNECTION \'dbname=doesnotexist\' PUBLICATION pub1
+						 WITH (connect = false, slot_name = \'other_slot\');',
+		regexp => qr/^
+			\QCREATE SUBSCRIPTION sub_explicit CONNECTION 'dbname=doesnotexist' PUBLICATION pub1 WITH (connect = false, slot_name = 'other_slot', streaming = parallel);\E
 			/xm,
 		like => { %full_runs, section_post_data => 1, },
 		unlike => {

@@ -5615,11 +5615,16 @@ dumpSubscription(Archive *fout, const SubscriptionInfo *subinfo)
 		appendPQExpBufferStr(publications, fmtId(pubnames[i]));
 	}
 
-	appendPQExpBuffer(query, " PUBLICATION %s WITH (connect = false, slot_name = ", publications->data);
-	if (subinfo->subslotname)
+	appendPQExpBuffer(query, " PUBLICATION %s WITH (connect = false", publications->data);
+
+	/* Omit the default slot name, which might not be a valid slot_name */
+	if (subinfo->subslotname == NULL)
+		appendPQExpBufferStr(query, ", slot_name = NONE");
+	else if (strcmp(subinfo->subslotname, subinfo->dobj.name) != 0)
+	{
+		appendPQExpBufferStr(query, ", slot_name = ");
 		appendStringLiteralAH(query, subinfo->subslotname, fout);
-	else
-		appendPQExpBufferStr(query, "NONE");
+	}
 
 	if (subinfo->subbinary)
 		appendPQExpBufferStr(query, ", binary = true");
