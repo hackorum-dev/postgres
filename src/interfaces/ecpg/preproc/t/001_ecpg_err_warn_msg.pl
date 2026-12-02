@@ -30,6 +30,8 @@ command_checks_all(
 		qr/ERROR: cursor "duplicate_cursor" is already defined/,
 		qr/ERROR: SHOW ALL is not implemented/,
 		qr/WARNING: no longer supported LIMIT/,
+		qr/ERROR: cursor "undeclared_cursor" does not exist/,
+		qr/ERROR: cursor "undeclared_cursor" does not exist/,
 		qr/WARNING: cursor "duplicate_cursor" has been declared but not opened/,
 		qr/WARNING: cursor "duplicate_cursor" has been declared but not opened/,
 		qr/WARNING: cursor ":cursor_var" has been declared but not opened/,

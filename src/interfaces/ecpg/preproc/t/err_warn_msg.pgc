@@ -38,5 +38,9 @@ main(void)
 	/* Test deprecated LIMIT syntax warning */
 	EXEC SQL SELECT * FROM test LIMIT 10, 5;
 
+	/* Test FETCH and MOVE of an undeclared cursor */
+	EXEC SQL FETCH undeclared_cursor;
+	EXEC SQL MOVE undeclared_cursor;
+
 	return 0;
 }
