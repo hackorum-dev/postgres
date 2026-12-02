@@ -20,6 +20,7 @@
 #include "catalog/catalog.h"
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
+#include "catalog/objectaddress.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_foreign_data_wrapper.h"
 #include "catalog/pg_foreign_server.h"
@@ -31,6 +32,7 @@
 #include "foreign/fdwapi.h"
 #include "foreign/foreign.h"
 #include "miscadmin.h"
+#include "nodes/makefuncs.h"
 #include "parser/parse_func.h"
 #include "tcop/utility.h"
 #include "utils/acl.h"
@@ -1216,6 +1218,7 @@ CreateUserMapping(CreateUserMappingStmt *stmt)
 	ObjectAddress referenced;
 	ForeignServer *srv;
 	ForeignDataWrapper *fdw;
+	ObjectAddress server_address;
 	RoleSpec   *role = (RoleSpec *) stmt->user;
 
 	rel = table_open(UserMappingRelationId, RowExclusiveLock);
@@ -1226,7 +1229,11 @@ CreateUserMapping(CreateUserMappingStmt *stmt)
 		useId = get_rolespec_oid(stmt->user, false);
 
 	/* Check that the server exists. */
-	srv = GetForeignServerByName(stmt->servername, false);
+	server_address =
+		get_object_address(OBJECT_FOREIGN_SERVER,
+						   (Node *) makeString(pstrdup(stmt->servername)),
+						   NULL, AccessShareLock, false);
+	srv = GetForeignServer(server_address.objectId);
 
 	user_mapping_ddl_aclcheck(useId, srv->serverid, stmt->servername);
 
