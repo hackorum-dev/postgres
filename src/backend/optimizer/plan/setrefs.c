@@ -17,6 +17,7 @@
 
 #include "access/transam.h"
 #include "catalog/pg_type.h"
+#include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/optimizer.h"
@@ -1796,6 +1797,56 @@ set_customscan_references(PlannerInfo *root,
 }
 
 /*
+ * add_prunable_leafparts
+ *		Add to glob->prunableRelids the RT indexes of those leaf partitions
+ *		under the given partitioned table that "initial" pruning can remove.
+ *
+ * That is all of the table's leaf partitions if it has initial pruning steps
+ * of its own.  It is also all of them if 'pruned_from_above' says that a
+ * table further up the hierarchy has such steps, because when those steps
+ * prune a partition that is itself partitioned, everything beneath it goes
+ * too.
+ *
+ * This descends the hierarchy the same way the executor will when it does the
+ * pruning; compare find_matching_subplans_recurse().
+ */
+static void
+add_prunable_leafparts(PlannerGlobal *glob, List *prune_infos,
+					   PartitionedRelPruneInfo *prelinfo,
+					   bool pruned_from_above)
+{
+	bool		prunable = pruned_from_above ||
+		prelinfo->initial_pruning_steps != NIL;
+	int			i;
+
+	/* Guard against stack overflow due to overly deep partition hierarchy. */
+	check_stack_depth();
+
+	i = -1;
+	while ((i = bms_next_member(prelinfo->present_parts, i)) >= 0)
+	{
+		if (prelinfo->subplan_map[i] >= 0)
+		{
+			/* Only leaf partitions have an entry in leafpart_rti_map. */
+			if (prunable && prelinfo->leafpart_rti_map[i])
+				glob->prunableRelids = bms_add_member(glob->prunableRelids,
+													  prelinfo->leafpart_rti_map[i]);
+		}
+		else
+		{
+			int			partidx = prelinfo->subpart_map[i];
+
+			/* present_parts has only partitions with a subplan or subpart */
+			Assert(partidx >= 0);
+			add_prunable_leafparts(glob, prune_infos,
+								   list_nth_node(PartitionedRelPruneInfo,
+												 prune_infos, partidx),
+								   prunable);
+		}
+	}
+}
+
+/*
  * register_partpruneinfo
  *		Subroutine for set_append_references and set_mergeappend_references
  *
@@ -1805,9 +1856,9 @@ set_customscan_references(PlannerInfo *root,
  * Also update the RT indexes present in PartitionedRelPruneInfos to add the
  * offset.
  *
- * Finally, if there are initial pruning steps, add the RT indexes of the
- * leaf partitions to the set of relations that are prunable at execution
- * startup time.
+ * Finally, add the RT indexes of the leaf partitions that "initial" pruning
+ * can remove to the set of relations that are prunable at execution startup
+ * time; see add_prunable_leafparts().
  */
 static int
 register_partpruneinfo(PlannerInfo *root, int part_prune_index, int rtoffset)
@@ -1848,14 +1899,18 @@ register_partpruneinfo(PlannerInfo *root, int part_prune_index, int rtoffset)
 				 * make_partitionedrel_pruneinfo().
 				 */
 				if (prelinfo->leafpart_rti_map[i])
-				{
 					prelinfo->leafpart_rti_map[i] += rtoffset;
-					if (prelinfo->initial_pruning_steps)
-						glob->prunableRelids = bms_add_member(glob->prunableRelids,
-															  prelinfo->leafpart_rti_map[i]);
-				}
 			}
 		}
+
+		/*
+		 * Starting from the root table of the hierarchy, which is the list's
+		 * first item, find the leaf partitions that initial pruning can
+		 * remove.
+		 */
+		add_prunable_leafparts(glob, prune_infos,
+							   linitial_node(PartitionedRelPruneInfo, prune_infos),
+							   false);
 	}
 
 	glob->partPruneInfos = lappend(glob->partPruneInfos, pinfo);
