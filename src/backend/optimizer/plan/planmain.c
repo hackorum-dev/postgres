@@ -92,6 +92,7 @@ restart:
 	root->all_query_rels = NULL;
 	root->join_rel_list = NIL;
 	root->join_rel_hash = NULL;
+	root->child_rinfo_hash = NULL;
 	root->join_rel_level = NULL;
 	root->join_cur_level = 0;
 	root->eq_classes = NIL;

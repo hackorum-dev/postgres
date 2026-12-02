@@ -62,6 +62,7 @@ geqo_eval(PlannerInfo *root, Gene *tour, int num_gene)
 	Fitness		fitness;
 	int			savelength;
 	struct HTAB *savehash;
+	struct HTAB *save_child_rinfo_hash;
 
 	/*
 	 * Create a private memory context that will hold all temp storage
@@ -90,13 +91,18 @@ geqo_eval(PlannerInfo *root, Gene *tour, int num_gene)
 	 * (If we are dealing with enough join rels, which we very likely are, a
 	 * new hash table will get built and used locally.)
 	 *
+	 * Likewise for child_rinfo_hash, as the child RestrictInfos added to it
+	 * will be recycled too.
+	 *
 	 * join_rel_level[] shouldn't be in use, so just Assert it isn't.
 	 */
 	savelength = list_length(root->join_rel_list);
 	savehash = root->join_rel_hash;
+	save_child_rinfo_hash = root->child_rinfo_hash;
 	Assert(root->join_rel_level == NULL);
 
 	root->join_rel_hash = NULL;
+	root->child_rinfo_hash = NULL;
 
 	/* construct the best path for the given combination of relations */
 	joinrel = gimme_tree(root, tour, num_gene);
@@ -123,11 +129,12 @@ geqo_eval(PlannerInfo *root, Gene *tour, int num_gene)
 
 	/*
 	 * Restore join_rel_list to its former state, and put back original
-	 * hashtable if any.
+	 * hashtables if any.
 	 */
 	root->join_rel_list = list_truncate(root->join_rel_list,
 										savelength);
 	root->join_rel_hash = savehash;
+	root->child_rinfo_hash = save_child_rinfo_hash;
 
 	/* release all the memory acquired within gimme_tree */
 	MemoryContextSwitchTo(oldcxt);
