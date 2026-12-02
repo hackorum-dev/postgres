@@ -1644,8 +1644,16 @@ shdepReassignOwned(List *roleids, Oid newrole)
 			switch (sdepForm->deptype)
 			{
 				case SHARED_DEPENDENCY_OWNER:
-					/* Lock tablespaces before updating their catalog tuple. */
-					if (sdepForm->classid == TableSpaceRelationId)
+
+					/*
+					 * Lock tablespaces and subscriptions before updating
+					 * their catalog tuple, and skip them if they were dropped
+					 * or given to another owner since the scan found them.  A
+					 * lock stronger than AccessShareLock could deadlock with
+					 * the subscription's apply worker.
+					 */
+					if (sdepForm->classid == TableSpaceRelationId ||
+						sdepForm->classid == SubscriptionRelationId)
 					{
 						LockSharedObject(sdepForm->classid,
 										 sdepForm->objid, 0,
