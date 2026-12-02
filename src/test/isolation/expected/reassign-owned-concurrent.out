@@ -1,0 +1,206 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1_begin s1_drop s2_reassign s1_commit s2_owners
+step s1_begin: BEGIN;
+step s1_drop: DROP TABLE reassign_target;
+step s2_reassign: REASSIGN OWNED BY regress_reassign_old TO regress_reassign_new; <waiting ...>
+step s1_commit: COMMIT;
+step s2_reassign: <... completed>
+step s2_owners: 
+	SELECT relname, pg_get_userbyid(relowner) AS owner
+	FROM pg_class WHERE relname LIKE 'reassign_%' ORDER BY relname;
+
+relname       |owner               
+--------------+--------------------
+reassign_ctype|regress_reassign_new
+reassign_keep |regress_reassign_new
+(2 rows)
+
+
+starting permutation: s1_begin s1_alter s2_reassign s1_commit s2_owners
+step s1_begin: BEGIN;
+step s1_alter: ALTER TABLE reassign_target OWNER TO regress_reassign_other;
+step s2_reassign: REASSIGN OWNED BY regress_reassign_old TO regress_reassign_new; <waiting ...>
+step s1_commit: COMMIT;
+step s2_reassign: <... completed>
+step s2_owners: 
+	SELECT relname, pg_get_userbyid(relowner) AS owner
+	FROM pg_class WHERE relname LIKE 'reassign_%' ORDER BY relname;
+
+relname        |owner                 
+---------------+----------------------
+reassign_ctype |regress_reassign_new  
+reassign_keep  |regress_reassign_new  
+reassign_target|regress_reassign_other
+(3 rows)
+
+
+starting permutation: s1_begin s1_alter_type s2_reassign s1_commit s2_other_owners
+step s1_begin: BEGIN;
+step s1_alter_type: ALTER TYPE reassign_ctype OWNER TO regress_reassign_other;
+step s2_reassign: REASSIGN OWNED BY regress_reassign_old TO regress_reassign_new; <waiting ...>
+step s1_commit: COMMIT;
+step s2_reassign: <... completed>
+step s2_other_owners: 
+	SELECT 'type' AS kind, typname AS name, pg_get_userbyid(typowner) AS owner
+	FROM pg_type WHERE typname = 'reassign_ctype'
+	UNION ALL
+	SELECT 'function', proname, pg_get_userbyid(proowner)
+	FROM pg_proc WHERE proname = 'reassign_func'
+	ORDER BY 1;
+
+kind    |name          |owner                 
+--------+--------------+----------------------
+function|reassign_func |regress_reassign_new  
+type    |reassign_ctype|regress_reassign_other
+(2 rows)
+
+
+starting permutation: s1_begin s1_lock s2_reassign s3_alter_func s1_commit s2_other_owners
+step s1_begin: BEGIN;
+step s1_lock: LOCK TABLE reassign_keep;
+step s2_reassign: REASSIGN OWNED BY regress_reassign_old TO regress_reassign_new; <waiting ...>
+step s3_alter_func: ALTER FUNCTION reassign_func() OWNER TO regress_reassign_other;
+step s1_commit: COMMIT;
+step s2_reassign: <... completed>
+step s2_other_owners: 
+	SELECT 'type' AS kind, typname AS name, pg_get_userbyid(typowner) AS owner
+	FROM pg_type WHERE typname = 'reassign_ctype'
+	UNION ALL
+	SELECT 'function', proname, pg_get_userbyid(proowner)
+	FROM pg_proc WHERE proname = 'reassign_func'
+	ORDER BY 1;
+
+kind    |name          |owner                 
+--------+--------------+----------------------
+function|reassign_func |regress_reassign_other
+type    |reassign_ctype|regress_reassign_new  
+(2 rows)
+
+
+starting permutation: s1_begin s1_lock s2_reassign s3_alter_lo s3_alter_db s1_commit s2_shared_owners
+step s1_begin: BEGIN;
+step s1_lock: LOCK TABLE reassign_keep;
+step s2_reassign: REASSIGN OWNED BY regress_reassign_old TO regress_reassign_new; <waiting ...>
+step s3_alter_lo: ALTER LARGE OBJECT 424242 OWNER TO regress_reassign_other;
+step s3_alter_db: ALTER DATABASE regress_reassign_db OWNER TO regress_reassign_other;
+step s1_commit: COMMIT;
+step s2_reassign: <... completed>
+step s2_shared_owners: 
+	SELECT 'database' AS kind, pg_get_userbyid(datdba) AS owner
+	FROM pg_database WHERE datname = 'regress_reassign_db'
+	UNION ALL
+	SELECT 'large object', pg_get_userbyid(lomowner)
+	FROM pg_largeobject_metadata WHERE oid = 424242
+	UNION ALL
+	SELECT 'subscription', pg_get_userbyid(subowner)
+	FROM pg_subscription WHERE subname = 'regress_reassign_sub'
+	ORDER BY 1;
+
+kind        |owner                 
+------------+----------------------
+database    |regress_reassign_other
+large object|regress_reassign_other
+subscription|regress_reassign_new  
+(3 rows)
+
+
+starting permutation: s1_begin s1_lock s2_reassign s3_unlink_lo s1_commit s2_shared_owners
+step s1_begin: BEGIN;
+step s1_lock: LOCK TABLE reassign_keep;
+step s2_reassign: REASSIGN OWNED BY regress_reassign_old TO regress_reassign_new; <waiting ...>
+step s3_unlink_lo: SELECT lo_unlink(424242);
+lo_unlink
+---------
+        1
+(1 row)
+
+step s1_commit: COMMIT;
+step s2_reassign: <... completed>
+step s2_shared_owners: 
+	SELECT 'database' AS kind, pg_get_userbyid(datdba) AS owner
+	FROM pg_database WHERE datname = 'regress_reassign_db'
+	UNION ALL
+	SELECT 'large object', pg_get_userbyid(lomowner)
+	FROM pg_largeobject_metadata WHERE oid = 424242
+	UNION ALL
+	SELECT 'subscription', pg_get_userbyid(subowner)
+	FROM pg_subscription WHERE subname = 'regress_reassign_sub'
+	ORDER BY 1;
+
+kind        |owner               
+------------+--------------------
+database    |regress_reassign_new
+subscription|regress_reassign_new
+(2 rows)
+
+
+starting permutation: s1_begin s1_lock s2_reassign s3_alter_sub s1_commit s2_shared_owners
+step s1_begin: BEGIN;
+step s1_lock: LOCK TABLE reassign_keep;
+step s2_reassign: REASSIGN OWNED BY regress_reassign_old TO regress_reassign_new; <waiting ...>
+step s3_alter_sub: ALTER SUBSCRIPTION regress_reassign_sub OWNER TO regress_reassign_other;
+step s1_commit: COMMIT;
+step s2_reassign: <... completed>
+step s2_shared_owners: 
+	SELECT 'database' AS kind, pg_get_userbyid(datdba) AS owner
+	FROM pg_database WHERE datname = 'regress_reassign_db'
+	UNION ALL
+	SELECT 'large object', pg_get_userbyid(lomowner)
+	FROM pg_largeobject_metadata WHERE oid = 424242
+	UNION ALL
+	SELECT 'subscription', pg_get_userbyid(subowner)
+	FROM pg_subscription WHERE subname = 'regress_reassign_sub'
+	ORDER BY 1;
+
+kind        |owner                 
+------------+----------------------
+database    |regress_reassign_new  
+large object|regress_reassign_new  
+subscription|regress_reassign_other
+(3 rows)
+
+
+starting permutation: s1_begin s1_lock s2_reassign s3_begin s3_drop_sub s1_commit s3_commit s2_shared_owners
+step s1_begin: BEGIN;
+step s1_lock: LOCK TABLE reassign_keep;
+step s2_reassign: REASSIGN OWNED BY regress_reassign_old TO regress_reassign_new; <waiting ...>
+step s3_begin: BEGIN;
+step s3_drop_sub: DROP SUBSCRIPTION regress_reassign_sub;
+step s1_commit: COMMIT;
+step s3_commit: COMMIT;
+step s2_reassign: <... completed>
+step s2_shared_owners: 
+	SELECT 'database' AS kind, pg_get_userbyid(datdba) AS owner
+	FROM pg_database WHERE datname = 'regress_reassign_db'
+	UNION ALL
+	SELECT 'large object', pg_get_userbyid(lomowner)
+	FROM pg_largeobject_metadata WHERE oid = 424242
+	UNION ALL
+	SELECT 'subscription', pg_get_userbyid(subowner)
+	FROM pg_subscription WHERE subname = 'regress_reassign_sub'
+	ORDER BY 1;
+
+kind        |owner               
+------------+--------------------
+database    |regress_reassign_new
+large object|regress_reassign_new
+(2 rows)
+
+
+starting permutation: s1_begin s1_lock s2_reassign s3_alter_schema s1_commit s2_schema_owner
+step s1_begin: BEGIN;
+step s1_lock: LOCK TABLE reassign_keep;
+step s2_reassign: REASSIGN OWNED BY regress_reassign_old TO regress_reassign_new; <waiting ...>
+step s3_alter_schema: ALTER SCHEMA reassign_schema OWNER TO regress_reassign_other;
+step s1_commit: COMMIT;
+step s2_reassign: <... completed>
+step s2_schema_owner: 
+	SELECT nspname, pg_get_userbyid(nspowner) AS owner
+	FROM pg_namespace WHERE nspname = 'reassign_schema';
+
+nspname        |owner                 
+---------------+----------------------
+reassign_schema|regress_reassign_other
+(1 row)
+
