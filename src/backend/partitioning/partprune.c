@@ -682,9 +682,10 @@ make_partitionedrel_pruneinfo(PlannerInfo *root, RelOptInfo *parentrel,
 			 * relations that may be pruned during executor startup.
 			 *
 			 * Only leaf partitions with a valid subplan that are prunable
-			 * using initial pruning are added to prunableRelids. So
-			 * partitions without a subplan due to constraint exclusion will
-			 * remain in PlannedStmt.unprunableRelids.
+			 * using initial pruning are added to prunableRelids; see
+			 * add_prunable_leafparts(). So partitions without a subplan due
+			 * to constraint exclusion will remain in
+			 * PlannedStmt.unprunableRelids.
 			 */
 			if (subplanidx >= 0)
 			{
