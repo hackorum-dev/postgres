@@ -61,6 +61,7 @@
 #include "storage/lmgr.h"
 #include "utils/acl.h"
 #include "utils/fmgroids.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/syscache.h"
@@ -104,6 +105,7 @@ static void storeObjectDescription(StringInfo descs,
 								   ObjectAddress *object,
 								   SharedDependencyType deptype,
 								   int count);
+static bool shdepReassignOwned_NeedsRecheck(Oid classid);
 static void shdepReassignOwned_Owner(Form_pg_shdepend sdepForm,
 									 Oid oldrole, Oid newrole);
 static void shdepReassignOwned_InitAcl(Form_pg_shdepend sdepForm,
@@ -1656,6 +1658,40 @@ shdepReassignOwned(List *roleids, Oid newrole)
 							break;
 						}
 					}
+					else if (sdepForm->dbid == MyDatabaseId &&
+							 shdepReassignOwned_NeedsRecheck(sdepForm->classid))
+					{
+						Oid			relid = InvalidOid;
+
+						/*
+						 * Skip the object if it was dropped or given to
+						 * another owner since the scan found it.  Relations,
+						 * including that of a standalone composite type, are
+						 * locked first, as ATExecChangeOwner would do anyway.
+						 * Other objects are not locked, as a role may own too
+						 * many of them for the lock table.
+						 */
+						if (sdepForm->classid == RelationRelationId)
+							relid = sdepForm->objid;
+						else if (sdepForm->classid == TypeRelationId)
+							relid = get_typ_typrelid(sdepForm->objid);
+
+						if (OidIsValid(relid))
+							LockRelationOid(relid, AccessExclusiveLock);
+
+						/*
+						 * Process invalidations, as locking does, so that the
+						 * recheck sees changes committed by now.
+						 */
+						AcceptInvalidationMessages();
+
+						if (!systable_recheck_tuple(scan, tuple))
+						{
+							if (OidIsValid(relid))
+								UnlockRelationOid(relid, AccessExclusiveLock);
+							break;
+						}
+					}
 					shdepReassignOwned_Owner(sdepForm, roleid, newrole);
 					break;
 				case SHARED_DEPENDENCY_INITACL:
@@ -1687,6 +1723,32 @@ shdepReassignOwned(List *roleids, Oid newrole)
 }
 
 /*
+ * shdepReassignOwned_NeedsRecheck
+ *
+ * Return true if shdepReassignOwned must recheck the pg_shdepend entry of an
+ * object of this class before changing its owner.  That is the case for the
+ * classes of local objects that shdepReassignOwned_Owner does not pass to
+ * AlterObjectOwner_extended, which checks the current owner itself.
+ */
+static bool
+shdepReassignOwned_NeedsRecheck(Oid classid)
+{
+	switch (classid)
+	{
+		case RelationRelationId:
+		case TypeRelationId:
+		case NamespaceRelationId:
+		case ForeignServerRelationId:
+		case ForeignDataWrapperRelationId:
+		case EventTriggerRelationId:
+		case PublicationRelationId:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/*
  * shdepReassignOwned_Owner
  *
  * shdepReassignOwned's processing of SHARED_DEPENDENCY_OWNER entries
@@ -1701,7 +1763,11 @@ shdepReassignOwned_Owner(Form_pg_shdepend sdepForm, Oid oldrole, Oid newrole)
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied to change owner of database")));
 
-	/* Issue the appropriate ALTER OWNER call */
+	/*
+	 * Issue the appropriate ALTER OWNER call.  Classes of local objects not
+	 * handled by the generic path below must be listed in
+	 * shdepReassignOwned_NeedsRecheck().
+	 */
 	switch (sdepForm->classid)
 	{
 		case TypeRelationId:
