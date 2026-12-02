@@ -2045,6 +2045,24 @@ GetSnapshotDataReuse(Snapshot snapshot)
 		return false;
 
 	/*
+	 * Do not reuse a snapshot taken during recovery once recovery has ended.
+	 * During promotion, StartupXLOG() sets SharedRecoveryState to
+	 * RECOVERY_STATE_DONE before ShutdownRecoveryTransactionEnvironment()
+	 * calls ExpireAllKnownAssignedTransactionIds() to advance
+	 * xactCompletionCount.  In that window, a newly built snapshot reads
+	 * ProcArray while a cached pre-promotion snapshot still reflects
+	 * KnownAssignedXids, which can have an older xmin (violating
+	 * TransactionXmin <= RecentXmin) and leaves takenDuringRecovery stale.
+	 *
+	 * Since recovery cannot be re-entered, we only need to call
+	 * RecoveryInProgress() when the cached snapshot was taken during
+	 * recovery.
+	 */
+	if (unlikely(snapshot->takenDuringRecovery) && !RecoveryInProgress())
+		return false;
+	Assert(snapshot->takenDuringRecovery || !RecoveryInProgress());
+
+	/*
 	 * If the current xactCompletionCount is still the same as it was at the
 	 * time the snapshot was built, we can be sure that rebuilding the
 	 * contents of the snapshot the hard way would result in the same snapshot
