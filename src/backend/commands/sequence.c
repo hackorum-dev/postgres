@@ -43,6 +43,7 @@
 #include "storage/smgr.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/pg_lsn.h"
 #include "utils/resowner.h"
@@ -74,6 +75,8 @@ typedef struct SeqTableData
 	/* if last != cached, we have not used up all the cached values */
 	int64		increment;		/* copy of sequence's increment field */
 	/* note that increment is zero until we first do nextval_internal() */
+	LocalTransactionId checked_lxid; /* xact in which storage was last checked */
+	bool		is_local_temp;	/* this session's temporary sequence? */
 } SeqTableData;
 
 typedef SeqTableData *SeqTable;
@@ -90,6 +93,7 @@ static void fill_seq_with_data(Relation rel, HeapTuple tuple);
 static void fill_seq_fork_with_data(Relation rel, HeapTuple tuple, ForkNumber forkNum);
 static Relation lock_and_open_sequence(SeqTable seq);
 static void create_seq_hashtable(void);
+static void sequence_relcache_callback(Datum arg, Oid relid);
 static void init_sequence(Oid relid, SeqTable *p_elm, Relation *p_rel);
 static Form_pg_sequence_data read_seq_tuple(Relation rel,
 											Buffer *buf, HeapTuple seqdatatuple);
@@ -656,6 +660,42 @@ nextval_internal(Oid relid, bool check_permissions)
 	bool		cycle;
 	bool		logit = false;
 
+	/*
+	 * Once we have opened the sequence in this transaction, we can return
+	 * cached values without opening it again.  The lock is held until the
+	 * top-level transaction ends.  Relcache invalidation forces another
+	 * storage check, including after this session replaces the sequence's
+	 * storage or rolls back such a replacement.
+	 *
+	 * Permissions and execution restrictions must still be checked each time.
+	 * On a permissions failure, use the normal path to report the error.
+	 */
+	if (seqhashtab != NULL)
+	{
+		if (last_used_seq != NULL && last_used_seq->relid == relid)
+			elm = last_used_seq;
+		else
+			elm = (SeqTable) hash_search(seqhashtab, &relid, HASH_FIND, NULL);
+
+		if (elm != NULL &&
+			LocalTransactionIdIsValid(elm->checked_lxid) &&
+			elm->checked_lxid == MyProc->vxid.lxid &&
+			elm->last != elm->cached &&
+			(!check_permissions ||
+			 pg_class_aclcheck(relid, GetUserId(),
+							   ACL_USAGE | ACL_UPDATE) == ACLCHECK_OK))
+		{
+			Assert(elm->last_valid);
+			Assert(elm->increment != 0);
+			if (!elm->is_local_temp)
+				PreventCommandIfReadOnly("nextval()");
+			PreventCommandIfParallelMode("nextval()");
+			elm->last += elm->increment;
+			last_used_seq = elm;
+			return elm->last;
+		}
+	}
+
 	/* open and lock sequence */
 	init_sequence(relid, &elm, &seqrel);
 
@@ -1125,6 +1165,7 @@ lock_and_open_sequence(SeqTable seq)
 static void
 create_seq_hashtable(void)
 {
+	static bool callback_registered = false;
 	HASHCTL		ctl;
 
 	ctl.keysize = sizeof(Oid);
@@ -1132,6 +1173,38 @@ create_seq_hashtable(void)
 
 	seqhashtab = hash_create("Sequence values", 16, &ctl,
 							 HASH_ELEM | HASH_BLOBS);
+
+	if (!callback_registered)
+	{
+		CacheRegisterRelcacheCallback(sequence_relcache_callback, (Datum) 0);
+		callback_registered = true;
+	}
+}
+
+/*
+ * The next use must check for replaced storage, even if the sequence remains
+ * locked by this transaction.  A cache reset invalidates every entry.
+ */
+static void
+sequence_relcache_callback(Datum arg, Oid relid)
+{
+	HASH_SEQ_STATUS status;
+	SeqTable	elm;
+
+	if (seqhashtab == NULL)
+		return;
+
+	if (OidIsValid(relid))
+	{
+		elm = (SeqTable) hash_search(seqhashtab, &relid, HASH_FIND, NULL);
+		if (elm != NULL)
+			elm->checked_lxid = InvalidLocalTransactionId;
+		return;
+	}
+
+	hash_seq_init(&status, seqhashtab);
+	while ((elm = (SeqTable) hash_seq_search(&status)) != NULL)
+		elm->checked_lxid = InvalidLocalTransactionId;
 }
 
 /*
@@ -1166,6 +1239,7 @@ init_sequence(Oid relid, SeqTable *p_elm, Relation *p_rel)
 		elm->lxid = InvalidLocalTransactionId;
 		elm->last_valid = false;
 		elm->last = elm->cached = 0;
+		elm->checked_lxid = InvalidLocalTransactionId;
 	}
 
 	/*
@@ -1183,6 +1257,10 @@ init_sequence(Oid relid, SeqTable *p_elm, Relation *p_rel)
 		elm->filenumber = seqrel->rd_rel->relfilenode;
 		elm->cached = elm->last;
 	}
+
+	/* Mark checked only after opening has processed any invalidations. */
+	elm->checked_lxid = MyProc->vxid.lxid;
+	elm->is_local_temp = seqrel->rd_islocaltemp;
 
 	/* Return results */
 	*p_elm = elm;
