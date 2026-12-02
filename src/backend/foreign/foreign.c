@@ -25,6 +25,7 @@
 #include "optimizer/paths.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
+#include "utils/injection_point.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -188,6 +189,8 @@ GetForeignServerByName(const char *srvname, bool missing_ok)
 
 	if (!OidIsValid(serverid))
 		return NULL;
+
+	INJECTION_POINT("foreign-server-before-server-fetch", NULL);
 
 	return GetForeignServer(serverid);
 }

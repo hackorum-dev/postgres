@@ -1,0 +1,27 @@
+Parsed test spec with 2 sessions
+
+starting permutation: create_mapping drop_server wakeup s1_noop
+step create_mapping: SELECT mapping_race_sqlstate(); <waiting ...>
+step drop_server: DROP SERVER mapping_server CASCADE;
+step wakeup: 
+	RESET ROLE;
+	SELECT injection_points_detach('foreign-server-before-server-fetch');
+	SELECT injection_points_wakeup('foreign-server-before-server-fetch');
+
+injection_points_detach
+-----------------------
+                       
+(1 row)
+
+injection_points_wakeup
+-----------------------
+                       
+(1 row)
+
+step create_mapping: <... completed>
+mapping_race_sqlstate
+---------------------
+42704                
+(1 row)
+
+step s1_noop: 
