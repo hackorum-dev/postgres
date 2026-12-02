@@ -437,6 +437,8 @@ CheckpointerRequest
 CheckpointerShmemStruct
 ChecksumBarrierCondition
 ChecksumStateType
+ChildRinfoEntry
+ChildRinfoKey
 Chromosome
 CkptSortItem
 CkptTsStatus
@@ -3785,6 +3787,7 @@ fill_string_relopt
 finalize_primnode_context
 find_dependent_phvs_context
 find_expr_references_context
+find_used_appinfos_context
 fireRIRonSubLink_context
 fix_join_expr_context
 fix_scan_expr_context
