@@ -1140,6 +1140,61 @@ select '{"f2":["f3",1],"f4":{"f5":99,"f6":"stringy"}}'::json#>>array['f2','1'];
  1
 (1 row)
 
+-- negative subscripts count from the end of the selected array
+select '{"x":[1,2,3],"a":[7,8]}'::json #> '{a,-1}';
+ ?column? 
+----------
+ 8
+(1 row)
+
+select '{"x":[1],"a":[7,8,9]}'::json #> '{a,-1}';
+ ?column? 
+----------
+ 9
+(1 row)
+
+select '[[1,2],[3]]'::json #> '{1,-2}';
+ ?column? 
+----------
+ 
+(1 row)
+
+select '[1,2,3]'::json #> '{-1}';
+ ?column? 
+----------
+ 3
+(1 row)
+
+select '{"a":[1,2,3],"a":[7,8]}'::json #> '{a,-1}';
+ ?column? 
+----------
+ 8
+(1 row)
+
+select '{"x":[0,0,0,0,0,0,0],"a":[1,2,3],"a":[7,8]}'::json #> '{a,-3}';
+ ?column? 
+----------
+ 
+(1 row)
+
+select '{"a":{"b":1},"a":{"c":2}}'::json #> '{a,b}';
+ ?column? 
+----------
+ 
+(1 row)
+
+select '{"a":[{"b":1},{"b":2}]}'::json #> '{a,-1,b}';
+ ?column? 
+----------
+ 2
+(1 row)
+
+select '{"x":[1,2,3],"a":[7,8]}'::json #>> '{a,-1}';
+ ?column? 
+----------
+ 8
+(1 row)
+
 -- corner cases for same
 select '{"a": {"b":{"c": "foo"}}}'::json #> '{}';
          ?column?          
