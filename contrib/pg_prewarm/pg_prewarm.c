@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "access/relation.h"
+#include "catalog/dependency.h"
 #include "catalog/index.h"
 #include "fmgr.h"
 #include "miscadmin.h"
@@ -111,8 +112,8 @@ pg_prewarm(PG_FUNCTION_ARGS)
 	forkNumber = forkname_to_number(forkString);
 
 	/*
-	 * Open relation and check privileges.  If the relation is an index, we
-	 * must check the privileges on its parent table instead.
+	 * Open relation and check privileges.  If the relation is an index or
+	 * TOAST table, we must check the privileges on its parent table instead.
 	 */
 	relkind = get_rel_relkind(relOid);
 	if (relkind == RELKIND_INDEX ||
@@ -121,6 +122,14 @@ pg_prewarm(PG_FUNCTION_ARGS)
 		privOid = IndexGetRelation(relOid, true);
 
 		/* Lock table before index to avoid deadlock. */
+		if (OidIsValid(privOid))
+			LockRelationOid(privOid, AccessShareLock);
+	}
+	else if (relkind == RELKIND_TOASTVALUE)
+	{
+		privOid = ToastGetRelation(relOid);
+
+		/* Lock table before TOAST table to avoid deadlock. */
 		if (OidIsValid(privOid))
 			LockRelationOid(privOid, AccessShareLock);
 	}
@@ -135,16 +144,28 @@ pg_prewarm(PG_FUNCTION_ARGS)
 	 * with the wrong parent table OID, in which case we must ERROR.  It's
 	 * possible that such a race would change the outcome of
 	 * get_rel_relkind(), too, but the worst case scenario there is that we'll
-	 * check privileges on the index instead of its parent table, which isn't
-	 * too terrible.
+	 * check privileges on the index or TOAST table instead of its parent
+	 * table, which isn't too terrible.
 	 */
-	if (!OidIsValid(privOid) ||
-		(privOid != relOid &&
-		 privOid != IndexGetRelation(relOid, true)))
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_TABLE),
-				 errmsg("could not find parent table of index \"%s\"",
-						RelationGetRelationName(rel))));
+	if (relkind == RELKIND_INDEX ||
+		relkind == RELKIND_PARTITIONED_INDEX)
+	{
+		if (!OidIsValid(privOid) ||
+			privOid != IndexGetRelation(relOid, true))
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_TABLE),
+					 errmsg("could not find parent table of index \"%s\"",
+							RelationGetRelationName(rel))));
+	}
+	else if (relkind == RELKIND_TOASTVALUE)
+	{
+		if (!OidIsValid(privOid) ||
+			privOid != ToastGetRelation(relOid))
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_TABLE),
+					 errmsg("could not find parent table of TOAST table \"%s\"",
+							RelationGetRelationName(rel))));
+	}
 
 	aclresult = pg_class_aclcheck(privOid, GetUserId(), ACL_SELECT);
 	if (aclresult != ACLCHECK_OK)
