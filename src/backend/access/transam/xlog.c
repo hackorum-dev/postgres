@@ -698,8 +698,9 @@ static TimeLineID openLogTLI = 0;
 /*
  * Local copies of equivalent fields in the control file.  When running
  * crash recovery, LocalMinRecoveryPoint is set to InvalidXLogRecPtr as we
- * expect to replay all the WAL available, and updateMinRecoveryPoint is
- * switched to false to prevent any updates while replaying records.
+ * expect to replay all the WAL available, and the startup process switches
+ * updateMinRecoveryPoint to false to prevent any updates while replaying
+ * records.
  * Those values are kept consistent as long as crash recovery runs.
  */
 static XLogRecPtr LocalMinRecoveryPoint;
@@ -2803,10 +2804,29 @@ UpdateMinRecoveryPoint(XLogRecPtr lsn, bool force)
 	 * available is replayed in this case.  This also saves from extra locks
 	 * taken on the control file from the startup process.
 	 */
-	if (!XLogRecPtrIsValid(LocalMinRecoveryPoint) && InRecovery)
+	if (!XLogRecPtrIsValid(LocalMinRecoveryPoint))
 	{
-		updateMinRecoveryPoint = false;
-		return;
+		if (InRecovery)
+		{
+			updateMinRecoveryPoint = false;
+			return;
+		}
+
+		/*
+		 * Other processes, like the checkpointer and the bgwriter, can get
+		 * here while the startup process is still doing crash recovery. Don't
+		 * clear updateMinRecoveryPoint for them: if archive recovery was
+		 * requested, the startup process sets minRecoveryPoint when crash
+		 * recovery ends, and from then on this process has to advance it
+		 * before writing out pages.  Read it with a shared lock first, to
+		 * avoid an exclusive lock for every page written.
+		 */
+		LWLockAcquire(ControlFileLock, LW_SHARED);
+		LocalMinRecoveryPoint = ControlFile->minRecoveryPoint;
+		LWLockRelease(ControlFileLock);
+
+		if (!XLogRecPtrIsValid(LocalMinRecoveryPoint))
+			return;
 	}
 
 	LWLockAcquire(ControlFileLock, LW_EXCLUSIVE);
@@ -2814,9 +2834,8 @@ UpdateMinRecoveryPoint(XLogRecPtr lsn, bool force)
 	/* update local copy */
 	LocalMinRecoveryPoint = ControlFile->minRecoveryPoint;
 
-	if (!XLogRecPtrIsValid(LocalMinRecoveryPoint))
-		updateMinRecoveryPoint = false;
-	else if (force || LocalMinRecoveryPoint < lsn)
+	if (XLogRecPtrIsValid(LocalMinRecoveryPoint) &&
+		(force || LocalMinRecoveryPoint < lsn))
 	{
 		XLogRecPtr	newMinRecoveryPoint;
 		TimeLineID	newMinRecoveryPointTLI;
@@ -3267,13 +3286,14 @@ XLogNeedsFlush(XLogRecPtr record)
 		/*
 		 * Check minRecoveryPoint for any other process than the startup
 		 * process doing crash recovery, which should not update the control
-		 * file value if crash recovery is still running.
+		 * file value if crash recovery is still running.  Don't clear
+		 * updateMinRecoveryPoint here, see UpdateMinRecoveryPoint().
 		 */
 		if (!XLogRecPtrIsValid(LocalMinRecoveryPoint))
-			updateMinRecoveryPoint = false;
+			return false;
 
 		/* check again */
-		if (record <= LocalMinRecoveryPoint || !updateMinRecoveryPoint)
+		if (record <= LocalMinRecoveryPoint)
 			return false;
 		else
 			return true;
