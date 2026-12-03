@@ -840,7 +840,8 @@ CreateSubscription(ParseState *pstate, CreateSubscriptionStmt *stmt,
 
 		Assert(!stmt->conninfo);
 
-		server = GetForeignServerByName(stmt->servername, false);
+		server = GetForeignServerByNameLocked(stmt->servername,
+											AccessShareLock, false);
 		serverid = server->serverid;
 
 		/* check USAGE privileges on server */
@@ -2327,7 +2328,8 @@ AlterSubscription(ParseState *pstate, AlterSubscriptionStmt *stmt,
 				 * Check that the subscription owner has USAGE privileges on
 				 * the server.
 				 */
-				new_server = GetForeignServerByName(stmt->servername, false);
+				new_server = GetForeignServerByNameLocked(stmt->servername,
+												AccessShareLock, false);
 				aclresult = object_aclcheck(ForeignServerRelationId,
 											new_server->serverid,
 											form->subowner, ACL_USAGE);

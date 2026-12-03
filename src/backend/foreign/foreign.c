@@ -14,6 +14,7 @@
 
 #include "access/htup_details.h"
 #include "access/reloptions.h"
+#include "catalog/objectaddress.h"
 #include "catalog/pg_foreign_data_wrapper.h"
 #include "catalog/pg_foreign_server.h"
 #include "catalog/pg_foreign_table.h"
@@ -22,6 +23,7 @@
 #include "foreign/foreign.h"
 #include "funcapi.h"
 #include "miscadmin.h"
+#include "nodes/makefuncs.h"
 #include "optimizer/paths.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
@@ -190,6 +192,28 @@ GetForeignServerByName(const char *srvname, bool missing_ok)
 		return NULL;
 
 	return GetForeignServer(serverid);
+}
+
+/*
+ * GetForeignServerByNameLocked - look up a foreign server by name and lock it.
+ *
+ * The lock protects the server from concurrent deletion after resolving its
+ * name but before fetching its catalog tuple by OID.
+ */
+ForeignServer *
+GetForeignServerByNameLocked(const char *srvname, LOCKMODE lockmode,
+							 bool missing_ok)
+{
+	ObjectAddress address;
+
+	address = get_object_address(OBJECT_FOREIGN_SERVER,
+								  (Node *) makeString(pstrdup(srvname)),
+								  NULL, lockmode, missing_ok);
+
+	if (!OidIsValid(address.objectId))
+		return NULL;
+
+	return GetForeignServer(address.objectId);
 }
 
 

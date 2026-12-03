@@ -1226,7 +1226,8 @@ CreateUserMapping(CreateUserMappingStmt *stmt)
 		useId = get_rolespec_oid(stmt->user, false);
 
 	/* Check that the server exists. */
-	srv = GetForeignServerByName(stmt->servername, false);
+	srv = GetForeignServerByNameLocked(stmt->servername, AccessShareLock,
+									  false);
 
 	user_mapping_ddl_aclcheck(useId, srv->serverid, stmt->servername);
 
@@ -1349,7 +1350,8 @@ AlterUserMapping(AlterUserMappingStmt *stmt)
 	else
 		useId = get_rolespec_oid(stmt->user, false);
 
-	srv = GetForeignServerByName(stmt->servername, false);
+	srv = GetForeignServerByNameLocked(stmt->servername, AccessShareLock,
+								  false);
 
 	umId = GetSysCacheOid2(USERMAPPINGUSERSERVER, Anum_pg_user_mapping_oid,
 						   ObjectIdGetDatum(useId),
@@ -1452,7 +1454,8 @@ RemoveUserMapping(DropUserMappingStmt *stmt)
 		}
 	}
 
-	srv = GetForeignServerByName(stmt->servername, true);
+	srv = GetForeignServerByNameLocked(stmt->servername, AccessShareLock,
+								  true);
 
 	if (!srv)
 	{
@@ -1538,7 +1541,8 @@ CreateForeignTable(CreateForeignTableStmt *stmt, Oid relid)
 	 * Check that the foreign server exists and that we have USAGE on it. Also
 	 * get the actual FDW for option validation etc.
 	 */
-	server = GetForeignServerByName(stmt->servername, false);
+	server = GetForeignServerByNameLocked(stmt->servername, AccessShareLock,
+									  false);
 	aclresult = object_aclcheck(ForeignServerRelationId, server->serverid, ownerId, ACL_USAGE);
 	if (aclresult != ACLCHECK_OK)
 		aclcheck_error(aclresult, OBJECT_FOREIGN_SERVER, server->servername);
@@ -1597,7 +1601,8 @@ ImportForeignSchema(ImportForeignSchemaStmt *stmt)
 	ListCell   *lc;
 
 	/* Check that the foreign server exists and that we have USAGE on it */
-	server = GetForeignServerByName(stmt->server_name, false);
+	server = GetForeignServerByNameLocked(stmt->server_name, AccessShareLock,
+									  false);
 	aclresult = object_aclcheck(ForeignServerRelationId, server->serverid, GetUserId(), ACL_USAGE);
 	if (aclresult != ACLCHECK_OK)
 		aclcheck_error(aclresult, OBJECT_FOREIGN_SERVER, server->servername);

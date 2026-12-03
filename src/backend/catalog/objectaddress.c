@@ -1839,7 +1839,7 @@ get_object_address_usermapping(List *object, bool missing_ok)
 	}
 
 	/* Now look up the pg_user_mapping tuple */
-	server = GetForeignServerByName(servername, true);
+	server = GetForeignServerByNameLocked(servername, AccessShareLock, true);
 	if (!server)
 	{
 		if (!missing_ok)
