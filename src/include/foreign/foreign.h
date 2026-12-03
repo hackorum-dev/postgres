@@ -14,6 +14,7 @@
 #define FOREIGN_H
 
 #include "nodes/parsenodes.h"
+#include "storage/lockdefs.h"
 
 
 /* Helper for obtaining username for user mapping */
@@ -70,6 +71,9 @@ extern ForeignServer *GetForeignServerExtended(Oid serverid,
 											   uint16 flags);
 extern ForeignServer *GetForeignServerByName(const char *srvname,
 											 bool missing_ok);
+extern ForeignServer *GetForeignServerByNameLocked(const char *srvname,
+												   LOCKMODE lockmode,
+												   bool missing_ok);
 extern char *ForeignServerConnectionString(Oid userid,
 										   ForeignServer *server);
 extern UserMapping *GetUserMapping(Oid userid, Oid serverid);
