@@ -97,6 +97,7 @@ typedef struct GetState
 	bool	   *pathok;			/* is path matched to current depth? */
 	int		   *array_cur_index;	/* current element index at each path
 									 * level */
+	int		   *array_match_index;	/* subscript compared at this level */
 } GetState;
 
 /* state for json_array_length */
@@ -1122,7 +1123,10 @@ get_worker(text *json,
 	state->array_cur_index = palloc_array(int, npath);
 
 	if (npath > 0)
+	{
 		state->pathok[0] = true;
+		state->array_match_index = palloc_array(int, npath);
+	}
 
 	sem->semstate = state;
 
@@ -1208,6 +1212,11 @@ get_object_field_start(void *state, char *fname, bool isnull)
 	{
 		if (lex_level < _state->npath)
 		{
+			/* later duplicate overrides any earlier match */
+			_state->tresult = NULL;
+			_state->result_start = NULL;
+			_state->next_scalar = false;
+
 			/* if not at end of path just mark path ok */
 			_state->pathok[lex_level] = true;
 		}
@@ -1299,23 +1308,29 @@ get_array_start(void *state)
 
 	if (lex_level < _state->npath)
 	{
+		int			idx = _state->path_indexes[lex_level];
+
 		/* Initialize counting of elements in this array */
 		_state->array_cur_index[lex_level] = -1;
+		_state->array_match_index[lex_level] = idx;
 
-		/* INT_MIN value is reserved to represent invalid subscript */
-		if (_state->path_indexes[lex_level] < 0 &&
-			_state->path_indexes[lex_level] != INT_MIN)
+		/*
+		 * Count only an array the path has reached. Leave the subscript in
+		 * path_indexes, so the next array at this depth still sees it.
+		 */
+		if (_state->pathok[lex_level] &&
+			idx < 0 && idx != INT_MIN)
 		{
-			/* Negative subscript -- convert to positive-wise subscript */
 			JsonParseErrorType error;
 			int			nelements;
+			int			k = -idx;
 
 			error = json_count_array_elements(_state->lex, &nelements);
 			if (error != JSON_SUCCESS)
 				json_errsave_error(error, _state->lex, NULL);
 
-			if (-_state->path_indexes[lex_level] <= nelements)
-				_state->path_indexes[lex_level] += nelements;
+			if (k <= nelements)
+				_state->array_match_index[lex_level] = nelements - k;
 		}
 	}
 	else if (lex_level == 0 && _state->npath == 0)
@@ -1363,7 +1378,7 @@ get_array_element_start(void *state, bool isnull)
 	if (lex_level <= _state->npath &&
 		_state->pathok[lex_level - 1] &&
 		_state->path_indexes != NULL &&
-		_state->array_cur_index[lex_level - 1] == _state->path_indexes[lex_level - 1])
+		_state->array_cur_index[lex_level - 1] == _state->array_match_index[lex_level - 1])
 	{
 		if (lex_level < _state->npath)
 		{
@@ -1408,7 +1423,7 @@ get_array_element_end(void *state, bool isnull)
 	if (lex_level <= _state->npath &&
 		_state->pathok[lex_level - 1] &&
 		_state->path_indexes != NULL &&
-		_state->array_cur_index[lex_level - 1] == _state->path_indexes[lex_level - 1])
+		_state->array_cur_index[lex_level - 1] == _state->array_match_index[lex_level - 1])
 	{
 		if (lex_level < _state->npath)
 		{
