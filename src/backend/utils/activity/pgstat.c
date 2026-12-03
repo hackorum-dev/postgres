@@ -234,6 +234,9 @@ bool		pgstat_report_fixed = false;
 
 static MemoryContext pgStatPendingContext = NULL;
 
+/* See pgstat_internal.h */
+uint64		pgstat_function_discard_count = 0;
+
 /*
  * Backend local list of PgStat_EntryRef with unflushed pending stats.
  *
@@ -1371,6 +1374,10 @@ pgstat_delete_pending_entry(PgStat_EntryRef *entry_ref)
 
 	if (kind_info->delete_pending_cb)
 		kind_info->delete_pending_cb(entry_ref);
+
+	/* Let in-progress function calls know their pending entry may be gone */
+	if (kind == PGSTAT_KIND_FUNCTION)
+		pgstat_function_discard_count++;
 
 	pfree(pending_data);
 	entry_ref->pending = NULL;
