@@ -921,6 +921,13 @@ extern PGDLLIMPORT bool pgstat_report_fixed;
 /* Backend-local stats state */
 extern PGDLLIMPORT PgStat_LocalState pgStatLocal;
 
+/*
+ * Incremented whenever the pending stats of a function entry are freed, so
+ * that running function calls can tell their PgStat_FunctionCallUsage.fs may
+ * have become dangling.
+ */
+extern PGDLLIMPORT uint64 pgstat_function_discard_count;
+
 
 /*
  * Implementation of inline functions declared above.
