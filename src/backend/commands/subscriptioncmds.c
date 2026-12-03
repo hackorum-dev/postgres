@@ -786,7 +786,11 @@ CreateSubscription(ParseState *pstate, CreateSubscriptionStmt *stmt,
 
 	if (!IsSet(opts.specified_opts, SUBOPT_SLOT_NAME) &&
 		opts.slot_name == NULL)
+	{
+		/* The default slot name must be valid, like an explicit one */
+		ReplicationSlotValidateName(stmt->subname, false, ERROR);
 		opts.slot_name = stmt->subname;
+	}
 
 	/* The default for synchronous_commit of subscriptions is off. */
 	if (opts.synchronous_commit == NULL)
