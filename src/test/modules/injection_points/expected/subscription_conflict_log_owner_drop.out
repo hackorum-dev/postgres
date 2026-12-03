@@ -1,0 +1,21 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1_deadlock_timeout s1_quiet_notices s1_drop_subscription s2_deadlock_timeout s2_alter_owner s3_wakeup
+injection_points_attach
+-----------------------
+                       
+(1 row)
+
+step s1_deadlock_timeout: SET deadlock_timeout = '100ms';
+step s1_quiet_notices: SET client_min_messages = warning;
+step s1_drop_subscription: DROP SUBSCRIPTION regress_clt_drop_sub; <waiting ...>
+step s2_deadlock_timeout: SET deadlock_timeout = '100ms';
+step s2_alter_owner: ALTER SUBSCRIPTION regress_clt_drop_sub OWNER TO regress_clt_drop_new_owner;
+step s3_wakeup: SELECT injection_points_wakeup('subscription-conflict-log-drop-before-table-lock');
+injection_points_wakeup
+-----------------------
+                       
+(1 row)
+
+step s1_drop_subscription: <... completed>
+ERROR:  tuple concurrently updated

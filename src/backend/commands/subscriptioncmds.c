@@ -2900,6 +2900,7 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 	 * table, so do it before the non-transactional cleanup of origins and the
 	 * slot below.
 	 */
+	INJECTION_POINT("subscription-conflict-log-drop-before-table-lock", NULL);
 	drop_sub_conflict_log_table(subid, subname, subconflictlogrelid,
 								stmt->behavior, true);
 
