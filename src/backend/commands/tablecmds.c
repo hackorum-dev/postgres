@@ -16225,6 +16225,9 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 				{
 					char		relKind = get_rel_relkind(foundObject.objectId);
 
+					if (relKind == '\0')
+						break;
+
 					if (relKind == RELKIND_INDEX ||
 						relKind == RELKIND_PARTITIONED_INDEX)
 					{
@@ -16266,12 +16269,18 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 				 * AT_SetExpression.
 				 */
 				if (subtype == AT_AlterColumnType)
+				{
+					char	   *objdesc = getObjectDescription(&foundObject, true);
+
+					if (objdesc == NULL)
+						break;
+
 					ereport(ERROR,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							 errmsg("cannot alter type of a column used by a function or procedure"),
 							 errdetail("%s depends on column \"%s\".",
-									   getObjectDescription(&foundObject, false),
-									   colName)));
+									   objdesc, colName)));
+				}
 				break;
 
 			case RewriteRelationId:
@@ -16281,12 +16290,18 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 				 * function bodies.  FIXME someday.
 				 */
 				if (subtype == AT_AlterColumnType)
+				{
+					char	   *objdesc = getObjectDescription(&foundObject, true);
+
+					if (objdesc == NULL)
+						break;
+
 					ereport(ERROR,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							 errmsg("cannot alter type of a column used by a view or rule"),
 							 errdetail("%s depends on column \"%s\".",
-									   getObjectDescription(&foundObject, false),
-									   colName)));
+									   objdesc, colName)));
+				}
 				break;
 
 			case TriggerRelationId:
@@ -16379,12 +16394,18 @@ RememberAllDependentForRebuilding(AlteredTableInfo *tab, AlterTableType subtype,
 				 * clause.  Same issues as above.  FIXME someday.
 				 */
 				if (subtype == AT_AlterColumnType)
+				{
+					char	   *objdesc = getObjectDescription(&foundObject, true);
+
+					if (objdesc == NULL)
+						break;
+
 					ereport(ERROR,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							 errmsg("cannot alter type of a column used by a publication WHERE clause"),
 							 errdetail("%s depends on column \"%s\".",
-									   getObjectDescription(&foundObject, false),
-									   colName)));
+									   objdesc, colName)));
+				}
 				break;
 
 			default:
