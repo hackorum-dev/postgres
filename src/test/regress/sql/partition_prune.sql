@@ -1491,6 +1491,45 @@ explain (generic_plan, costs off) update part_abc set b = $2 where a = $1;
 deallocate update_part_abc;
 drop table part_abc_sub;
 
+-- Moving a row into a partition that is not among the remaining result
+-- relations when the first result relation has been pruned.  The partition
+-- must take its WITH CHECK OPTION, RETURNING and MERGE action lists from the
+-- first result relation that was not pruned, not from the pruned one.
+create table part_abc_3 (c bool, a int, b text);
+alter table part_abc attach partition part_abc_3 for values in (3);
+prepare update_part_abc_view_move (int, text) as
+update part_abc_view set a = 3, b = $2 where a = $1 returning *;
+-- Only part_abc_2 should be shown in the list of relations to be updated
+explain (costs off) execute update_part_abc_view_move (2, 'e');
+begin;
+execute update_part_abc_view_move (2, 'e');
+rollback;
+-- Should fail the check option
+execute update_part_abc_view_move (2, 'a');
+deallocate update_part_abc_view_move;
+prepare merge_part_abc_view_move (int, text) as
+merge into part_abc_view pt using (select $1 as a) s on pt.a = s.a
+when matched then update set a = 3, b = $2
+returning merge_action(), pt.*;
+begin;
+execute merge_part_abc_view_move (2, 'e');
+rollback;
+-- Should fail the check option
+execute merge_part_abc_view_move (2, 'a');
+deallocate merge_part_abc_view_move;
+prepare merge_part_abc_view_insert (int, text) as
+merge into part_abc_view pt using (select $1 as a, $2 as b) s
+on pt.a = s.a and pt.b = s.b
+when not matched then insert values (3, s.b, false)
+returning merge_action(), pt.*;
+begin;
+execute merge_part_abc_view_insert (2, 'e');
+rollback;
+-- Should fail the check option
+execute merge_part_abc_view_insert (2, 'a');
+deallocate merge_part_abc_view_insert;
+drop table part_abc_3;
+
 -- Runtime pruning on MERGE using a stable function
 create function stable_one() returns int as $$ begin return 1; end; $$ language plpgsql stable;
 explain (costs off)
