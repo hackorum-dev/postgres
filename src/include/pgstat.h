@@ -95,9 +95,18 @@ typedef struct PgStat_FunctionCounts
  */
 typedef struct PgStat_FunctionCallUsage
 {
-	/* Link to function's hashtable entry (must still be there at exit!) */
+	/*
+	 * Link to function's pending stats entry.  It can be freed while the
+	 * function is still running (e.g. the function's creation is rolled back
+	 * by a ROLLBACK issued from inside it), so pgstat_end_function_usage()
+	 * revalidates it when pgstat_function_discard_count has changed.
+	 */
 	/* NULL means we are not tracking the current function call */
 	PgStat_FunctionCounts *fs;
+	/* Function OID, used to revalidate fs at function exit */
+	Oid			fn_oid;
+	/* pgstat_function_discard_count as of function start */
+	uint64		discard_count;
 	/* Total time previously charged to function, as of function start */
 	instr_time	save_f_total_time;
 	/* Backend-wide total time as of function start */
