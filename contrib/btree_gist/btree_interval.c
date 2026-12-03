@@ -6,6 +6,7 @@
 #include "btree_gist.h"
 #include "btree_utils_num.h"
 #include "common/int.h"
+#include "common/int128.h"
 #include "utils/fmgrprotos.h"
 #include "utils/rel.h"
 #include "utils/sortsupport.h"
@@ -174,7 +175,77 @@ interval_dist(PG_FUNCTION_ARGS)
 		pg_sub_s32_overflow(a->day, b->day, &result->day) ||
 		pg_sub_s64_overflow(a->time, b->time, &result->time) ||
 		INTERVAL_NOT_FINITE(result))
-		INTERVAL_NOEND(result);
+	{
+		/*
+		 * A field overflowed, but the inputs can still be close together,
+		 * since the fields may have opposite signs.  Compute the difference
+		 * in the linear form that interval comparison uses (a month is 30
+		 * days, a day is 24 hours), and return it as a pure time interval if
+		 * it fits, else spread over the day and month fields.  Only if even
+		 * that doesn't fit is the distance +Infinity.  The span is not
+		 * negative, since a >= b.
+		 */
+		INT128		span = int64_to_int128(a->time);
+		int32		usecs;
+		int32		secs;
+		int32		days;
+		int64		months;
+
+		int128_add_int64_mul_int64(&span,
+								   a->month * INT64CONST(30) + a->day,
+								   USECS_PER_DAY);
+		int128_sub_int64(&span, b->time);
+		int128_sub_int64_mul_int64(&span,
+								   b->month * INT64CONST(30) + b->day,
+								   USECS_PER_DAY);
+
+		result->month = 0;
+		result->day = 0;
+		if (int128_compare(span, int64_to_int128(PG_INT64_MAX)) < 0)
+			result->time = int128_to_int64(span);
+		else
+		{
+			int128_div_mod_int32(&span, USECS_PER_SEC, &usecs);
+			int128_div_mod_int32(&span, SECS_PER_DAY, &secs);
+			int128_div_mod_int32(&span, DAYS_PER_MONTH, &days);
+
+			/*
+			 * span is now in months.  Fill the month field first and let any
+			 * excess spill into the day and then the time field, so that we
+			 * return +Infinity only for a span beyond every finite interval.
+			 * Otherwise a smaller span could come out as +Infinity while a
+			 * larger one, computed above without overflow, stays finite, and
+			 * the index order would no longer agree with this operator.
+			 */
+			months = int128_to_int64(span);
+			if (months <= PG_INT32_MAX)
+			{
+				result->month = (int32) months;
+				result->day = days;
+				result->time = secs * USECS_PER_SEC + usecs;
+			}
+			else
+			{
+				int64		xdays = (months - PG_INT32_MAX) * DAYS_PER_MONTH + days;
+				int64		xtime;
+
+				result->month = PG_INT32_MAX;
+				if (xdays <= PG_INT32_MAX)
+				{
+					result->day = (int32) xdays;
+					result->time = secs * USECS_PER_SEC + usecs;
+				}
+				else if (pg_mul_s64_overflow(xdays - PG_INT32_MAX, USECS_PER_DAY, &xtime) ||
+						 pg_add_s64_overflow(xtime, secs * USECS_PER_SEC + usecs, &xtime))
+					INTERVAL_NOEND(result);
+				else
+				{
+					result->day = PG_INT32_MAX;
+					result->time = xtime;
+				}
+			}
+		}
+	}
 
 	PG_RETURN_INTERVAL_P(result);
 }
