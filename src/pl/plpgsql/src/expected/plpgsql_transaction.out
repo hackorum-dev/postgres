@@ -739,3 +739,30 @@ SELECT * FROM test1;
 DROP TABLE test1;
 DROP TABLE test2;
 DROP TABLE test3;
+-- ROLLBACK undoing the CREATE of the procedure that is still running must not
+-- leave function-stats counters pointing at freed memory
+SET track_functions = 'pl';
+CREATE PROCEDURE transaction_test_stats_outer() LANGUAGE plpgsql AS $outer$
+BEGIN
+    EXECUTE $create$
+        CREATE PROCEDURE pg_temp.transaction_test_stats_inner() LANGUAGE plpgsql AS $body$
+        BEGIN
+            ROLLBACK;
+        END
+        $body$
+    $create$;
+    CALL pg_temp.transaction_test_stats_inner();
+END
+$outer$;
+CREATE PROCEDURE transaction_test_stats_q1() LANGUAGE plpgsql AS $$ BEGIN NULL; END $$;
+CREATE PROCEDURE transaction_test_stats_q2() LANGUAGE plpgsql AS $$ BEGIN NULL; END $$;
+CREATE PROCEDURE transaction_test_stats_q3() LANGUAGE plpgsql AS $$ BEGIN NULL; END $$;
+CALL transaction_test_stats_outer();
+CALL transaction_test_stats_q1();
+CALL transaction_test_stats_q2();
+CALL transaction_test_stats_q3();
+RESET track_functions;
+DROP PROCEDURE transaction_test_stats_outer();
+DROP PROCEDURE transaction_test_stats_q1();
+DROP PROCEDURE transaction_test_stats_q2();
+DROP PROCEDURE transaction_test_stats_q3();

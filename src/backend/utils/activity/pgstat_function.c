@@ -122,6 +122,8 @@ pgstat_init_function_usage(FunctionCallInfo fcinfo,
 	pending = entry_ref->pending;
 
 	fcu->fs = pending;
+	fcu->fn_oid = fcinfo->flinfo->fn_oid;
+	fcu->discard_count = pgstat_function_discard_count;
 
 	/* save stats for this function, later used to compensate for recursion */
 	fcu->save_f_total_time = pending->total_time;
@@ -166,6 +168,23 @@ pgstat_end_function_usage(PgStat_FunctionCallUsage *fcu, bool finalize)
 
 	/* update backend-wide total time */
 	INSTR_TIME_ADD(total_func_time, self);
+
+	/*
+	 * The pending entry may have been freed while the function was running,
+	 * e.g. when the function itself issued a ROLLBACK that undid its own
+	 * creation, which drops its stats entry.  Writing to the stale pointer
+	 * would corrupt memory, so look the entry up again and skip the update
+	 * unless it is still the same one.
+	 */
+	if (fcu->discard_count != pgstat_function_discard_count)
+	{
+		PgStat_EntryRef *entry_ref;
+
+		entry_ref = pgstat_get_entry_ref(PGSTAT_KIND_FUNCTION, MyDatabaseId,
+										 fcu->fn_oid, false, NULL);
+		if (entry_ref == NULL || entry_ref->pending != (void *) fs)
+			return;
+	}
 
 	/*
 	 * Compute the new total_time as the total elapsed time added to the
