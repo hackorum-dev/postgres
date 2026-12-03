@@ -2849,11 +2849,6 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 	ObjectAddressSet(myself, SubscriptionRelationId, subid);
 	EventTriggerSQLDropAddObject(&myself, true, true);
 
-	/* Remove the tuple from catalog. */
-	CatalogTupleDelete(rel, &tup->t_self);
-
-	ReleaseSysCache(tup);
-
 	/*
 	 * Stop all the subscription workers immediately.
 	 *
@@ -2907,6 +2902,15 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 	 */
 	drop_sub_conflict_log_table(subid, subname, subconflictlogrelid,
 								stmt->behavior, true);
+
+	/*
+	 * Delete the catalog tuple only after dropping the conflict log table.
+	 * This keeps the lock order consistent with ALTER SUBSCRIPTION ... OWNER,
+	 * which locks the table before updating the tuple. Use the original tuple
+	 * so a concurrent update invalidating our cleanup decisions causes an error.
+	 */
+	CatalogTupleDelete(rel, &tup->t_self);
+	ReleaseSysCache(tup);
 
 	/*
 	 * Remove the no-longer-useful entry in the launcher's table of apply
