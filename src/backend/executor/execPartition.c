@@ -578,15 +578,20 @@ ExecInitPartitionInfo(ModifyTableState *mtstate, EState *estate,
 				list_length(node->resultRelations)));
 
 		/*
-		 * Use the WCO list of the first plan as a reference to calculate
-		 * attno's for the WCO list of this partition.  In the INSERT case,
-		 * that refers to the root partitioned table, whereas in the UPDATE
-		 * tuple routing case, that refers to the first partition in the
-		 * mtstate->resultRelInfo array.  In any case, both that relation and
-		 * this partition should have the same columns, so we should be able
-		 * to map attributes successfully.
+		 * Use the WCO list of the first result relation in the
+		 * mtstate->resultRelInfo array as a reference to calculate attno's
+		 * for the WCO list of this partition.  In the INSERT case, that is
+		 * the root partitioned table, whereas in the UPDATE/MERGE tuple
+		 * routing case, that is the first partition that was not pruned.  In
+		 * any case, both that relation and this partition should have the
+		 * same columns, so we should be able to map attributes successfully.
+		 *
+		 * Note that we must not use linitial(node->withCheckOptionLists)
+		 * here, if initial pruning removed the first result relation, that
+		 * list belongs to a relation other than firstVarno, so its Vars
+		 * would not be translated below.
 		 */
-		wcoList = linitial(node->withCheckOptionLists);
+		wcoList = mtstate->resultRelInfo[0].ri_WithCheckOptions;
 
 		/*
 		 * Convert Vars in it to contain this partition's attribute numbers.
@@ -641,12 +646,12 @@ ExecInitPartitionInfo(ModifyTableState *mtstate, EState *estate,
 				list_length(node->resultRelations)));
 
 		/*
-		 * Use the RETURNING list of the first plan as a reference to
-		 * calculate attno's for the RETURNING list of this partition.  See
-		 * the comment above for WCO lists for more details on why this is
-		 * okay.
+		 * Use the RETURNING list of the first result relation in the
+		 * mtstate->resultRelInfo array as a reference to calculate attno's
+		 * for the RETURNING list of this partition.  See the comment above
+		 * for WCO lists for more details on why this is okay.
 		 */
-		returningList = linitial(node->returningLists);
+		returningList = mtstate->resultRelInfo[0].ri_returningList;
 
 		/*
 		 * Convert Vars in it to contain this partition's attribute numbers.
@@ -990,14 +995,18 @@ ExecInitPartitionInfo(ModifyTableState *mtstate, EState *estate,
 	 * Initialize information about this partition that's needed to handle
 	 * MERGE.  We take the "first" result relation's mergeActionList as
 	 * reference and make copy for this relation, converting stuff that
-	 * references attribute numbers to match this relation's.
+	 * references attribute numbers to match this relation's.  As for the WCO
+	 * and RETURNING lists above, the "first" result relation is the first one
+	 * in the mtstate->resultRelInfo array, so use the lists in
+	 * mtstate->mt_mergeActionLists and mtstate->mt_mergeJoinConditions, from
+	 * which ExecInitModifyTable() has removed those of the pruned relations.
 	 *
 	 * This duplicates much of the logic in ExecInitMerge(), so if something
 	 * changes there, look here too.
 	 */
 	if (node && node->operation == CMD_MERGE)
 	{
-		List	   *firstMergeActionList = linitial(node->mergeActionLists);
+		List	   *firstMergeActionList = linitial(mtstate->mt_mergeActionLists);
 		ListCell   *lc;
 		ExprContext *econtext = mtstate->ps.ps_ExprContext;
 		Node	   *joinCondition;
@@ -1013,7 +1022,7 @@ ExecInitPartitionInfo(ModifyTableState *mtstate, EState *estate,
 
 		/* Initialize state for join condition checking. */
 		joinCondition =
-			map_variable_attnos(linitial(node->mergeJoinConditions),
+			map_variable_attnos(linitial(mtstate->mt_mergeJoinConditions),
 								firstVarno, 0,
 								part_attmap,
 								RelationGetForm(partrel)->reltype,
