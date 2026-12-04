@@ -576,7 +576,27 @@ TRUNCATE TABLE :conflict_log_table;
 DELETE FROM :conflict_log_table;
 SELECT COUNT(*) FROM :conflict_log_table;
 
+-- Grant a privilege to the new owner first to verify its ACL dependency on
+-- the conflict log table is removed when ownership changes, and verify
+-- REASSIGN OWNED BY handles conflict log tables through the subscription
+-- rather than a separate table owner entry.
+GRANT DELETE ON :conflict_log_table TO regress_subscription_user_dummy;
+
 RESET ROLE;
+
+REASSIGN OWNED BY regress_subscription_user2 TO regress_subscription_user_dummy;
+SELECT s.subowner::regrole, c.relowner::regrole,
+       (SELECT count(*) FROM pg_catalog.pg_shdepend d
+        WHERE d.classid = 'pg_catalog.pg_class'::regclass
+          AND d.objid = c.oid) AS clt_shdeps
+FROM pg_catalog.pg_subscription s
+JOIN pg_catalog.pg_class c ON c.oid = s.subconflictlogrelid
+WHERE s.subname = 'regress_conflict_test1';
+
+-- Verify DROP OWNED BY (even with CASCADE) skips subscriptions and their
+-- conflict log tables rather than failing to drop the table directly.
+DROP OWNED BY regress_subscription_user_dummy CASCADE;
+SELECT COUNT(*) FROM :conflict_log_table;
 
 -- Restore the original subscription owner.
 ALTER SUBSCRIPTION regress_conflict_test1 OWNER TO regress_subscription_user;
