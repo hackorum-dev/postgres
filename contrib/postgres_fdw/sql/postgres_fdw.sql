@@ -1261,6 +1261,28 @@ explain (verbose, costs off)
 select c2, rank('10'::varchar) within group (order by c6), percentile_cont(c2/10::numeric) within group (order by c1) from ft1 where c2 < 10 group by c2 having percentile_cont(c2/10::numeric) within group (order by c1) < 500 order by c2;
 select c2, rank('10'::varchar) within group (order by c6), percentile_cont(c2/10::numeric) within group (order by c1) from ft1 where c2 < 10 group by c2 having percentile_cont(c2/10::numeric) within group (order by c1) < 500 order by c2;
 
+-- Direct arguments of an ordered-set aggregate must be checked for
+-- shippability, just like the aggregated arguments.  A local-only function
+-- there must keep the aggregate from being pushed down.  (percentile_disc is
+-- used because it returns an input value, so the output does not depend on
+-- floating-point rounding.)
+create function f_dirarg_local(numeric) returns numeric
+  language plpgsql immutable as $$ begin return $1; end $$;
+explain (verbose, costs off)
+select c2, percentile_disc(f_dirarg_local(c2/10::numeric)) within group (order by c1) from ft1 where c2 < 10 group by c2 order by c2;
+select c2, percentile_disc(f_dirarg_local(c2/10::numeric)) within group (order by c1) from ft1 where c2 < 10 group by c2 order by c2;
+-- A function from a shippable extension in a direct argument is still pushed
+-- down.
+create function f_dirarg_ext(numeric) returns numeric
+  language plpgsql immutable as $$ begin return $1; end $$;
+alter extension postgres_fdw add function f_dirarg_ext(numeric);
+explain (verbose, costs off)
+select c2, percentile_disc(f_dirarg_ext(c2/10::numeric)) within group (order by c1) from ft1 where c2 < 10 group by c2 order by c2;
+select c2, percentile_disc(f_dirarg_ext(c2/10::numeric)) within group (order by c1) from ft1 where c2 < 10 group by c2 order by c2;
+alter extension postgres_fdw drop function f_dirarg_ext(numeric);
+drop function f_dirarg_ext(numeric);
+drop function f_dirarg_local(numeric);
+
 -- Using multiple arguments within aggregates
 explain (verbose, costs off)
 select c1, rank(c1, c2) within group (order by c1, c2) from ft1 group by c1, c2 having c1 = 6 order by 1;
