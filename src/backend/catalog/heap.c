@@ -1554,8 +1554,17 @@ heap_create_with_catalog(const char *relname,
 			case RELKIND_MATVIEW:
 			case RELKIND_FOREIGN_TABLE:
 			case RELKIND_PARTITIONED_TABLE:
-				relacl = get_user_default_acl(OBJECT_TABLE, ownerid,
-											  relnamespace);
+
+				/*
+				 * Conflict log tables, like TOAST tables, never get default
+				 * ACL entries, even when restored via CREATE TABLE during
+				 * binary upgrade.
+				 */
+				if (IsConflictLogTableNamespace(relnamespace))
+					relacl = NULL;
+				else
+					relacl = get_user_default_acl(OBJECT_TABLE, ownerid,
+												  relnamespace);
 				break;
 			case RELKIND_SEQUENCE:
 				relacl = get_user_default_acl(OBJECT_SEQUENCE, ownerid,
@@ -1729,17 +1738,18 @@ heap_create_with_catalog(const char *relname,
 	 * dependencies for any roles mentioned in the default ACL.
 	 *
 	 * For composite types, these dependencies are tracked for the pg_type
-	 * entry, so we needn't record them here.  Likewise, TOAST tables don't
-	 * need a namespace dependency (they live in a pinned namespace) nor an
-	 * owner dependency (they depend indirectly through the parent table), nor
-	 * should they have any ACL entries.  The same applies for extension
-	 * dependencies.
+	 * entry, so we needn't record them here. Likewise, TOAST tables and
+	 * conflict log tables don't need a namespace dependency (they live in
+	 * pinned namespaces) nor an owner dependency (they depend indirectly
+	 * through the parent table or owning subscription), nor should they have
+	 * any initial ACL entries. The same applies for extension dependencies.
 	 *
 	 * Also, skip this in bootstrap mode, since we don't make dependencies
 	 * while bootstrapping.
 	 */
 	if (relkind != RELKIND_COMPOSITE_TYPE &&
 		relkind != RELKIND_TOASTVALUE &&
+		!IsConflictLogTableNamespace(relnamespace) &&
 		!IsBootstrapProcessingMode())
 	{
 		ObjectAddress myself,
