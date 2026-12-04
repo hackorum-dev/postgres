@@ -750,6 +750,8 @@ static ObjectAddress ATExecAttachPartition(List **wqueue, Relation rel,
 										   PartitionCmd *cmd,
 										   AlterTableUtilityContext *context);
 static void AttachPartitionEnsureIndexes(List **wqueue, Relation rel, Relation attachrel);
+static void AttachPartitionPropagateIdentity(Relation rel, Relation attachrel,
+											 List *attachrel_children);
 static void QueuePartitionConstraintValidation(List **wqueue, Relation scanrel,
 											   List *partConstraint,
 											   bool validate_default);
@@ -21947,6 +21949,13 @@ ATExecAttachPartition(List **wqueue, Relation rel, PartitionCmd *cmd,
 	/* OK to create inheritance.  Rest of the checks performed there */
 	CreateInheritance(attachrel, rel, true);
 
+	/*
+	 * If the partition being attached is itself partitioned, its partitions
+	 * must inherit the identity property as well.
+	 */
+	if (attachrel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+		AttachPartitionPropagateIdentity(rel, attachrel, attachrel_children);
+
 	/* Update the pg_class entry. */
 	StorePartitionBound(attachrel, rel, cmd->bound);
 
@@ -22059,6 +22068,77 @@ ATExecAttachPartition(List **wqueue, Relation rel, PartitionCmd *cmd,
 	table_close(attachrel, NoLock);
 
 	return address;
+}
+
+/*
+ * AttachPartitionPropagateIdentity
+ *		subroutine for ATExecAttachPartition to propagate the identity
+ *		property to the partitions of the relation being attached
+ *
+ * CreateInheritance() makes the attached relation inherit the parent's
+ * identity columns.  Its partitions must inherit them as well, given that
+ * detach drops the identity property from the whole partition hierarchy.
+ * attachrel_children must be the list returned by find_all_inheritors() for
+ * attachrel; locks on all those relations are already held.
+ */
+static void
+AttachPartitionPropagateIdentity(Relation rel, Relation attachrel,
+								 List *attachrel_children)
+{
+	Relation	attrrel;
+	TupleDesc	parent_desc;
+	ListCell   *cell;
+
+	attrrel = table_open(AttributeRelationId, RowExclusiveLock);
+	parent_desc = RelationGetDescr(rel);
+
+	foreach(cell, attachrel_children)
+	{
+		Oid			childrelid = lfirst_oid(cell);
+		Relation	childrel;
+
+		/* The list includes attachrel itself, which is already done. */
+		if (childrelid == RelationGetRelid(attachrel))
+			continue;
+
+		childrel = table_open(childrelid, NoLock);
+
+		for (AttrNumber parent_attno = 1; parent_attno <= parent_desc->natts; parent_attno++)
+		{
+			Form_pg_attribute parent_att = TupleDescAttr(parent_desc, parent_attno - 1);
+			HeapTuple	tuple;
+			Form_pg_attribute child_att;
+
+			/* Ignore dropped columns in the parent, and non-identity ones. */
+			if (parent_att->attisdropped || parent_att->attidentity == '\0')
+				continue;
+
+			/* Find same column in child (matching on column name). */
+			tuple = SearchSysCacheCopyAttName(childrelid,
+											  NameStr(parent_att->attname));
+			if (!HeapTupleIsValid(tuple))
+				elog(ERROR, "cache lookup failed for attribute \"%s\" of relation %u",
+					 NameStr(parent_att->attname), childrelid);
+			child_att = (Form_pg_attribute) GETSTRUCT(tuple);
+
+			/* Identity columns must be NOT NULL. */
+			if (!child_att->attnotnull)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("column \"%s\" in child table \"%s\" must be marked NOT NULL",
+								NameStr(parent_att->attname),
+								RelationGetRelationName(childrel))));
+
+			child_att->attidentity = parent_att->attidentity;
+			CatalogTupleUpdate(attrrel, &tuple->t_self, tuple);
+			heap_freetuple(tuple);
+		}
+
+		/* keep our lock until commit */
+		table_close(childrel, NoLock);
+	}
+
+	table_close(attrrel, RowExclusiveLock);
 }
 
 /*
