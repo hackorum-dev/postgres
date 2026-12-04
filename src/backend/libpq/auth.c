@@ -302,9 +302,18 @@ auth_failed(Port *port, int elevel, int status, const char *logdetail)
 			break;
 	}
 
-	cdetail = psprintf(_("Connection matched file \"%s\" line %d: \"%s\""),
-					   port->hba->sourcefile, port->hba->linenumber,
-					   port->hba->rawline);
+	/*
+	 * A matched LDAP line carrying ldapbindpasswd would put a plaintext
+	 * credential in the server log, so report only its file and line number.
+	 * Other lines are reported verbatim.
+	 */
+	if (port->hba->auth_method == uaLDAP && port->hba->ldapbindpasswd != NULL)
+		cdetail = psprintf(_("Connection matched file \"%s\" line %d"),
+						   port->hba->sourcefile, port->hba->linenumber);
+	else
+		cdetail = psprintf(_("Connection matched file \"%s\" line %d: \"%s\""),
+						   port->hba->sourcefile, port->hba->linenumber,
+						   port->hba->rawline);
 	if (logdetail)
 		logdetail = psprintf("%s\n%s", logdetail, cdetail);
 	else
