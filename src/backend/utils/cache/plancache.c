@@ -68,6 +68,7 @@
 #include "parser/analyze.h"
 #include "rewrite/rewriteHandler.h"
 #include "storage/lmgr.h"
+#include "storage/sinval.h"
 #include "tcop/pquery.h"
 #include "tcop/utility.h"
 #include "utils/acl.h"
@@ -1049,6 +1050,7 @@ BuildCachedPlan(CachedPlanSource *plansource, List *qlist,
 	List	   *plist;
 	bool		snapshot_set;
 	bool		is_transient;
+	uint64		inval_count;
 	MemoryContext plan_context;
 	MemoryContext oldcxt = CurrentMemoryContext;
 	ListCell   *lc;
@@ -1095,8 +1097,11 @@ BuildCachedPlan(CachedPlanSource *plansource, List *qlist,
 	}
 
 	/*
-	 * Generate the plan.
+	 * Generate the plan.  Remember the sinval message count first, so we can
+	 * tell below whether any invalidation messages were processed while
+	 * planning.
 	 */
+	inval_count = SharedInvalidMessageCounter;
 	plist = pg_plan_queries(qlist, plansource->query_string,
 							plansource->cursor_options, boundParams);
 
@@ -1165,7 +1170,15 @@ BuildCachedPlan(CachedPlanSource *plansource, List *qlist,
 	plan->context = plan_context;
 	plan->is_oneshot = plansource->is_oneshot;
 	plan->is_saved = false;
-	plan->is_valid = true;
+
+	/*
+	 * If invalidation messages were processed while planning, the callbacks
+	 * could not check this plan's planner-added dependencies, since it is not
+	 * linked into the plansource yet.  We can't tell whether a message
+	 * mattered, so mark the plan invalid.  The caller may still use it once,
+	 * but the next GetCachedPlan call will replan.
+	 */
+	plan->is_valid = (inval_count == SharedInvalidMessageCounter);
 
 	/* assign generation number to new plan */
 	plan->generation = ++(plansource->generation);
@@ -1494,10 +1507,17 @@ CachedPlanAllowsSimpleValidityCheck(CachedPlanSource *plansource,
 	 */
 	Assert(plansource->magic == CACHEDPLANSOURCE_MAGIC);
 	Assert(plan->magic == CACHEDPLAN_MAGIC);
-	Assert(plan->is_valid);
 	Assert(plan == plansource->gplan);
 	Assert(plansource->search_path != NULL);
 	Assert(SearchPathMatchesCurrentEnvironment(plansource->search_path));
+
+	/*
+	 * BuildCachedPlan can return a plan that is already marked invalid, if
+	 * invalidation messages arrived while it was planning.  Such a plan must
+	 * not be re-used, so decline.
+	 */
+	if (!plan->is_valid)
+		return false;
 
 	/* We don't support oneshot plans here. */
 	if (plansource->is_oneshot)
