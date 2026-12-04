@@ -4827,20 +4827,20 @@ do_numeric_accum(NumericAggState *state, Numeric newval)
 	NumericVar	X2;
 	MemoryContext old_context;
 
+	/* load processed number in short-lived context */
+	init_var_from_num(newval, &X);
+
 	/* Count NaN/infinity inputs separately from all else */
-	if (NUMERIC_IS_SPECIAL(newval))
+	if (X.sign == NUMERIC_NAN || X.sign == NUMERIC_PINF || X.sign == NUMERIC_NINF)
 	{
-		if (NUMERIC_IS_PINF(newval))
+		if (X.sign == NUMERIC_PINF)
 			state->pInfcount++;
-		else if (NUMERIC_IS_NINF(newval))
+		else if (X.sign == NUMERIC_NINF)
 			state->nInfcount++;
 		else
 			state->NaNcount++;
 		return;
-	}
-
-	/* load processed number in short-lived context */
-	init_var_from_num(newval, &X);
+ 	}
 
 	/*
 	 * Track the highest input dscale that we've seen, to support inverse
@@ -4897,20 +4897,20 @@ do_numeric_discard(NumericAggState *state, Numeric newval)
 	NumericVar	X2;
 	MemoryContext old_context;
 
+	/* load processed number in short-lived context */
+	init_var_from_num(newval, &X);
+
 	/* Count NaN/infinity inputs separately from all else */
-	if (NUMERIC_IS_SPECIAL(newval))
+	if (X.sign == NUMERIC_NAN || X.sign == NUMERIC_PINF || X.sign == NUMERIC_NINF)
 	{
-		if (NUMERIC_IS_PINF(newval))
+		if (X.sign == NUMERIC_PINF)
 			state->pInfcount--;
-		else if (NUMERIC_IS_NINF(newval))
+		else if (X.sign == NUMERIC_NINF)
 			state->nInfcount--;
 		else
 			state->NaNcount--;
 		return true;
-	}
-
-	/* load processed number in short-lived context */
-	init_var_from_num(newval, &X);
+ 	}
 
 	/*
 	 * state->sumX's dscale is the maximum dscale of any of the inputs.
@@ -4995,7 +4995,7 @@ numeric_accum(PG_FUNCTION_ARGS)
 		state = makeNumericAggState(fcinfo, true);
 
 	if (!PG_ARGISNULL(1))
-		do_numeric_accum(state, PG_GETARG_NUMERIC(1));
+		do_numeric_accum(state, PG_GETARG_NUMERIC_PACKED(1));
 
 	PG_RETURN_POINTER(state);
 }
@@ -5095,7 +5095,7 @@ numeric_avg_accum(PG_FUNCTION_ARGS)
 		state = makeNumericAggState(fcinfo, false);
 
 	if (!PG_ARGISNULL(1))
-		do_numeric_accum(state, PG_GETARG_NUMERIC(1));
+		do_numeric_accum(state, PG_GETARG_NUMERIC_PACKED(1));
 
 	PG_RETURN_POINTER(state);
 }
@@ -5424,7 +5424,7 @@ numeric_accum_inv(PG_FUNCTION_ARGS)
 	if (!PG_ARGISNULL(1))
 	{
 		/* If we fail to perform the inverse transition, return NULL */
-		if (!do_numeric_discard(state, PG_GETARG_NUMERIC(1)))
+		if (!do_numeric_discard(state, PG_GETARG_NUMERIC_PACKED(1)))
 			PG_RETURN_NULL();
 	}
 
@@ -8604,12 +8604,14 @@ mul_var(const NumericVar *var1, const NumericVar *var2, NumericVar *result,
 	var2digitpairs = (uint32 *) (dig + res_ndigitpairs);
 
 	for (i2 = 0; i2 < var2ndigitpairs - 1; i2++)
-		var2digitpairs[i2] = var2digits[2 * i2] * NBASE + var2digits[2 * i2 + 1];
+		var2digitpairs[i2] = read_digit(var2digits, 2 * i2) * NBASE +
+			read_digit(var2digits, 2 * i2 + 1);
 
 	if (2 * i2 + 1 < var2ndigits)
-		var2digitpairs[i2] = var2digits[2 * i2] * NBASE + var2digits[2 * i2 + 1];
+		var2digitpairs[i2] = read_digit(var2digits, 2 * i2) * NBASE +
+			read_digit(var2digits, 2 * i2 + 1);
 	else
-		var2digitpairs[i2] = var2digits[2 * i2] * NBASE;
+		var2digitpairs[i2] = read_digit(var2digits, 2 * i2) * NBASE;
 
 	/*
 	 * Start by multiplying var2 by the least significant contributing digit
@@ -8626,9 +8628,10 @@ mul_var(const NumericVar *var1, const NumericVar *var2, NumericVar *result,
 	 */
 	i1 = var1ndigitpairs - 1;
 	if (2 * i1 + 1 < var1ndigits)
-		var1digitpair = var1digits[2 * i1] * NBASE + var1digits[2 * i1 + 1];
+		var1digitpair = read_digit(var1digits, 2 * i1) * NBASE +
+			read_digit(var1digits, 2 * i1 + 1);
 	else
-		var1digitpair = var1digits[2 * i1] * NBASE;
+		var1digitpair = read_digit(var1digits, 2 * i1) * NBASE;
 	maxdig = var1digitpair;
 
 	i2limit = Min(var2ndigitpairs, res_ndigitpairs - i1 - pair_offset);
@@ -8645,7 +8648,8 @@ mul_var(const NumericVar *var1, const NumericVar *var2, NumericVar *result,
 	 */
 	for (i1 = i1 - 1; i1 >= 0; i1--)
 	{
-		var1digitpair = var1digits[2 * i1] * NBASE + var1digits[2 * i1 + 1];
+		var1digitpair = read_digit(var1digits, 2 * i1) * NBASE +
+			read_digit(var1digits, 2 * i1 + 1);
 		if (var1digitpair == 0)
 			continue;
 
@@ -8771,12 +8775,23 @@ mul_var_short(const NumericVar *var1, const NumericVar *var2,
 	 * carry up as we go.  The i'th result digit consists of the sum of the
 	 * products var1digits[i1] * var2digits[i2] for which i = i1 + i2 + 1.
 	 */
-#define PRODSUM1(v1,i1,v2,i2) ((v1)[(i1)] * (v2)[(i2)])
-#define PRODSUM2(v1,i1,v2,i2) (PRODSUM1(v1,i1,v2,i2) + (v1)[(i1)+1] * (v2)[(i2)-1])
-#define PRODSUM3(v1,i1,v2,i2) (PRODSUM2(v1,i1,v2,i2) + (v1)[(i1)+2] * (v2)[(i2)-2])
-#define PRODSUM4(v1,i1,v2,i2) (PRODSUM3(v1,i1,v2,i2) + (v1)[(i1)+3] * (v2)[(i2)-3])
-#define PRODSUM5(v1,i1,v2,i2) (PRODSUM4(v1,i1,v2,i2) + (v1)[(i1)+4] * (v2)[(i2)-4])
-#define PRODSUM6(v1,i1,v2,i2) (PRODSUM5(v1,i1,v2,i2) + (v1)[(i1)+5] * (v2)[(i2)-5])
+#define PRODSUM1(v1,i1,v2,i2) \
+	(read_digit((v1), (i1)) * read_digit((v2), (i2)))
+#define PRODSUM2(v1,i1,v2,i2) \
+	(PRODSUM1(v1,i1,v2,i2) + \
+	 read_digit((v1), (i1)+1) * read_digit((v2), (i2)-1))
+#define PRODSUM3(v1,i1,v2,i2) \
+	(PRODSUM2(v1,i1,v2,i2) + \
+	 read_digit((v1), (i1)+2) * read_digit((v2), (i2)-2))
+#define PRODSUM4(v1,i1,v2,i2) \
+	(PRODSUM3(v1,i1,v2,i2) + \
+	 read_digit((v1), (i1)+3) * read_digit((v2), (i2)-3))
+#define PRODSUM5(v1,i1,v2,i2) \
+	(PRODSUM4(v1,i1,v2,i2) + \
+	 read_digit((v1), (i1)+4) * read_digit((v2), (i2)-4))
+#define PRODSUM6(v1,i1,v2,i2) \
+	(PRODSUM5(v1,i1,v2,i2) + \
+	 read_digit((v1), (i1)+5) * read_digit((v2), (i2)-5))
 
 	switch (var1ndigits)
 	{
@@ -12026,7 +12041,7 @@ accum_sum_add(NumericSumAccum *accum, const NumericVar *val)
 
 	accum_digits += accum->weight - val->weight;
 	for (int i = 0; i < val_ndigits; i++)
-		accum_digits[i] += (int32) val_digits[i];
+		accum_digits[i] += (int32) read_digit(val_digits, i);
 
 	accum->num_uncarried++;
 }
