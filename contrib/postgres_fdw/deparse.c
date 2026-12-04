@@ -977,9 +977,23 @@ foreign_expr_walker(Node *node,
 					return false;
 
 				/*
-				 * Recurse to input args. aggdirectargs, aggorder and
-				 * aggdistinct are all present in args, so no need to check
-				 * their shippability explicitly.
+				 * Recurse to the direct args of an ordered-set aggregate.
+				 * These are kept in aggdirectargs, separately from args, and
+				 * deparseAggref() sends them to the remote server, so they
+				 * must be checked here.  (They are plain expressions, not
+				 * TargetEntry nodes.)
+				 */
+				foreach(lc, agg->aggdirectargs)
+				{
+					if (!foreign_expr_walker((Node *) lfirst(lc),
+											 glob_cxt, &inner_cxt, case_arg_cxt))
+						return false;
+				}
+
+				/*
+				 * Recurse to input args.  aggorder and aggdistinct refer to
+				 * entries of args, so no need to check their shippability
+				 * explicitly.
 				 */
 				foreach(lc, agg->args)
 				{
