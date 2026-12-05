@@ -221,7 +221,7 @@ typedef struct IndexInfo
 	bool		ii_IndexUnchanged;
 	/* are we doing a concurrent index build? */
 	bool		ii_Concurrent;
-	/* did we detect any broken HOT chains? */
+	/* is the index unsafe for old snapshots, e.g. due to broken HOT chains? */
 	bool		ii_BrokenHotChain;
 	/* is it a summarizing index? */
 	bool		ii_Summarizing;

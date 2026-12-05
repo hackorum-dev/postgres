@@ -3218,7 +3218,8 @@ index_build(Relation heapRelation,
 	}
 
 	/*
-	 * If we found any potentially broken HOT chains, mark the index as not
+	 * If we found any potentially broken HOT chains, or left out dead tuples
+	 * that a snapshot on a standby might still see, mark the index as not
 	 * being usable until the current transaction is below the event horizon.
 	 * See src/backend/access/heap/README.HOT for discussion.  While it might
 	 * become safe to use the index earlier based on actual cleanup activity
@@ -3233,6 +3234,12 @@ index_build(Relation heapRelation,
 	 * index's pg_index entry while reindexing pg_index itself, and this
 	 * optimization nicely prevents that.  The more complex rules needed for a
 	 * reindex are handled separately after this function returns.
+	 *
+	 * XXX A reindex leaves out dead tuples as well, and the old index may
+	 * have had entries for them.  A snapshot on a standby that still sees
+	 * such a tuple won't find it through the rebuilt index.  Advancing the
+	 * usability horizon would prevent that, but it would also make an index
+	 * that is in use unusable for a while, so we don't do it.
 	 *
 	 * We also need not set indcheckxmin during a concurrent index build,
 	 * because we won't set indisvalid true until all transactions that care
@@ -3948,12 +3955,12 @@ reindex_index(const ReindexStmt *stmt, Oid indexId,
 	 *
 	 * We can also reset indcheckxmin, because we have now done a
 	 * non-concurrent index build, *except* in the case where index_build
-	 * found some still-broken HOT chains. If it did, and we don't have to
-	 * change any of the other flags, we just leave indcheckxmin alone (note
-	 * that index_build won't have changed it, because this is a reindex).
-	 * This is okay and desirable because not updating the tuple leaves the
-	 * index's usability horizon (recorded as the tuple's xmin value) the same
-	 * as it was.
+	 * found some still-broken HOT chains, or left out dead tuples. If it did,
+	 * and we don't have to change any of the other flags, we just leave
+	 * indcheckxmin alone (note that index_build won't have changed it,
+	 * because this is a reindex).  This is okay and desirable because not
+	 * updating the tuple leaves the index's usability horizon (recorded as
+	 * the tuple's xmin value) the same as it was.
 	 *
 	 * But, if the index was invalid/not-ready/dead and there were broken HOT
 	 * chains, we had better force indcheckxmin true, because the normal

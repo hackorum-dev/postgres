@@ -1856,12 +1856,13 @@ table_scan_analyze_next_tuple(TableScanDesc scan,
  * If 'progress', the PROGRESS_SCAN_BLOCKS_TOTAL counter is updated when
  * starting the scan, and PROGRESS_SCAN_BLOCKS_DONE is updated as we go along.
  *
- * A side effect is to set indexInfo->ii_BrokenHotChain to true if we detect
- * any potentially broken HOT chains.  Currently, we set this if there are any
- * RECENTLY_DEAD or DELETE_IN_PROGRESS entries in a HOT chain, without trying
- * very hard to detect whether they're really incompatible with the chain tip.
- * This only really makes sense for heap AM, it might need to be generalized
- * for other AMs later.
+ * A side effect is to set indexInfo->ii_BrokenHotChain to true if the index
+ * is not safe to use for snapshots that predate the build.  Currently, we set
+ * this if there are any RECENTLY_DEAD or DELETE_IN_PROGRESS entries in a HOT
+ * chain, without trying very hard to detect whether they're really
+ * incompatible with the chain tip.  We also set it if we leave out a DEAD
+ * tuple that a snapshot on a standby might still see.  This only really makes
+ * sense for heap AM, it might need to be generalized for other AMs later.
  */
 static inline double
 table_index_build_scan(Relation table_rel,

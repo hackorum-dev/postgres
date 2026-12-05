@@ -1379,7 +1379,17 @@ heapam_index_build_range_scan(Relation heapRelation,
 											 hscan->rs_cbuf))
 			{
 				case HEAPTUPLE_DEAD:
-					/* Definitely dead, we can ignore it */
+
+					/*
+					 * No snapshot that this server knows about can see the
+					 * tuple, so leave it out of the index.  But a snapshot on
+					 * a standby might still see it, if the standby does not
+					 * report its xmin to us.  We don't remove the tuple from
+					 * the heap, so replaying the index build won't conflict
+					 * with such a snapshot.  Mark the index as unsafe for old
+					 * snapshots instead.
+					 */
+					indexInfo->ii_BrokenHotChain = true;
 					indexIt = false;
 					tupleIsAlive = false;
 					break;

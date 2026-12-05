@@ -350,7 +350,21 @@ xmin to FrozenTransactionId before it can wrap around.)
 This means in particular that the transaction creating the index will be
 unable to use the index if the transaction has old snapshots.  We
 alleviate that problem somewhat by not setting indcheckxmin unless the
-table actually contains HOT chains with RECENTLY_DEAD members.
+table actually contains HOT chains with RECENTLY_DEAD members, or dead
+tuples (see below).
+
+The same mechanism protects snapshots on a standby.  CREATE INDEX leaves
+out the tuples that are dead on the primary, that is, the ones that no
+snapshot there can see.  If a standby does not report its xmin to the
+primary (hot_standby_feedback is off), a snapshot on the standby can still
+see such a tuple.  The tuple stays in the heap until it is pruned or
+vacuumed, so replaying the index build does not conflict with that
+snapshot.  The snapshot would then miss the tuple when using the new
+index, and if the tuple is part of a HOT chain, it would find an old
+member of the chain through the index entry made for the live member.
+So we also set indcheckxmin if the build leaves out a dead tuple.  A
+standby snapshot that can still see the tuple is older than the CREATE
+INDEX transaction, and therefore does not use the index.
 
 Another unpleasant consequence is that it is now risky to use SnapshotAny
 in an index scan: if the index was created more recently than the last
