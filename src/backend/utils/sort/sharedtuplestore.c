@@ -107,6 +107,16 @@ sts_estimate(int participants)
 }
 
 /*
+ * Return the amount of backend-local memory used by an accessor that is
+ * writing, for its chunk buffer and the buffer of its BufFile.
+ */
+size_t
+sts_write_buffer_size(void)
+{
+	return (STS_CHUNK_PAGES + 1) * BLCKSZ;
+}
+
+/*
  * Initialize a SharedTuplestore in existing shared memory.  There must be
  * space for sts_estimate(participants) bytes.  If flags includes the value
  * SHARED_TUPLESTORE_SINGLE_PASS, the files may in future be removed more
