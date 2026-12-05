@@ -84,6 +84,18 @@ update pg_class
   set reltuples = 2, relpages = pg_relation_size('extremely_skewed') / 8192
   where relname = 'extremely_skewed';
 
+-- Make a relation with one frequent key added after the stats were gathered
+-- on distinct keys, so batches can't be split enough to make it fit.
+create table hot_and_distinct (id int);
+alter table hot_and_distinct set (autovacuum_enabled = 'false');
+alter table hot_and_distinct set (parallel_workers = 2);
+insert into hot_and_distinct select generate_series(1, 10000);
+analyze hot_and_distinct;
+insert into hot_and_distinct select 1 from generate_series(1, 20000);
+update pg_class
+  set reltuples = 10000, relpages = pg_relation_size('hot_and_distinct') / 8192
+  where relname = 'hot_and_distinct';
+
 -- Make a relation with several enormous tuples.
 create table wide as select generate_series(1, 3) as id, rpad('', 320000, 'x') as t;
 alter table wide set (parallel_workers = 2);
@@ -291,6 +303,24 @@ select count(*) from simple r join extremely_skewed s using (id);
 select * from hash_join_batches(
 $$
   select count(*) from simple r join extremely_skewed s using (id);
+$$);
+rollback to settings;
+
+-- The "frequent key" case: splitting batches never makes the batch with the
+-- frequent key fit, so the number of batches must stay bounded.
+
+-- parallel with parallel-aware hash join
+savepoint settings;
+set local max_parallel_workers_per_gather = 2;
+set local work_mem = '128kB';
+set local hash_mem_multiplier = 1.0;
+set local enable_parallel_hash = on;
+explain (costs off)
+  select count(*) from simple r join hot_and_distinct s using (id);
+select count(*) from simple r join hot_and_distinct s using (id);
+select final <= 64 as bounded_batches from hash_join_batches(
+$$
+  select count(*) from simple r join hot_and_distinct s using (id);
 $$);
 rollback to settings;
 
