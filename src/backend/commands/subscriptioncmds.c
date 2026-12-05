@@ -1731,18 +1731,7 @@ AlterSubscription(ParseState *pstate, AlterSubscriptionStmt *stmt,
 
 	rel = table_open(SubscriptionRelationId, RowExclusiveLock);
 
-	/* Fetch the existing tuple. */
-	tup = SearchSysCacheCopy2(SUBSCRIPTIONNAME, ObjectIdGetDatum(MyDatabaseId),
-							  CStringGetDatum(stmt->subname));
-
-	if (!HeapTupleIsValid(tup))
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_OBJECT),
-				 errmsg("subscription \"%s\" does not exist",
-						stmt->subname)));
-
-	form = (Form_pg_subscription) GETSTRUCT(tup);
-	subid = form->oid;
+	subid = get_subscription_oid(stmt->subname, false);
 
 	/* must be owner */
 	if (!object_ownercheck(SubscriptionRelationId, subid, GetUserId()))
@@ -1794,6 +1783,26 @@ AlterSubscription(ParseState *pstate, AlterSubscriptionStmt *stmt,
 
 	if (supported_opts > 0)
 		parse_subscription_options(pstate, stmt->options, supported_opts, &opts);
+
+	/*
+	 * Lock the subscription so nobody else can do anything with it. Use
+	 * get_object_address() in case the subscription was dropped or renamed
+	 * while waiting for the lock.
+	 */
+	myself = get_object_address(OBJECT_SUBSCRIPTION,
+								(Node *) makeString(stmt->subname),
+								NULL, AccessExclusiveLock, false);
+	subid = myself.objectId;
+
+	tup = SearchSysCacheCopy1(SUBSCRIPTIONOID, ObjectIdGetDatum(subid));
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for subscription %u", subid);
+
+	form = (Form_pg_subscription) GETSTRUCT(tup);
+
+	if (!object_ownercheck(SubscriptionRelationId, subid, GetUserId()))
+		aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_SUBSCRIPTION,
+					   NameStr(form->subname));
 
 	sub = GetSubscription(subid, false);
 
@@ -1868,15 +1877,10 @@ AlterSubscription(ParseState *pstate, AlterSubscriptionStmt *stmt,
 				 errmsg("password_required=false is superuser-only"),
 				 errhint("Subscriptions with the password_required option set to false may only be created or modified by the superuser.")));
 
-	/* Lock the subscription so nobody else can do anything with it. */
-	LockSharedObject(SubscriptionRelationId, subid, 0, AccessExclusiveLock);
-
 	/* Form a new tuple. */
 	memset(values, 0, sizeof(values));
 	memset(nulls, false, sizeof(nulls));
 	memset(replaces, false, sizeof(replaces));
-
-	ObjectAddressSet(myself, SubscriptionRelationId, subid);
 
 	switch (stmt->kind)
 	{
