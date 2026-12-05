@@ -4798,8 +4798,20 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 	ErrorSaveContext *escontext;
 	bool		returning_domain =
 		get_typtype(jsexpr->returning->typid) == TYPTYPE_DOMAIN;
+	bool		behavior_omit_quotes = jsexpr->omit_quotes;
 
 	Assert(jsexpr->on_error != NULL);
+
+	/*
+	 * JSON_VALUE omits the quotes of a scalar string result, except when
+	 * returning json or jsonb (see ExecEvalJsonExprPath()).  Do the same when
+	 * coercing a jsonb ON ERROR or ON EMPTY DEFAULT expression, so that a
+	 * string DEFAULT keeps its quotes in that case.
+	 */
+	if (jsexpr->op == JSON_VALUE_OP &&
+		(jsexpr->returning->typid == JSONOID ||
+		 jsexpr->returning->typid == JSONBOID))
+		behavior_omit_quotes = false;
 
 	jsestate->jsexpr = jsexpr;
 
@@ -4985,7 +4997,7 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 		/* Step to coerce the ON ERROR expression if needed */
 		if (jsexpr->on_error->coerce)
 			ExecInitJsonCoercion(state, jsexpr->returning, escontext,
-								 jsexpr->omit_quotes, false,
+								 behavior_omit_quotes, false,
 								 resv, resnull);
 
 		/*
@@ -5045,7 +5057,7 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 		/* Step to coerce the ON EMPTY expression if needed */
 		if (jsexpr->on_empty->coerce)
 			ExecInitJsonCoercion(state, jsexpr->returning, escontext,
-								 jsexpr->omit_quotes, false,
+								 behavior_omit_quotes, false,
 								 resv, resnull);
 
 		/*
