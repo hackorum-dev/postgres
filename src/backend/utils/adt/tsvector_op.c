@@ -1563,7 +1563,15 @@ TS_phrase_output(ExecPhraseData *data,
 					data->pos = palloc_array(WordEntryPos, max_npos);
 					data->allocated = true;
 				}
-				data->pos[data->npos++] = output_pos;
+
+				/*
+				 * Adding the offsets can push the position past what a
+				 * WordEntryPos can hold, and consumers only look at the low
+				 * 14 bits, so a larger value would wrap around and could
+				 * falsely match a small position.  Clamp it, as is done for
+				 * lexeme positions elsewhere.
+				 */
+				data->pos[data->npos++] = LIMITPOS(output_pos);
 			}
 			else
 			{
