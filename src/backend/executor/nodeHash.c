@@ -45,6 +45,8 @@
 
 static void ExecHashIncreaseNumBatches(HashJoinTable hashtable);
 static void ExecHashIncreaseNumBuckets(HashJoinTable hashtable);
+static bool ExecParallelHashIncreaseBatchSize(ParallelHashJoinState *pstate,
+											  int nbatch);
 static void ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable);
 static void ExecParallelHashIncreaseNumBuckets(HashJoinTable hashtable);
 static void ExecHashBuildSkewHash(HashState *hashstate,
@@ -1215,6 +1217,41 @@ ExecHashIncreaseNumBatches(HashJoinTable hashtable)
 }
 
 /*
+ * ExecParallelHashIncreaseBatchSize
+ *		Consider raising space_allowed instead of adding more batches.
+ *
+ * Parallel counterpart of ExecHashIncreaseBatchSize().  Each participant has
+ * a SharedTuplestore chunk and a BufFile buffer per batch, which space_allowed
+ * doesn't cover.  Returns true if we raised space_allowed, in which case the
+ * caller must not add batches.  Never done while single-batch.  The caller
+ * holds pstate->lock, or is the participant elected in the DECIDE phase.
+ */
+static bool
+ExecParallelHashIncreaseBatchSize(ParallelHashJoinState *pstate, int nbatch)
+{
+	uint64		batchSpace;
+
+	if (nbatch <= 1)
+		return false;
+
+	/*
+	 * How much memory would all participants use for batch buffers, if we
+	 * doubled nbatch?
+	 */
+	batchSpace = (uint64) nbatch * 2 * pstate->nparticipants *
+		(STS_CHUNK_PAGES + 1) * BLCKSZ;
+
+	if (pstate->space_allowed <= batchSpace &&
+		pstate->space_allowed <= SIZE_MAX / 2)
+	{
+		pstate->space_allowed *= 2;
+		return true;
+	}
+
+	return false;
+}
+
+/*
  * ExecParallelHashIncreaseNumBatches
  *		Every participant attached to grow_batches_barrier must run this
  *		function when it observes growth == PHJ_GROWTH_NEED_MORE_BATCHES.
@@ -1428,7 +1465,9 @@ ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
 				/* Don't keep growing if it's not helping or we'd overflow. */
 				if (extreme_skew_detected || hashtable->nbatch >= INT_MAX / 2)
 					pstate->growth = PHJ_GROWTH_DISABLED;
-				else if (space_exhausted)
+				else if (space_exhausted &&
+						 !ExecParallelHashIncreaseBatchSize(pstate,
+															hashtable->nbatch))
 					pstate->growth = PHJ_GROWTH_NEED_MORE_BATCHES;
 				else
 					pstate->growth = PHJ_GROWTH_OK;
@@ -3108,7 +3147,8 @@ ExecParallelHashTupleAlloc(HashJoinTable hashtable, size_t size,
 		 */
 		if (hashtable->batches[0].at_least_one_chunk &&
 			hashtable->batches[0].shared->size +
-			chunk_size > pstate->space_allowed)
+			chunk_size > pstate->space_allowed &&
+			!ExecParallelHashIncreaseBatchSize(pstate, hashtable->nbatch))
 		{
 			pstate->growth = PHJ_GROWTH_NEED_MORE_BATCHES;
 			hashtable->batches[0].shared->space_exhausted = true;
@@ -3646,7 +3686,8 @@ ExecParallelHashTuplePrealloc(HashJoinTable hashtable, int batchno, size_t size)
 	if (pstate->growth != PHJ_GROWTH_DISABLED &&
 		batch->at_least_one_chunk &&
 		(batch->shared->estimated_size + want + HASH_CHUNK_HEADER_SIZE
-		 > pstate->space_allowed))
+		 > pstate->space_allowed) &&
+		!ExecParallelHashIncreaseBatchSize(pstate, hashtable->nbatch))
 	{
 		/*
 		 * We have determined that this batch would exceed the space budget if
