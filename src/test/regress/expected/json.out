@@ -1261,6 +1261,25 @@ select '42'::json #> array['0'];
  
 (1 row)
 
+-- a negative subscript counts from the end of the array on the path only
+select '{"x": [1, 2, 3], "a": [4, 5]}'::json #> array['a','-1'];
+ ?column? 
+----------
+ 5
+(1 row)
+
+select '{"x": [1, 2, 3], "a": [4, 5]}'::json #>> array['a','-2'];
+ ?column? 
+----------
+ 4
+(1 row)
+
+select '[[1, 2, 3], [4, 5]]'::json #> array['1','-1'];
+ ?column? 
+----------
+ 5
+(1 row)
+
 select '{"a": {"b":{"c": "foo"}}}'::json #>> '{}';
          ?column?          
 ---------------------------

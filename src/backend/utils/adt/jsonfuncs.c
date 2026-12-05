@@ -97,6 +97,8 @@ typedef struct GetState
 	bool	   *pathok;			/* is path matched to current depth? */
 	int		   *array_cur_index;	/* current element index at each path
 									 * level */
+	int		   *array_target_index; /* path_indexes, with negative subscripts
+									 * resolved for the current array */
 } GetState;
 
 /* state for json_array_length */
@@ -1120,6 +1122,7 @@ get_worker(text *json,
 	state->path_indexes = ipath;
 	state->pathok = palloc0_array(bool, npath);
 	state->array_cur_index = palloc_array(int, npath);
+	state->array_target_index = palloc_array(int, npath);
 
 	if (npath > 0)
 		state->pathok[0] = true;
@@ -1299,12 +1302,18 @@ get_array_start(void *state)
 
 	if (lex_level < _state->npath)
 	{
+		int			target = _state->path_indexes[lex_level];
+
 		/* Initialize counting of elements in this array */
 		_state->array_cur_index[lex_level] = -1;
 
-		/* INT_MIN value is reserved to represent invalid subscript */
-		if (_state->path_indexes[lex_level] < 0 &&
-			_state->path_indexes[lex_level] != INT_MIN)
+		/*
+		 * A negative subscript counts from the end of this array, so resolve
+		 * it for this array only, and only if the array is on the path.  Keep
+		 * path_indexes intact for any other array at this level.  INT_MIN
+		 * value is reserved to represent invalid subscript.
+		 */
+		if (_state->pathok[lex_level] && target < 0 && target != INT_MIN)
 		{
 			/* Negative subscript -- convert to positive-wise subscript */
 			JsonParseErrorType error;
@@ -1314,9 +1323,10 @@ get_array_start(void *state)
 			if (error != JSON_SUCCESS)
 				json_errsave_error(error, _state->lex, NULL);
 
-			if (-_state->path_indexes[lex_level] <= nelements)
-				_state->path_indexes[lex_level] += nelements;
+			if (-target <= nelements)
+				target += nelements;
 		}
+		_state->array_target_index[lex_level] = target;
 	}
 	else if (lex_level == 0 && _state->npath == 0)
 	{
@@ -1363,7 +1373,8 @@ get_array_element_start(void *state, bool isnull)
 	if (lex_level <= _state->npath &&
 		_state->pathok[lex_level - 1] &&
 		_state->path_indexes != NULL &&
-		_state->array_cur_index[lex_level - 1] == _state->path_indexes[lex_level - 1])
+		_state->array_cur_index[lex_level - 1] ==
+		_state->array_target_index[lex_level - 1])
 	{
 		if (lex_level < _state->npath)
 		{
@@ -1408,7 +1419,8 @@ get_array_element_end(void *state, bool isnull)
 	if (lex_level <= _state->npath &&
 		_state->pathok[lex_level - 1] &&
 		_state->path_indexes != NULL &&
-		_state->array_cur_index[lex_level - 1] == _state->path_indexes[lex_level - 1])
+		_state->array_cur_index[lex_level - 1] ==
+		_state->array_target_index[lex_level - 1])
 	{
 		if (lex_level < _state->npath)
 		{
