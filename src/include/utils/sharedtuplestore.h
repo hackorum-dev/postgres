@@ -29,6 +29,14 @@ typedef struct SharedTuplestoreAccessor SharedTuplestoreAccessor;
  */
 #define SHARED_TUPLESTORE_SINGLE_PASS 0x01
 
+/*
+ * The size of chunks, in pages.  This is somewhat arbitrarily set to match
+ * the size of HASH_CHUNK, so that Parallel Hash obtains new chunks of tuples
+ * at approximately the same rate as it allocates new chunks of memory to
+ * insert them into.
+ */
+#define STS_CHUNK_PAGES 4
+
 extern size_t sts_estimate(int participants);
 
 extern SharedTuplestoreAccessor *sts_initialize(SharedTuplestore *sts,
