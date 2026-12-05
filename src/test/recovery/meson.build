@@ -74,6 +74,7 @@ tests += {
       't/063_gist_build_standby_snapshot.pl',
       't/064_gin_build_standby_snapshot.pl',
       't/065_spgist_build_standby_snapshot.pl',
+      't/066_hash_build_standby_snapshot.pl',
     ],
   },
 }
