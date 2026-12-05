@@ -434,6 +434,37 @@ command_fails_like(
 	qr/options --publication and -a\/--all cannot be used together/,
 	'fail if --publication is used with --all');
 
+# "none" can't be a replication slot name, since slot_name = 'none' means
+# no slot in CREATE SUBSCRIPTION
+command_fails_like(
+	[
+		'pg_createsubscriber',
+		'--verbose',
+		'--dry-run',
+		'--pgdata' => $node_s->data_dir,
+		'--publisher-server' => $node_p->connstr($db1),
+		'--socketdir' => $node_s->host,
+		'--subscriber-port' => $node_s->port,
+		'--database' => $db1,
+		'--subscription' => 'none',
+	],
+	qr/replication slot name "none" is reserved/,
+	'fail if the subscription name "none" is used as the replication slot name');
+command_fails_like(
+	[
+		'pg_createsubscriber',
+		'--verbose',
+		'--dry-run',
+		'--pgdata' => $node_s->data_dir,
+		'--publisher-server' => $node_p->connstr($db1),
+		'--socketdir' => $node_s->host,
+		'--subscriber-port' => $node_s->port,
+		'--database' => $db1,
+		'--replication-slot' => 'none',
+	],
+	qr/replication slot name "none" is reserved/,
+	'fail if --replication-slot is "none"');
+
 # run pg_createsubscriber with '--all' option
 my ($stdout, $stderr) = run_command(
 	[

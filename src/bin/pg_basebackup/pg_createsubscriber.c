@@ -554,6 +554,21 @@ store_pub_sub_info(const struct CreateSubscriberOptions *opt,
 			dbinfo[i].subname = subcell->val;
 		else
 			dbinfo[i].subname = NULL;
+
+		/* slot_name = 'none' means no slot in CREATE SUBSCRIPTION */
+		{
+			const char *slotname = dbinfo[i].replslotname ?
+				dbinfo[i].replslotname : dbinfo[i].subname;
+
+			if (slotname && strcmp(slotname, "none") == 0)
+			{
+				pg_log_error("replication slot name \"%s\" is reserved", slotname);
+				if (dbinfo[i].replslotname == NULL)
+					pg_log_error_detail("The subscription name is used as the replication slot name when --replication-slot is not specified.");
+				pg_log_error_hint("Specify a different replication slot name with --replication-slot.");
+				exit(1);
+			}
+		}
 		/* Other fields will be filled later */
 
 		pg_log_debug("publisher(%d): publication: %s ; replication slot: %s ; connection string: %s", i,
