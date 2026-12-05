@@ -422,6 +422,49 @@ check_completion(
 
 clear_line();
 
+# check INSERT ... ON CONFLICT completion
+check_completion(
+	"INSERT INTO tab1 VALUES (1) ON CONFLICT ON C\t",
+	qr/ON CONFLICT ON CONSTRAINT /,
+	"complete ON CONFLICT ON with CONSTRAINT");
+
+clear_query();
+
+check_completion(
+	"INSERT INTO tab1 VALUES (1) ON CONFLICT DO \t",
+	qr/ON CONFLICT DO NOTHING /,
+	"complete ON CONFLICT DO without a target with NOTHING");
+
+clear_query();
+
+check_completion(
+	"INSERT INTO tab1 VALUES (1) ON CONFLICT ON CONSTRAINT tab1_pkey DO S\t",
+	qr/tab1_pkey DO SELECT /,
+	"complete ON CONFLICT ON CONSTRAINT name DO with SELECT");
+
+clear_query();
+
+check_completion(
+	"INSERT INTO tab1 VALUES (1) ON CONFLICT (c1) DO U\t",
+	qr/\(c1\) DO UPDATE SET /,
+	"complete ON CONFLICT (target) DO with UPDATE SET");
+
+clear_query();
+
+check_completion(
+	"INSERT INTO tab1 VALUES (1) ON CONFLICT (c1) DO SELECT FOR N\t",
+	qr/FOR NO KEY UPDATE /,
+	"complete ON CONFLICT DO SELECT FOR with a lock strength");
+
+clear_query();
+
+check_completion(
+	"INSERT INTO tab1 VALUES (1) ON CONFLICT (c1) DO SELECT FOR SHARE R\t",
+	qr/FOR SHARE RETURNING /,
+	"complete RETURNING after the DO SELECT lock strength");
+
+clear_query();
+
 # send psql an explicit \q to shut it down, else pty won't close properly
 $h->quit or die "psql returned $?";
 
