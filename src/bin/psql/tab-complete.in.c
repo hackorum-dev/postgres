@@ -4874,6 +4874,60 @@ match_previous_words(int pattern_id,
 	else if (TailMatches("VALUES") && !TailMatches("DEFAULT", "VALUES"))
 		COMPLETE_WITH("(");
 
+	/* Complete ON CONFLICT with a conflict target or DO */
+	else if (TailMatches("ON", "CONFLICT"))
+		COMPLETE_WITH("(", "ON CONSTRAINT", "DO");
+	else if (TailMatches("ON", "CONFLICT", "ON"))
+		COMPLETE_WITH("CONSTRAINT");
+	else if (TailMatches("ON", "CONFLICT", "(*)"))
+		COMPLETE_WITH("WHERE", "DO");
+	else if (TailMatches("ON", "CONFLICT", "ON", "CONSTRAINT", MatchAny))
+		COMPLETE_WITH("DO");
+
+	/*
+	 * Complete the conflict action.  DO UPDATE and DO SELECT need a conflict
+	 * target, so offer only DO NOTHING without one.
+	 */
+	else if (TailMatches("ON", "CONFLICT", "DO"))
+		COMPLETE_WITH("NOTHING");
+	else if (TailMatches("ON", "CONFLICT", "(*)", "DO") ||
+			 TailMatches("ON", "CONFLICT", "ON", "CONSTRAINT", MatchAny, "DO"))
+		COMPLETE_WITH("NOTHING", "SELECT", "UPDATE SET");
+	else if (TailMatches("ON", "CONFLICT", "DO", "NOTHING") ||
+			 TailMatches("ON", "CONFLICT", "(*)", "DO", "NOTHING") ||
+			 TailMatches("CONFLICT", "ON", "CONSTRAINT", MatchAny, "DO", "NOTHING"))
+		COMPLETE_WITH("RETURNING");
+
+	/*
+	 * Complete ON CONFLICT DO UPDATE and DO SELECT.  In CREATE RULE, DO is
+	 * followed by the rule's action, which can be an UPDATE or SELECT
+	 * command, so leave that alone.
+	 */
+	else if (TailMatches("DO", "UPDATE") &&
+			 !HeadMatches("CREATE", "RULE") &&
+			 !HeadMatches("CREATE", "OR", "REPLACE", "RULE"))
+		COMPLETE_WITH("SET");
+	else if (TailMatches("DO", "SELECT") &&
+			 !HeadMatches("CREATE", "RULE") &&
+			 !HeadMatches("CREATE", "OR", "REPLACE", "RULE"))
+		COMPLETE_WITH("FOR", "RETURNING", "WHERE");
+	else if (TailMatches("DO", "SELECT", "FOR") &&
+			 !HeadMatches("CREATE", "RULE") &&
+			 !HeadMatches("CREATE", "OR", "REPLACE", "RULE"))
+		COMPLETE_WITH("KEY SHARE", "NO KEY UPDATE", "SHARE", "UPDATE");
+	else if (TailMatches("DO", "SELECT", "FOR", "UPDATE|SHARE") &&
+			 !HeadMatches("CREATE", "RULE") &&
+			 !HeadMatches("CREATE", "OR", "REPLACE", "RULE"))
+		COMPLETE_WITH("RETURNING", "WHERE");
+	else if (TailMatches("DO", "SELECT", "FOR", "KEY", "SHARE") &&
+			 !HeadMatches("CREATE", "RULE") &&
+			 !HeadMatches("CREATE", "OR", "REPLACE", "RULE"))
+		COMPLETE_WITH("RETURNING", "WHERE");
+	else if (TailMatches("DO", "SELECT", "FOR", "NO", "KEY", "UPDATE") &&
+			 !HeadMatches("CREATE", "RULE") &&
+			 !HeadMatches("CREATE", "OR", "REPLACE", "RULE"))
+		COMPLETE_WITH("RETURNING", "WHERE");
+
 /* LOCK */
 	/* Complete LOCK [TABLE] [ONLY] with a list of tables */
 	else if (Matches("LOCK"))
@@ -5187,6 +5241,7 @@ match_previous_words(int pattern_id,
 	/* Complete with a variable name */
 	else if (TailMatches("SET|RESET") &&
 			 !TailMatches("UPDATE", MatchAny, "SET") &&
+			 !TailMatches("DO|THEN", "UPDATE", "SET") &&
 			 !TailMatches("ALTER", "DATABASE|USER|ROLE", MatchAny, "RESET"))
 		COMPLETE_WITH_QUERY_VERBATIM_PLUS(Query_for_list_of_set_vars,
 										  "CONSTRAINTS",
