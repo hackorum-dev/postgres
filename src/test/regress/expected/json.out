@@ -1280,6 +1280,67 @@ select '[[1, 2, 3], [4, 5]]'::json #> array['1','-1'];
  5
 (1 row)
 
+-- with duplicate keys, the last value is used, as with ->
+select '{"a": {"b": 1}, "a": {"c": 2}}'::json #> array['a','b'];
+ ?column? 
+----------
+ 
+(1 row)
+
+select '{"a": {"b": 1}, "a": {"b": 2}}'::json #> array['a','b'];
+ ?column? 
+----------
+ 2
+(1 row)
+
+select '{"a": {"b": 1}, "a": 5}'::json #> array['a','b'];
+ ?column? 
+----------
+ 
+(1 row)
+
+select '{"a": {"b": {"c": 1}}, "a": {"b": {"d": 2}}}'::json #> array['a','b','c'];
+ ?column? 
+----------
+ 
+(1 row)
+
+select '{"a": [1, 2], "a": [3]}'::json #> array['a','1'];
+ ?column? 
+----------
+ 
+(1 row)
+
+select '{"a": [1, 2, 3], "a": [4]}'::json #> array['a','-1'];
+ ?column? 
+----------
+ 4
+(1 row)
+
+select '{"a": [4], "a": [1, 2, 3]}'::json #> array['a','-1'];
+ ?column? 
+----------
+ 3
+(1 row)
+
+select '{"a": {"b": 1}, "a": {"c": 2}}'::json #>> array['a','b'];
+ ?column? 
+----------
+ 
+(1 row)
+
+select json_extract_path('{"a": {"b": 1}, "a": {"c": 2}}', 'a', 'b');
+ json_extract_path 
+-------------------
+ 
+(1 row)
+
+select json_extract_path_text('{"a": {"b": "x"}, "a": {"b": "y"}}', 'a', 'b');
+ json_extract_path_text 
+------------------------
+ y
+(1 row)
+
 select '{"a": {"b":{"c": "foo"}}}'::json #>> '{}';
          ?column?          
 ---------------------------
