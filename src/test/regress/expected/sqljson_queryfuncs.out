@@ -284,6 +284,32 @@ SELECT JSON_VALUE(jsonb '"\"aaa\""', '$' RETURNING jsonb);
  "\"aaa\""
 (1 row)
 
+-- a jsonb string DEFAULT keeps its quotes when returning json, like a
+-- string found by the path
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING json DEFAULT '"aaa"'::jsonb ON EMPTY);
+ json_value 
+------------
+ "aaa"
+(1 row)
+
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING json DEFAULT '"123"'::jsonb ON EMPTY);
+ json_value 
+------------
+ "123"
+(1 row)
+
+SELECT JSON_VALUE(jsonb '[1]', '$' RETURNING json DEFAULT '"aaa"'::jsonb ON ERROR);
+ json_value 
+------------
+ "aaa"
+(1 row)
+
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING text DEFAULT '"aaa"'::jsonb ON EMPTY);
+ json_value 
+------------
+ aaa
+(1 row)
+
 SELECT JSON_VALUE(jsonb '"aaa"', '$' RETURNING int);
  json_value 
 ------------
