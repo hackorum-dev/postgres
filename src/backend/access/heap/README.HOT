@@ -364,7 +364,9 @@ index, and if the tuple is part of a HOT chain, it would find an old
 member of the chain through the index entry made for the live member.
 So we also set indcheckxmin if the build leaves out a dead tuple.  A
 standby snapshot that can still see the tuple is older than the CREATE
-INDEX transaction, and therefore does not use the index.
+INDEX transaction, and therefore does not use the index.  A dead tuple
+whose inserting transaction aborted does not count: no snapshot could
+ever see it.
 
 Another unpleasant consequence is that it is now risky to use SnapshotAny
 in an index scan: if the index was created more recently than the last

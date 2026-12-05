@@ -98,20 +98,22 @@ unlike(current_plan('tab_deleted'), qr/tab_deleted_idx/,
 	'index built over a deleted row is unusable while an older transaction runs'
 );
 
-# A row left behind by an aborted insert has the same effect.
+# A row left behind by an aborted insert does not have that effect, because
+# no snapshot could ever see it.
 is(indcheckxmin('tab_aborted'),
-	't', 'index build that left out an aborted insert sets indcheckxmin');
-unlike($own_plan{tab_aborted}, qr/tab_aborted_idx/,
-	'transaction that built the index over an aborted insert cannot use it');
+	'f',
+	'index build that left out an aborted insert does not set indcheckxmin');
+like($own_plan{tab_aborted}, qr/tab_aborted_idx/,
+	'transaction that built the index over an aborted insert can use it');
+like(current_plan('tab_aborted'), qr/tab_aborted_idx/,
+	'index built over an aborted insert is usable while an older transaction runs'
+);
 
 # Once the older transaction is gone, new transactions can use the index.
 $older->query_safe('COMMIT');
 $older->quit;
 like(current_plan('tab_deleted'), qr/tab_deleted_idx/,
 	'index built over a deleted row is usable after the older transaction ended'
-);
-like(current_plan('tab_aborted'), qr/tab_aborted_idx/,
-	'index built over an aborted insert is usable after the older transaction ended'
 );
 
 done_testing();

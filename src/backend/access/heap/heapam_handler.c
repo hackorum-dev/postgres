@@ -58,6 +58,8 @@ static void heap_insert_for_repack(HeapTuple tuple, Relation OldHeap,
 static HeapTuple reform_tuple(HeapTuple tuple, Relation OldHeap,
 							  Relation NewHeap, Datum *values, bool *isnull);
 
+static bool heapam_dead_tuple_inserter_committed(HeapTupleHeader tuple);
+
 static bool SampleHeapTupleVisible(TableScanDesc scan, Buffer buffer,
 								   HeapTuple tuple,
 								   OffsetNumber tupoffset);
@@ -1131,6 +1133,26 @@ heapam_scan_analyze_next_tuple(TableScanDesc scan,
 	return false;
 }
 
+/*
+ * Did the transaction that inserted a DEAD tuple commit?
+ *
+ * If it did not, no snapshot could ever see the tuple.  The caller must have
+ * found the tuple to be HEAPTUPLE_DEAD and still hold the lock on its buffer,
+ * so we know that the inserting transaction is not in progress anymore.
+ */
+static bool
+heapam_dead_tuple_inserter_committed(HeapTupleHeader tuple)
+{
+	/* The hint bits usually tell.  A frozen xmin counts as committed. */
+	if (HeapTupleHeaderXminCommitted(tuple))
+		return true;
+	if (HeapTupleHeaderXminInvalid(tuple))
+		return false;
+
+	/* HeapTupleSatisfiesVacuum() could not set a hint bit, ask the clog */
+	return TransactionIdDidCommit(HeapTupleHeaderGetRawXmin(tuple));
+}
+
 static double
 heapam_index_build_range_scan(Relation heapRelation,
 							  Relation indexRelation,
@@ -1388,8 +1410,12 @@ heapam_index_build_range_scan(Relation heapRelation,
 					 * the heap, so replaying the index build won't conflict
 					 * with such a snapshot.  Mark the index as unsafe for old
 					 * snapshots instead.
+					 *
+					 * That's not needed if the inserting transaction aborted:
+					 * no snapshot could ever see the tuple then.
 					 */
-					indexInfo->ii_BrokenHotChain = true;
+					if (heapam_dead_tuple_inserter_committed(heapTuple->t_data))
+						indexInfo->ii_BrokenHotChain = true;
 					indexIt = false;
 					tupleIsAlive = false;
 					break;
