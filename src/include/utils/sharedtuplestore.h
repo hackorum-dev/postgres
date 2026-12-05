@@ -30,6 +30,7 @@ typedef struct SharedTuplestoreAccessor SharedTuplestoreAccessor;
 #define SHARED_TUPLESTORE_SINGLE_PASS 0x01
 
 extern size_t sts_estimate(int participants);
+extern size_t sts_write_buffer_size(void);
 
 extern SharedTuplestoreAccessor *sts_initialize(SharedTuplestore *sts,
 												int participants,
