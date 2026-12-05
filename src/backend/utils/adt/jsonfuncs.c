@@ -1213,6 +1213,12 @@ get_object_field_start(void *state, char *fname, bool isnull)
 		{
 			/* if not at end of path just mark path ok */
 			_state->pathok[lex_level] = true;
+
+			/*
+			 * This object overrides any previous object with the same key, so
+			 * forget anything found inside an earlier one.
+			 */
+			_state->tresult = NULL;
 		}
 		else
 		{
