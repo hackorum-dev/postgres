@@ -56,6 +56,31 @@ sub generate_unsafe_foreign_connections
 	});
 }
 
+# Create a foreign-data wrapper and an event trigger owned by a role that was
+# a superuser when it took ownership, but has been demoted since.  This
+# state can't be created by ALTER ... OWNER TO, which insists on a superuser
+# as the new owner, so pg_upgrade has to restore it without that check.
+sub generate_demoted_owners
+{
+	my ($node, $dbname) = @_;
+
+	$node->safe_psql(
+		$dbname, qq{
+		CREATE ROLE regress_upgrade_demoted_owner SUPERUSER;
+		CREATE FOREIGN DATA WRAPPER regress_upgrade_demoted_fdw;
+		ALTER FOREIGN DATA WRAPPER regress_upgrade_demoted_fdw
+			OWNER TO regress_upgrade_demoted_owner;
+		SET ROLE regress_upgrade_demoted_owner;
+		CREATE FUNCTION regress_upgrade_demoted_evt() RETURNS event_trigger
+			LANGUAGE plpgsql AS 'BEGIN END;';
+		CREATE EVENT TRIGGER regress_upgrade_demoted_evt
+			ON ddl_command_start
+			EXECUTE FUNCTION regress_upgrade_demoted_evt();
+		RESET ROLE;
+		ALTER ROLE regress_upgrade_demoted_owner NOSUPERUSER;
+	});
+}
+
 # Filter the contents of a dump before its use in a content comparison for
 # upgrade testing. This returns the path to the filtered dump.
 sub filter_dump
@@ -331,6 +356,10 @@ else
 	# CVE-2026-14661: push some unsafe options into subscriptions to ensure
 	# that upgrade doesn't fall over if they're encountered.
 	generate_unsafe_foreign_connections($oldnode, 'regression');
+
+	# Roles that own an FDW or an event trigger may have been demoted from
+	# superuser, which upgrade must cope with.
+	generate_demoted_owners($oldnode, 'regression');
 }
 
 # Checks for 8-byte OIDs
