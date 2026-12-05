@@ -71,6 +71,7 @@ tests += {
       't/060_multixact_crashed_updater.pl',
       't/061_recovery_target_prefetch.pl',
       't/062_btree_build_standby_snapshot.pl',
+      't/063_gist_build_standby_snapshot.pl',
     ],
   },
 }
