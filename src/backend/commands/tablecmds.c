@@ -384,6 +384,8 @@ static void MergeChildAttribute(List *inh_columns, int exist_attno, int newcol_a
 static ColumnDef *MergeInheritedAttribute(List *inh_columns, int exist_attno, const ColumnDef *newdef);
 static void MergeAttributesIntoExisting(Relation child_rel, Relation parent_rel, bool ispartition);
 static void MergeConstraintsIntoExisting(Relation child_rel, Relation parent_rel);
+static void SetIdentityInPartitions(Relation rel, const char *colName,
+									char identity);
 static void StoreCatalogInheritance(Oid relationId, List *supers,
 									bool child_is_partition);
 static void StoreCatalogInheritance1(Oid relationId, Oid parentOid,
@@ -9159,6 +9161,24 @@ ATExecDropIdentity(Relation rel, const char *colName, bool missing_ok, LOCKMODE 
 
 	if (!attTup->attidentity)
 	{
+		/*
+		 * A partition reached by recursion may lack the identity property.
+		 * Older versions of ATTACH PARTITION set it only on the attached
+		 * table, not in its partitions.  This applies to a partitioned table
+		 * attached back after a detach, and to one that was never in the
+		 * tree.  Warn and skip, as an error here would leave a concurrent
+		 * detach unable to finish.
+		 */
+		if (recursing)
+		{
+			ereport(WARNING,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("column \"%s\" of relation \"%s\" is not an identity column, skipping",
+							colName, RelationGetRelationName(rel))));
+			heap_freetuple(tuple);
+			table_close(attrelation, RowExclusiveLock);
+			return InvalidObjectAddress;
+		}
 		if (!missing_ok)
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
@@ -18942,6 +18962,19 @@ MergeAttributesIntoExisting(Relation child_rel, Relation parent_rel, bool ispart
 			}
 
 			CatalogTupleUpdate(attrrel, &tuple->t_self, tuple);
+
+			/*
+			 * If the child is itself partitioned, its partitions must have
+			 * the identity property too.  They may lack it because the child
+			 * was detached earlier, which drops identity in the whole
+			 * subtree, or because the child never was in this tree.  Set it
+			 * at every level.
+			 */
+			if (ispartition && parent_att->attidentity &&
+				child_rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+				SetIdentityInPartitions(child_rel, parent_attname,
+										parent_att->attidentity);
+
 			heap_freetuple(tuple);
 		}
 		else
@@ -18952,6 +18985,55 @@ MergeAttributesIntoExisting(Relation child_rel, Relation parent_rel, bool ispart
 		}
 	}
 
+	table_close(attrrel, RowExclusiveLock);
+}
+
+/*
+ * Set the identity property of column colName in all partitions of the
+ * partitioned table rel, at every level.
+ *
+ * The caller has set the property on rel itself.  Its partitions may lack
+ * it, either because detaching dropped it from the whole subtree, or because
+ * rel was never part of this tree.
+ */
+static void
+SetIdentityInPartitions(Relation rel, const char *colName, char identity)
+{
+	Relation	attrrel;
+	List	   *children;
+
+	attrrel = table_open(AttributeRelationId, RowExclusiveLock);
+	children = find_inheritance_children(RelationGetRelid(rel),
+										 AccessExclusiveLock);
+
+	foreach_oid(childoid, children)
+	{
+		Relation	childrel;
+		HeapTuple	tuple;
+		Form_pg_attribute att;
+
+		childrel = table_open(childoid, NoLock);
+
+		tuple = SearchSysCacheCopyAttName(childoid, colName);
+		if (!HeapTupleIsValid(tuple))
+			elog(ERROR, "cache lookup failed for column \"%s\" of relation %u",
+				 colName, childoid);
+		att = (Form_pg_attribute) GETSTRUCT(tuple);
+
+		if (att->attidentity != identity)
+		{
+			att->attidentity = identity;
+			CatalogTupleUpdate(attrrel, &tuple->t_self, tuple);
+		}
+		heap_freetuple(tuple);
+
+		if (childrel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+			SetIdentityInPartitions(childrel, colName, identity);
+
+		table_close(childrel, NoLock);
+	}
+
+	list_free(children);
 	table_close(attrrel, RowExclusiveLock);
 }
 
