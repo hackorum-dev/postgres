@@ -394,6 +394,17 @@ select '42'::json #> array['0'];
 select '{"x": [1, 2, 3], "a": [4, 5]}'::json #> array['a','-1'];
 select '{"x": [1, 2, 3], "a": [4, 5]}'::json #>> array['a','-2'];
 select '[[1, 2, 3], [4, 5]]'::json #> array['1','-1'];
+-- with duplicate keys, the last value is used, as with ->
+select '{"a": {"b": 1}, "a": {"c": 2}}'::json #> array['a','b'];
+select '{"a": {"b": 1}, "a": {"b": 2}}'::json #> array['a','b'];
+select '{"a": {"b": 1}, "a": 5}'::json #> array['a','b'];
+select '{"a": {"b": {"c": 1}}, "a": {"b": {"d": 2}}}'::json #> array['a','b','c'];
+select '{"a": [1, 2], "a": [3]}'::json #> array['a','1'];
+select '{"a": [1, 2, 3], "a": [4]}'::json #> array['a','-1'];
+select '{"a": [4], "a": [1, 2, 3]}'::json #> array['a','-1'];
+select '{"a": {"b": 1}, "a": {"c": 2}}'::json #>> array['a','b'];
+select json_extract_path('{"a": {"b": 1}, "a": {"c": 2}}', 'a', 'b');
+select json_extract_path_text('{"a": {"b": "x"}, "a": {"b": "y"}}', 'a', 'b');
 
 select '{"a": {"b":{"c": "foo"}}}'::json #>> '{}';
 select '[1,2,3]'::json #>> '{}';
