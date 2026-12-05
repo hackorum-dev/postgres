@@ -390,6 +390,10 @@ select '[{"b": "c"}, {"b": null}]'::json #> array['1','b'];
 select '"foo"'::json #> array['z'];
 select '42'::json #> array['f2'];
 select '42'::json #> array['0'];
+-- a negative subscript counts from the end of the array on the path only
+select '{"x": [1, 2, 3], "a": [4, 5]}'::json #> array['a','-1'];
+select '{"x": [1, 2, 3], "a": [4, 5]}'::json #>> array['a','-2'];
+select '[[1, 2, 3], [4, 5]]'::json #> array['1','-1'];
 
 select '{"a": {"b":{"c": "foo"}}}'::json #>> '{}';
 select '[1,2,3]'::json #>> '{}';
