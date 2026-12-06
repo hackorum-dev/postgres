@@ -1501,7 +1501,10 @@ fixup_selfjoin_jointree(PlannerInfo *root, Node *jtnode, int relid,
  *    clause, again leading to bad selectivity estimates.
  * Second, conditions that were written against the two relations separately
  * may now be identical, and we don't want to apply the same condition twice
- * (much less double-count its selectivity).
+ * (much less double-count its selectivity).  That does not hold for
+ * conditions containing volatile functions, which stay separate conditions
+ * even when they look alike, so we keep those; replace_selfjoin_qual()
+ * likewise leaves volatile clauses alone.
  *
  * We only touch the top-level conjuncts of the list.  There, turning a NULL
  * result into FALSE makes no difference, whereas below a NOT it would,
@@ -1528,8 +1531,9 @@ fixup_selfjoin_quals(PlannerInfo *root, List *quals, int relid)
 		if (bms_is_member(relid, pull_varnos(root, qual)))
 		{
 			qual = replace_selfjoin_qual(qual);
-			/* Drop it if the substitution has made it a duplicate */
-			if (list_member(result, qual))
+			/* Drop it if the substitution made it a non-volatile duplicate */
+			if (list_member(result, qual) &&
+				!contain_volatile_functions(qual))
 				continue;
 		}
 		result = lappend(result, qual);
