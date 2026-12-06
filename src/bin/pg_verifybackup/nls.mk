@@ -6,9 +6,12 @@ GETTEXT_FILES    = $(FRONTEND_COMMON_GETTEXT_FILES) \
                    ../../common/controldata_utils.c \
                    ../../common/cryptohash.c \
                    ../../common/cryptohash_openssl.c \
+                   ../../common/exec.c \
                    ../../common/fe_memutils.c \
                    ../../common/jsonapi.c \
                    ../../common/parse_manifest.c \
+                   ../../common/stringinfo.c \
+                   ../../common/wait_error.c \
                    ../../fe_utils/astreamer_gzip.c \
                    ../../fe_utils/astreamer_lz4.c \
                    ../../fe_utils/astreamer_tar.c \

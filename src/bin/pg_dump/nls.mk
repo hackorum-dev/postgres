@@ -24,10 +24,12 @@ GETTEXT_FILES    = $(FRONTEND_COMMON_GETTEXT_FILES) \
                    filter.c \
                    pg_backup_utils.c \
                    pg_backup_utils.h \
+                   ../../common/binaryheap.c \
                    ../../common/compression.c \
                    ../../common/exec.c \
                    ../../common/fe_memutils.c \
                    ../../common/file_utils.c \
+                   ../../common/stringinfo.c \
                    ../../common/wait_error.c \
                    ../../fe_utils/option_utils.c \
                    ../../fe_utils/string_utils.c
