@@ -11,10 +11,13 @@ GETTEXT_FILES    = $(FRONTEND_COMMON_GETTEXT_FILES) \
                    timeline.c \
                    xlogreader.c \
                    ../../common/controldata_utils.c \
+                   ../../common/exec.c \
                    ../../common/fe_memutils.c \
                    ../../common/file_utils.c \
                    ../../common/percentrepl.c \
                    ../../common/restricted_token.c \
+                   ../../common/stringinfo.c \
+                   ../../common/wait_error.c \
                    ../../fe_utils/archive.c \
                    ../../fe_utils/option_utils.c \
                    ../../fe_utils/recovery_gen.c \
