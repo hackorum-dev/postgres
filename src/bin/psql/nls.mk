@@ -22,6 +22,7 @@ GETTEXT_FILES    = $(FRONTEND_COMMON_GETTEXT_FILES) \
                    ../../fe_utils/string_utils.c \
                    ../../common/exec.c \
                    ../../common/fe_memutils.c \
+                   ../../common/stringinfo.c \
                    ../../common/username.c \
                    ../../common/wait_error.c
 GETTEXT_TRIGGERS = $(FRONTEND_COMMON_GETTEXT_TRIGGERS) \

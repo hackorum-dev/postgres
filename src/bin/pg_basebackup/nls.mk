@@ -11,9 +11,13 @@ GETTEXT_FILES    = $(FRONTEND_COMMON_GETTEXT_FILES) \
                    walmethods.c \
                    ../../common/compression.c \
                    ../../common/controldata_utils.c \
+                   ../../common/exec.c \
                    ../../common/fe_memutils.c \
                    ../../common/file_utils.c \
                    ../../common/restricted_token.c \
+                   ../../common/rmtree.c \
+                   ../../common/stringinfo.c \
+                   ../../common/wait_error.c \
                    ../../fe_utils/astreamer_file.c \
                    ../../fe_utils/astreamer_gzip.c \
                    ../../fe_utils/astreamer_lz4.c \
