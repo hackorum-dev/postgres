@@ -2095,7 +2095,9 @@ finish_heap_swap(Oid OIDOldHeap, Oid OIDNewHeap,
 		 * though in some sense we are building new indexes rather than
 		 * rebuilding existing ones, because the new heap won't contain any
 		 * HOT chains at all, let alone broken ones, so it can't be necessary
-		 * to set indcheckxmin.
+		 * to set indcheckxmin for that reason.  (reindex_index might still
+		 * set it, if a tuple that was only recently dead when we copied it is
+		 * dead by the time an index is built, and is therefore left out.)
 		 */
 		reindex_flags = REINDEX_REL_SUPPRESS_INDEX_USE;
 		if (check_constraints)

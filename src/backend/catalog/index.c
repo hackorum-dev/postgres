@@ -1553,6 +1553,7 @@ index_concurrently_build(Oid heapRelationId,
 	Assert(!indexInfo->ii_ReadyForInserts);
 	indexInfo->ii_Concurrent = true;
 	indexInfo->ii_BrokenHotChain = false;
+	indexInfo->ii_DeadTuplesSkipped = false;
 
 	/* Now build the index */
 	index_build(heapRel, indexRelation, indexInfo, false, true, true);
@@ -3229,17 +3230,13 @@ index_build(Relation heapRelation,
 	 *
 	 * However, when reindexing an existing index, we should do nothing here.
 	 * Any HOT chains that are broken with respect to the index must predate
-	 * the index's original creation, so there is no need to change the
-	 * index's usability horizon.  Moreover, we *must not* try to change the
-	 * index's pg_index entry while reindexing pg_index itself, and this
-	 * optimization nicely prevents that.  The more complex rules needed for a
-	 * reindex are handled separately after this function returns.
-	 *
-	 * XXX A reindex leaves out dead tuples as well, and the old index may
-	 * have had entries for them.  A snapshot on a standby that still sees
-	 * such a tuple won't find it through the rebuilt index.  Advancing the
-	 * usability horizon would prevent that, but it would also make an index
-	 * that is in use unusable for a while, so we don't do it.
+	 * the index's original creation, so they are no reason to change the
+	 * index's usability horizon.  Dead tuples that the rebuild left out are
+	 * one, but reindex_index() takes care of that.  Moreover, we *must not*
+	 * try to change the index's pg_index entry while reindexing pg_index
+	 * itself, and this optimization nicely prevents that.  The more complex
+	 * rules needed for a reindex are handled separately after this function
+	 * returns.
 	 *
 	 * We also need not set indcheckxmin during a concurrent index build,
 	 * because we won't set indisvalid true until all transactions that care
@@ -3955,12 +3952,12 @@ reindex_index(const ReindexStmt *stmt, Oid indexId,
 	 *
 	 * We can also reset indcheckxmin, because we have now done a
 	 * non-concurrent index build, *except* in the case where index_build
-	 * found some still-broken HOT chains, or left out dead tuples. If it did,
-	 * and we don't have to change any of the other flags, we just leave
-	 * indcheckxmin alone (note that index_build won't have changed it,
-	 * because this is a reindex).  This is okay and desirable because not
-	 * updating the tuple leaves the index's usability horizon (recorded as
-	 * the tuple's xmin value) the same as it was.
+	 * found some still-broken HOT chains, or left out dead tuples. If it only
+	 * found broken HOT chains, and we don't have to change any of the other
+	 * flags, we just leave indcheckxmin alone (note that index_build won't
+	 * have changed it, because this is a reindex).  This is okay and
+	 * desirable because not updating the tuple leaves the index's usability
+	 * horizon (recorded as the tuple's xmin value) the same as it was.
 	 *
 	 * But, if the index was invalid/not-ready/dead and there were broken HOT
 	 * chains, we had better force indcheckxmin true, because the normal
@@ -3969,6 +3966,25 @@ reindex_index(const ReindexStmt *stmt, Oid indexId,
 	 * the index was dead.  It probably shouldn't happen otherwise, but let's
 	 * be conservative.)  In this case advancing the usability horizon is
 	 * appropriate.
+	 *
+	 * We must also advance the usability horizon if the rebuild left out dead
+	 * tuples.  The old index may have had entries for them, and a snapshot on
+	 * a standby might still see them; see README.HOT.  Such a snapshot is
+	 * older than our transaction, so setting indcheckxmin and updating the
+	 * tuple keeps it from using the rebuilt index.  The price is that the
+	 * index can't be used by our own transaction either, nor by other
+	 * transactions while one that is older than ours is still running.
+	 *
+	 * XXX This doesn't stop a plan that was made before we advanced the
+	 * horizon.  A cached plan is rechecked after locking its tables, not its
+	 * indexes, so an execution that is waiting for the lock on this index
+	 * will use the rebuilt index.
+	 *
+	 * We don't do that for the indexes of system catalogs and TOAST tables.
+	 * The horizon would protect little there: only the planner looks at
+	 * indcheckxmin, whereas catalog scans and TOAST fetches use an index
+	 * regardless.  Moreover, the relcache doesn't expect the pg_index row of
+	 * a catalog index to change (see RelationReloadIndexInfo).
 	 *
 	 * Another reason for avoiding unnecessary updates here is that while
 	 * reindexing pg_index itself, we must not try to update tuples in it.
@@ -3981,6 +3997,7 @@ reindex_index(const ReindexStmt *stmt, Oid indexId,
 		HeapTuple	indexTuple;
 		Form_pg_index indexForm;
 		bool		index_bad;
+		bool		advance_horizon;
 
 		pg_index = table_open(IndexRelationId, RowExclusiveLock);
 
@@ -3993,12 +4010,20 @@ reindex_index(const ReindexStmt *stmt, Oid indexId,
 		index_bad = (!indexForm->indisvalid ||
 					 !indexForm->indisready ||
 					 !indexForm->indislive);
+
+		/* Leaving out dead tuples is one of the reasons for this flag. */
+		Assert(indexInfo->ii_BrokenHotChain ||
+			   !indexInfo->ii_DeadTuplesSkipped);
+		advance_horizon = (indexInfo->ii_DeadTuplesSkipped &&
+						   !IsCatalogRelation(heapRelation) &&
+						   !IsToastRelation(heapRelation));
 		if (index_bad ||
+			advance_horizon ||
 			(indexForm->indcheckxmin && !indexInfo->ii_BrokenHotChain))
 		{
 			if (!indexInfo->ii_BrokenHotChain)
 				indexForm->indcheckxmin = false;
-			else if (index_bad)
+			else if (index_bad || advance_horizon)
 				indexForm->indcheckxmin = true;
 			indexForm->indisvalid = true;
 			indexForm->indisready = true;

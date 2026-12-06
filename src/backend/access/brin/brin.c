@@ -102,11 +102,15 @@ typedef struct BrinShared
 	 *
 	 * brokenhotchain indicates if any worker detected a broken HOT chain
 	 * during build.
+	 *
+	 * deadtuplesskipped indicates if any worker left out a dead tuple that a
+	 * snapshot on a standby might still see.
 	 */
 	int			nparticipantsdone;
 	double		reltuples;
 	double		indtuples;
 	bool		brokenhotchain;
+	bool		deadtuplesskipped;
 
 	/*
 	 * ParallelTableScanDescData data follows. Can't directly embed here, as
@@ -241,7 +245,8 @@ static void _brin_begin_parallel(BrinBuildState *buildstate, Relation heap, Rela
 static void _brin_end_parallel(BrinLeader *brinleader, BrinBuildState *state);
 static Size _brin_parallel_estimate_shared(Relation heap, Snapshot snapshot);
 static double _brin_parallel_heapscan(BrinBuildState *state,
-									  bool *brokenhotchain);
+									  bool *brokenhotchain,
+									  bool *deadtuplesskipped);
 static double _brin_parallel_merge(BrinBuildState *state,
 								   IndexInfo *indexInfo);
 static void _brin_leader_participate_as_worker(BrinBuildState *buildstate,
@@ -2490,6 +2495,7 @@ _brin_begin_parallel(BrinBuildState *buildstate, Relation heap, Relation index,
 	brinshared->reltuples = 0.0;
 	brinshared->indtuples = 0.0;
 	brinshared->brokenhotchain = false;
+	brinshared->deadtuplesskipped = false;
 
 	table_parallelscan_initialize(heap,
 								  ParallelTableScanFromBrinShared(brinshared),
@@ -2597,10 +2603,12 @@ _brin_end_parallel(BrinLeader *brinleader, BrinBuildState *state)
  * as a worker, we should end up here just as workers are finishing).
  *
  * Returns the total number of heap tuples scanned.  Also sets *brokenhotchain
- * to whether any participant detected a broken HOT chain.
+ * to whether any participant detected a broken HOT chain, and
+ * *deadtuplesskipped to whether any participant left out a dead tuple.
  */
 static double
-_brin_parallel_heapscan(BrinBuildState *state, bool *brokenhotchain)
+_brin_parallel_heapscan(BrinBuildState *state, bool *brokenhotchain,
+						bool *deadtuplesskipped)
 {
 	BrinShared *brinshared = state->bs_leader->brinshared;
 	int			nparticipanttuplesorts;
@@ -2615,6 +2623,7 @@ _brin_parallel_heapscan(BrinBuildState *state, bool *brokenhotchain)
 			state->bs_reltuples = brinshared->reltuples;
 			state->bs_numtuples = brinshared->indtuples;
 			*brokenhotchain = brinshared->brokenhotchain;
+			*deadtuplesskipped = brinshared->deadtuplesskipped;
 
 			SpinLockRelease(&brinshared->mutex);
 			break;
@@ -2638,7 +2647,8 @@ _brin_parallel_heapscan(BrinBuildState *state, bool *brokenhotchain)
  *
  * Return the total number of live heap tuples reported by the participants.
  * Set indexInfo->ii_BrokenHotChain if any participant detected a potentially
- * broken HOT chain.
+ * broken HOT chain, and indexInfo->ii_DeadTuplesSkipped if any participant
+ * left out a dead tuple.
  */
 static double
 _brin_parallel_merge(BrinBuildState *state, IndexInfo *indexInfo)
@@ -2653,7 +2663,8 @@ _brin_parallel_merge(BrinBuildState *state, IndexInfo *indexInfo)
 
 	/* wait for workers to scan table and produce partial results */
 	reltuples = _brin_parallel_heapscan(state,
-										&indexInfo->ii_BrokenHotChain);
+										&indexInfo->ii_BrokenHotChain,
+										&indexInfo->ii_DeadTuplesSkipped);
 
 	/* do the actual sort in the leader */
 	tuplesort_performsort(state->bs_sortstate);
@@ -2877,6 +2888,8 @@ _brin_parallel_scan_and_build(BrinBuildState *state,
 	brinshared->indtuples += state->bs_numtuples;
 	if (indexInfo->ii_BrokenHotChain)
 		brinshared->brokenhotchain = true;
+	if (indexInfo->ii_DeadTuplesSkipped)
+		brinshared->deadtuplesskipped = true;
 	SpinLockRelease(&brinshared->mutex);
 
 	/* Notify leader */

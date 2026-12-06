@@ -1,8 +1,8 @@
 
 # Copyright (c) 2026, PostgreSQL Global Development Group
 
-# Test when CREATE INDEX marks an index as unsafe for old snapshots
-# (pg_index.indcheckxmin) because it left dead tuples out of it, and which
+# Test when CREATE INDEX and REINDEX mark an index as unsafe for old snapshots
+# (pg_index.indcheckxmin) because they left dead tuples out of it, and which
 # transactions can use such an index.
 #
 # The dead tuples could still be visible to a snapshot on a standby, see
@@ -36,6 +36,20 @@ $node->safe_psql(
 	BEGIN;
 	INSERT INTO tab_aborted VALUES (0);
 	ROLLBACK;
+
+	CREATE TABLE tab_reindexed (k int);
+	INSERT INTO tab_reindexed SELECT generate_series(1, 100);
+	CREATE INDEX tab_reindexed_idx ON tab_reindexed (k);
+	DELETE FROM tab_reindexed WHERE k = 100;
+
+	CREATE TABLE tab_toasted (k int, t text);
+	ALTER TABLE tab_toasted ALTER t SET STORAGE EXTERNAL;
+	INSERT INTO tab_toasted VALUES (1, repeat('x', 5000));
+	CREATE INDEX tab_toasted_idx ON tab_toasted (k);
+	DELETE FROM tab_toasted;
+
+	-- The pg_index row of an index that has existed for a while is frozen.
+	VACUUM FREEZE pg_index;
 });
 
 # Is the index of this table marked as unsafe for old snapshots?
@@ -109,11 +123,69 @@ like(current_plan('tab_aborted'), qr/tab_aborted_idx/,
 	'index built over an aborted insert is usable while an older transaction runs'
 );
 
-# Once the older transaction is gone, new transactions can use the index.
+# REINDEX leaves out dead tuples as well.  Rebuild the index of a table
+# without dead tuples, and the index of a table with a deleted row.
+like(current_plan('tab_reindexed'),
+	qr/tab_reindexed_idx/, 'index is usable before REINDEX');
+foreach my $table (qw(tab_clean tab_reindexed))
+{
+	$own_plan{"reindex $table"} = $node->safe_psql(
+		'postgres', qq{
+		BEGIN;
+		REINDEX INDEX ${table}_idx;
+		SET LOCAL enable_seqscan = off;
+		EXPLAIN (COSTS OFF) SELECT * FROM $table WHERE k = 5;
+		COMMIT;
+	});
+}
+is(indcheckxmin('tab_clean'),
+	'f', 'REINDEX without dead tuples does not set indcheckxmin');
+like($own_plan{'reindex tab_clean'},
+	qr/tab_clean_idx/,
+	'transaction that rebuilt the index without dead tuples can use it');
+
+# The deleted row makes the rebuilt index unusable for the same transactions
+# as a new index, although they could use the index before.
+is(indcheckxmin('tab_reindexed'),
+	't', 'REINDEX that left out a deleted row sets indcheckxmin');
+unlike($own_plan{'reindex tab_reindexed'},
+	qr/tab_reindexed_idx/,
+	'transaction that rebuilt the index over a deleted row cannot use it');
+unlike(current_plan('tab_reindexed'), qr/tab_reindexed_idx/,
+	'index rebuilt over a deleted row is unusable while an older transaction runs'
+);
+
+# If indcheckxmin is set already, REINDEX still has to advance the horizon,
+# which is the xmin of the pg_index row.
+my $horizon = q{SELECT xmin FROM pg_index
+	WHERE indexrelid = 'tab_deleted_idx'::regclass};
+my $old_horizon = $node->safe_psql('postgres', $horizon);
+$node->safe_psql('postgres', 'REINDEX INDEX tab_deleted_idx');
+isnt($node->safe_psql('postgres', $horizon),
+	$old_horizon, 'REINDEX that left out a deleted row advances the horizon');
+
+# The index of a TOAST table keeps its horizon, although the rebuild leaves
+# out the chunks of the deleted row.  TOAST fetches don't check indcheckxmin,
+# so it would not protect them.
+$node->safe_psql('postgres', 'REINDEX TABLE tab_toasted');
+is(indcheckxmin('tab_toasted'),
+	't', 'REINDEX TABLE that left out a deleted row sets indcheckxmin');
+is( $node->safe_psql(
+		'postgres', q{
+		SELECT indcheckxmin FROM pg_index
+		WHERE indrelid = (SELECT reltoastrelid FROM pg_class
+						  WHERE oid = 'tab_toasted'::regclass)}),
+	'f',
+	'REINDEX TABLE does not set indcheckxmin for the TOAST index');
+
+# Once the older transaction is gone, new transactions can use the indexes.
 $older->query_safe('COMMIT');
 $older->quit;
 like(current_plan('tab_deleted'), qr/tab_deleted_idx/,
 	'index built over a deleted row is usable after the older transaction ended'
+);
+like(current_plan('tab_reindexed'), qr/tab_reindexed_idx/,
+	'index rebuilt over a deleted row is usable after the older transaction ended'
 );
 
 done_testing();

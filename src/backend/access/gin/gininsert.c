@@ -95,11 +95,15 @@ typedef struct GinBuildShared
 	 *
 	 * brokenhotchain indicates if any worker detected a broken HOT chain
 	 * during build.
+	 *
+	 * deadtuplesskipped indicates if any worker left out a dead tuple that a
+	 * snapshot on a standby might still see.
 	 */
 	int			nparticipantsdone;
 	double		reltuples;
 	double		indtuples;
 	bool		brokenhotchain;
+	bool		deadtuplesskipped;
 
 	/*
 	 * ParallelTableScanDescData data follows. Can't directly embed here, as
@@ -196,7 +200,8 @@ static void _gin_begin_parallel(GinBuildState *buildstate, Relation heap, Relati
 static void _gin_end_parallel(GinLeader *ginleader, GinBuildState *state);
 static Size _gin_parallel_estimate_shared(Relation heap, Snapshot snapshot);
 static double _gin_parallel_heapscan(GinBuildState *state,
-									 bool *brokenhotchain);
+									 bool *brokenhotchain,
+									 bool *deadtuplesskipped);
 static double _gin_parallel_merge(GinBuildState *state,
 								  IndexInfo *indexInfo);
 static void _gin_leader_participate_as_worker(GinBuildState *buildstate,
@@ -1050,6 +1055,7 @@ _gin_begin_parallel(GinBuildState *buildstate, Relation heap, Relation index,
 	ginshared->reltuples = 0.0;
 	ginshared->indtuples = 0.0;
 	ginshared->brokenhotchain = false;
+	ginshared->deadtuplesskipped = false;
 
 	table_parallelscan_initialize(heap,
 								  ParallelTableScanFromGinBuildShared(ginshared),
@@ -1153,10 +1159,12 @@ _gin_end_parallel(GinLeader *ginleader, GinBuildState *state)
  * as a worker, we should end up here just as workers are finishing).
  *
  * Returns the total number of heap tuples scanned.  Also sets *brokenhotchain
- * to whether any participant detected a broken HOT chain.
+ * to whether any participant detected a broken HOT chain, and
+ * *deadtuplesskipped to whether any participant left out a dead tuple.
  */
 static double
-_gin_parallel_heapscan(GinBuildState *state, bool *brokenhotchain)
+_gin_parallel_heapscan(GinBuildState *state, bool *brokenhotchain,
+					   bool *deadtuplesskipped)
 {
 	GinBuildShared *ginshared = state->bs_leader->ginshared;
 	int			nparticipanttuplesorts;
@@ -1171,6 +1179,7 @@ _gin_parallel_heapscan(GinBuildState *state, bool *brokenhotchain)
 			state->bs_reltuples = ginshared->reltuples;
 			state->bs_numtuples = ginshared->indtuples;
 			*brokenhotchain = ginshared->brokenhotchain;
+			*deadtuplesskipped = ginshared->deadtuplesskipped;
 
 			SpinLockRelease(&ginshared->mutex);
 			break;
@@ -1654,7 +1663,8 @@ GinBufferCanAddKey(GinBuffer *buffer, GinTuple *tup)
  *
  * Return the total number of live heap tuples reported by the participants.
  * Set indexInfo->ii_BrokenHotChain if any participant detected a potentially
- * broken HOT chain.
+ * broken HOT chain, and indexInfo->ii_DeadTuplesSkipped if any participant
+ * left out a dead tuple.
  */
 static double
 _gin_parallel_merge(GinBuildState *state, IndexInfo *indexInfo)
@@ -1668,7 +1678,8 @@ _gin_parallel_merge(GinBuildState *state, IndexInfo *indexInfo)
 	int64		numtuples = 0;
 
 	/* wait for workers to scan table and produce partial results */
-	reltuples = _gin_parallel_heapscan(state, &indexInfo->ii_BrokenHotChain);
+	reltuples = _gin_parallel_heapscan(state, &indexInfo->ii_BrokenHotChain,
+									   &indexInfo->ii_DeadTuplesSkipped);
 
 	/* Execute the sort */
 	pgstat_progress_update_param(PROGRESS_CREATEIDX_SUBPHASE,
@@ -2105,6 +2116,8 @@ _gin_parallel_scan_and_build(GinBuildState *state,
 	ginshared->indtuples += state->bs_numtuples;
 	if (indexInfo->ii_BrokenHotChain)
 		ginshared->brokenhotchain = true;
+	if (indexInfo->ii_DeadTuplesSkipped)
+		ginshared->deadtuplesskipped = true;
 	SpinLockRelease(&ginshared->mutex);
 
 	/* Notify leader */

@@ -1409,13 +1409,18 @@ heapam_index_build_range_scan(Relation heapRelation,
 					 * report its xmin to us.  We don't remove the tuple from
 					 * the heap, so replaying the index build won't conflict
 					 * with such a snapshot.  Mark the index as unsafe for old
-					 * snapshots instead.
+					 * snapshots instead.  Unlike a broken HOT chain, this
+					 * also matters when an existing index is rebuilt, so note
+					 * the reason separately.
 					 *
 					 * That's not needed if the inserting transaction aborted:
 					 * no snapshot could ever see the tuple then.
 					 */
 					if (heapam_dead_tuple_inserter_committed(heapTuple->t_data))
+					{
 						indexInfo->ii_BrokenHotChain = true;
+						indexInfo->ii_DeadTuplesSkipped = true;
+					}
 					indexIt = false;
 					tupleIsAlive = false;
 					break;

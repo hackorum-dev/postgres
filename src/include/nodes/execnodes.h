@@ -168,8 +168,9 @@ typedef struct ExprState
  *		entries for a particular index.  Used for both index_build and
  *		retail creation of index entries.
  *
- * ii_Concurrent, ii_BrokenHotChain, and ii_ParallelWorkers are used only
- * during index build; they're conventionally zeroed otherwise.
+ * ii_Concurrent, ii_BrokenHotChain, ii_DeadTuplesSkipped, and
+ * ii_ParallelWorkers are used only during index build; they're conventionally
+ * zeroed otherwise.
  * ----------------
  */
 typedef struct IndexInfo
@@ -223,6 +224,8 @@ typedef struct IndexInfo
 	bool		ii_Concurrent;
 	/* is the index unsafe for old snapshots, e.g. due to broken HOT chains? */
 	bool		ii_BrokenHotChain;
+	/* ... because the build left out dead tuples a standby might still see? */
+	bool		ii_DeadTuplesSkipped;
 	/* is it a summarizing index? */
 	bool		ii_Summarizing;
 	/* is it a WITHOUT OVERLAPS index? */

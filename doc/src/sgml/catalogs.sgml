@@ -4548,7 +4548,8 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
        of this <structname>pg_index</structname> row is below their <symbol>TransactionXmin</symbol>
        event horizon, because the table may contain broken <link linkend="storage-hot">HOT chains</link> with
        incompatible rows that they can see, or rows that were dead when the
-       index was built and that a query on a standby server can still see
+       index was built or rebuilt and that a query on a standby server can
+       still see
       </para></entry>
      </row>
 

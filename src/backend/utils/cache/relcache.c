@@ -2396,7 +2396,25 @@ RelationReloadIndexInfo(Relation relation)
 		relation->rd_index->indislive = index->indislive;
 		relation->rd_index->indisreplident = index->indisreplident;
 
-		/* Copy xmin too, as that is needed to make sense of indcheckxmin */
+		/*
+		 * Copy xmin too, as that is needed to make sense of indcheckxmin.
+		 *
+		 * The row we copied when the entry was built may have been frozen,
+		 * and that is recorded in its infomask, not in xmin itself.  If we
+		 * left the infomask alone, HeapTupleHeaderGetXmin() would go on
+		 * returning FrozenTransactionId for our copy, whatever xmin we store
+		 * in it, and the planner would consider the index usable by every
+		 * snapshot.  That would defeat a usability horizon that is advanced
+		 * for an index which has existed for a while, as REINDEX does when
+		 * the rebuild leaves out dead tuples: the backend that ran the
+		 * REINDEX reloads its entry here instead of rebuilding it, and would
+		 * go on using the index.
+		 *
+		 * So forget the frozen status first.  Nothing is lost by that: if the
+		 * current row is frozen, HeapTupleHeaderGetXmin() returns
+		 * FrozenTransactionId for it.
+		 */
+		relation->rd_indextuple->t_data->t_infomask &= ~HEAP_XMIN_FROZEN;
 		HeapTupleHeaderSetXmin(relation->rd_indextuple->t_data,
 							   HeapTupleHeaderGetXmin(tuple->t_data));
 

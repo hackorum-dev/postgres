@@ -368,6 +368,17 @@ INDEX transaction, and therefore does not use the index.  A dead tuple
 whose inserting transaction aborted does not count: no snapshot could
 ever see it.
 
+REINDEX leaves out dead tuples in the same way, and the index it replaces
+may have had entries for them.  So if a rebuild leaves out a dead tuple,
+REINDEX sets indcheckxmin too, and it updates the pg_index row even if
+the flag was set already, which advances the usability horizon to the
+REINDEX transaction.  Broken HOT chains, on the other hand, are no reason
+to change the horizon of an existing index.  The drawback is that queries
+which could use the index before the REINDEX can't use it afterwards, until
+all transactions older than the REINDEX are gone.  The indexes of system
+catalogs and TOAST tables keep their horizon: catalog scans and TOAST
+fetches don't check indcheckxmin, so it would not protect them.
+
 Another unpleasant consequence is that it is now risky to use SnapshotAny
 in an index scan: if the index was created more recently than the last
 vacuum, it's possible that some of the visited tuples do not match the

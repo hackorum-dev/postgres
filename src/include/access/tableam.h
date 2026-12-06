@@ -1861,8 +1861,9 @@ table_scan_analyze_next_tuple(TableScanDesc scan,
  * this if there are any RECENTLY_DEAD or DELETE_IN_PROGRESS entries in a HOT
  * chain, without trying very hard to detect whether they're really
  * incompatible with the chain tip.  We also set it if we leave out a DEAD
- * tuple that a snapshot on a standby might still see.  This only really makes
- * sense for heap AM, it might need to be generalized for other AMs later.
+ * tuple that a snapshot on a standby might still see, and then we set
+ * indexInfo->ii_DeadTuplesSkipped as well.  This only really makes sense for
+ * heap AM, it might need to be generalized for other AMs later.
  */
 static inline double
 table_index_build_scan(Relation table_rel,

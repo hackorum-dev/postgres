@@ -293,6 +293,21 @@ REINDEX [ ( <replaceable class="parameter">option</replaceable> [, ...] ) ] { DA
   </para>
 
   <para>
+   An index rebuilt by <command>REINDEX</command> is not always usable for
+   queries right away.  The rebuilt index does not contain dead row versions,
+   that is, row versions left behind by updates and deletes that
+   <command>VACUUM</command> has not removed yet.  A query on a standby
+   server might still be able to see such a row version.  If the table
+   contained any, the index therefore cannot be used by the transaction that
+   rebuilt it, and in the worst case it cannot be used as long as
+   transactions exist that predate the rebuild.  Until then, queries that
+   used the index before have to use other plans, such as sequential scans.
+   Running <command>VACUUM</command> on the table right before
+   <command>REINDEX</command> makes this less likely.  It does not apply to
+   <command>REINDEX CONCURRENTLY</command>.
+  </para>
+
+  <para>
    While <command>REINDEX</command> is running, the <xref
    linkend="guc-search-path"/> is temporarily changed to <literal>pg_catalog,
    pg_temp</literal>.

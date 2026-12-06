@@ -142,12 +142,16 @@ typedef struct BTShared
 	 *
 	 * brokenhotchain indicates if any worker detected a broken HOT chain
 	 * during build.
+	 *
+	 * deadtuplesskipped indicates if any worker left out a dead tuple that a
+	 * snapshot on a standby might still see.
 	 */
 	int			nparticipantsdone;
 	double		reltuples;
 	bool		havedead;
 	double		indtuples;
 	bool		brokenhotchain;
+	bool		deadtuplesskipped;
 
 	/*
 	 * ParallelTableScanDescData data follows. Can't directly embed here, as
@@ -284,7 +288,8 @@ static void _bt_begin_parallel(BTBuildState *buildstate, bool isconcurrent,
 static void _bt_end_parallel(BTLeader *btleader);
 static Size _bt_parallel_estimate_shared(Relation heap, Snapshot snapshot);
 static double _bt_parallel_heapscan(BTBuildState *buildstate,
-									bool *brokenhotchain);
+									bool *brokenhotchain,
+									bool *deadtuplesskipped);
 static void _bt_leader_participate_as_worker(BTBuildState *buildstate);
 static void _bt_parallel_scan_and_sort(BTSpool *btspool, BTSpool *btspool2,
 									   BTShared *btshared, Sharedsort *sharedsort,
@@ -483,7 +488,8 @@ _bt_spools_heapscan(Relation heap, Relation index, BTBuildState *buildstate,
 										   NULL);
 	else
 		reltuples = _bt_parallel_heapscan(buildstate,
-										  &indexInfo->ii_BrokenHotChain);
+										  &indexInfo->ii_BrokenHotChain,
+										  &indexInfo->ii_DeadTuplesSkipped);
 
 	/*
 	 * Set the progress target for the next phase.  Reset the block number
@@ -1517,6 +1523,7 @@ _bt_begin_parallel(BTBuildState *buildstate, bool isconcurrent, int request)
 	btshared->havedead = false;
 	btshared->indtuples = 0.0;
 	btshared->brokenhotchain = false;
+	btshared->deadtuplesskipped = false;
 	table_parallelscan_initialize(btspool->heap,
 								  ParallelTableScanFromBTShared(btshared),
 								  snapshot);
@@ -1649,12 +1656,14 @@ _bt_parallel_estimate_shared(Relation heap, Snapshot snapshot)
  * as a worker, we should end up here just as workers are finishing).
  *
  * Fills in fields needed for ambuild statistics, and lets caller set
- * field indicating that some worker encountered a broken HOT chain.
+ * fields indicating that some worker encountered a broken HOT chain, or left
+ * out a dead tuple.
  *
  * Returns the total number of heap tuples scanned.
  */
 static double
-_bt_parallel_heapscan(BTBuildState *buildstate, bool *brokenhotchain)
+_bt_parallel_heapscan(BTBuildState *buildstate, bool *brokenhotchain,
+					  bool *deadtuplesskipped)
 {
 	BTShared   *btshared = buildstate->btleader->btshared;
 	int			nparticipanttuplesorts;
@@ -1669,6 +1678,7 @@ _bt_parallel_heapscan(BTBuildState *buildstate, bool *brokenhotchain)
 			buildstate->havedead = btshared->havedead;
 			buildstate->indtuples = btshared->indtuples;
 			*brokenhotchain = btshared->brokenhotchain;
+			*deadtuplesskipped = btshared->deadtuplesskipped;
 			reltuples = btshared->reltuples;
 			SpinLockRelease(&btshared->mutex);
 			break;
@@ -1959,6 +1969,8 @@ _bt_parallel_scan_and_sort(BTSpool *btspool, BTSpool *btspool2,
 	btshared->indtuples += buildstate.indtuples;
 	if (indexInfo->ii_BrokenHotChain)
 		btshared->brokenhotchain = true;
+	if (indexInfo->ii_DeadTuplesSkipped)
+		btshared->deadtuplesskipped = true;
 	SpinLockRelease(&btshared->mutex);
 
 	/* Notify leader */

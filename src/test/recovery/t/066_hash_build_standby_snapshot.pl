@@ -16,7 +16,7 @@ use PostgreSQL::Test::Cluster;
 use Test::More;
 
 my $primary = PostgreSQL::Test::Cluster->new('primary');
-$primary->init(allows_streaming => 1);
+$primary->init(allows_streaming => 'logical');
 $primary->append_conf('postgresql.conf', 'autovacuum = off');
 $primary->start;
 
@@ -33,8 +33,14 @@ $primary->safe_psql(
 	CREATE INDEX tab_reindex_idx ON tab_reindex USING hash (k);
 });
 
-# Avoid unrelated recovery conflicts from pruning system catalogs.
+# Avoid unrelated recovery conflicts from pruning system catalogs.  The
+# commands below replace catalog rows, for instance REINDEX may update the
+# pg_index row of the index, and pruning the old version of such a row would
+# conflict with the snapshot on the standby.  A logical replication slot
+# holds back the xmin horizon of the catalogs only, so those versions stay.
 $primary->safe_psql('postgres', 'VACUUM FREEZE');
+$primary->safe_psql('postgres',
+	q{SELECT pg_create_logical_replication_slot('catalog_rows', 'pgoutput')});
 
 $primary->backup('backup');
 my $standby = PostgreSQL::Test::Cluster->new('standby');
@@ -65,16 +71,12 @@ is( $primary->safe_psql(
 	'the key is changed by a HOT update');
 $primary->safe_psql('postgres', q{DELETE FROM tab_reindex WHERE k = 1});
 
-# Build the indexes.  Use one transaction, so that no command prunes the
-# catalog rows replaced by an earlier one, which would conflict with the
-# snapshot on the standby.
+# Build the indexes.
 $primary->safe_psql(
 	'postgres', q{
-	BEGIN;
 	CREATE INDEX tab_delete_idx ON tab_delete USING hash (k);
 	CREATE INDEX tab_update_idx ON tab_update USING hash (k);
 	REINDEX INDEX tab_reindex_idx;
-	COMMIT;
 });
 $primary->wait_for_replay_catchup($standby);
 
