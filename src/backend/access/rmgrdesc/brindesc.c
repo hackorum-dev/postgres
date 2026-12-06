@@ -68,6 +68,16 @@ brin_desc(StringInfo buf, XLogReaderState *record)
 		appendStringInfo(buf, "pagesPerRange %u, heapBlk %u, page offset %u",
 						 xlrec->pagesPerRange, xlrec->heapBlk, xlrec->regOffset);
 	}
+	else if (info == XLOG_BRIN_SUMMARIZE_CONFLICT)
+	{
+		xl_brin_summarize_conflict *xlrec = (xl_brin_summarize_conflict *) rec;
+
+		appendStringInfo(buf, "rel %u/%u/%u, snapshotConflictHorizon: %u, isCatalogRel: %c",
+						 xlrec->locator.spcOid, xlrec->locator.dbOid,
+						 xlrec->locator.relNumber,
+						 xlrec->snapshotConflictHorizon,
+						 xlrec->isCatalogRel ? 'T' : 'F');
+	}
 }
 
 const char *
@@ -100,6 +110,9 @@ brin_identify(uint8 info)
 			break;
 		case XLOG_BRIN_DESUMMARIZE:
 			id = "DESUMMARIZE";
+			break;
+		case XLOG_BRIN_SUMMARIZE_CONFLICT:
+			id = "SUMMARIZE_CONFLICT";
 			break;
 	}
 

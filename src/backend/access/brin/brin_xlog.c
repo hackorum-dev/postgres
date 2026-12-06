@@ -15,6 +15,7 @@
 #include "access/brin_xlog.h"
 #include "access/bufmask.h"
 #include "access/xlogutils.h"
+#include "storage/standby.h"
 
 
 /*
@@ -305,6 +306,24 @@ brin_xlog_desummarize_page(XLogReaderState *record)
 		UnlockReleaseBuffer(buffer);
 }
 
+static void
+brin_xlog_summarize_conflict(XLogReaderState *record)
+{
+	xl_brin_summarize_conflict *xlrec;
+
+	xlrec = (xl_brin_summarize_conflict *) XLogRecGetData(record);
+
+	/*
+	 * The record that follows installs a summary which might not cover heap
+	 * tuples that a snapshot on this standby still sees.  Those snapshots
+	 * have to be gone before we replay it.
+	 */
+	if (InHotStandby)
+		ResolveRecoveryConflictWithSnapshot(xlrec->snapshotConflictHorizon,
+											xlrec->isCatalogRel,
+											xlrec->locator);
+}
+
 void
 brin_redo(XLogReaderState *record)
 {
@@ -329,6 +348,9 @@ brin_redo(XLogReaderState *record)
 			break;
 		case XLOG_BRIN_DESUMMARIZE:
 			brin_xlog_desummarize_page(record);
+			break;
+		case XLOG_BRIN_SUMMARIZE_CONFLICT:
+			brin_xlog_summarize_conflict(record);
 			break;
 		default:
 			elog(PANIC, "brin_redo: unknown op code %u", info);

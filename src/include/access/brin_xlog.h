@@ -34,6 +34,7 @@
 #define XLOG_BRIN_SAMEPAGE_UPDATE	0x30
 #define XLOG_BRIN_REVMAP_EXTEND		0x40
 #define XLOG_BRIN_DESUMMARIZE		0x50
+#define XLOG_BRIN_SUMMARIZE_CONFLICT	0x60
 
 #define XLOG_BRIN_OPMASK			0x70
 /*
@@ -141,6 +142,25 @@ typedef struct xl_brin_desummarize
 
 #define SizeOfBrinDesummarize	(offsetof(xl_brin_desummarize, regOffset) + \
 								 sizeof(OffsetNumber))
+
+/*
+ * This is what we need to know about the dead heap tuples that the
+ * summarization of a page range left out.  This record only exists to
+ * generate a conflict point for Hot Standby, like xl_btree_reuse_page.
+ *
+ * Note that we must include the RelFileLocator of the table in the record,
+ * because no buffer is registered with it.
+ */
+typedef struct xl_brin_summarize_conflict
+{
+	RelFileLocator locator;
+	TransactionId snapshotConflictHorizon;
+	bool		isCatalogRel;	/* to handle recovery conflict during logical
+								 * decoding on standby */
+} xl_brin_summarize_conflict;
+
+#define SizeOfBrinSummarizeConflict	(offsetof(xl_brin_summarize_conflict, isCatalogRel) + \
+									 sizeof(bool))
 
 
 extern void brin_redo(XLogReaderState *record);

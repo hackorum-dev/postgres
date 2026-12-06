@@ -168,8 +168,10 @@ typedef struct ExprState
  *		entries for a particular index.  Used for both index_build and
  *		retail creation of index entries.
  *
- * ii_Concurrent, ii_BrokenHotChain, and ii_ParallelWorkers are used only
- * during index build; they're conventionally zeroed otherwise.
+ * ii_Concurrent, ii_BrokenHotChain, ii_DeadTuplesHorizon, and
+ * ii_ParallelWorkers are used only during index build; they're conventionally
+ * zeroed otherwise.  ii_DeadTuplesHorizon is not collected from the workers
+ * of a parallel build.
  * ----------------
  */
 typedef struct IndexInfo
@@ -223,6 +225,8 @@ typedef struct IndexInfo
 	bool		ii_Concurrent;
 	/* did we detect any broken HOT chains? */
 	bool		ii_BrokenHotChain;
+	/* newest XID that deleted a dead tuple the build scan left out, if any */
+	TransactionId ii_DeadTuplesHorizon;
 	/* is it a summarizing index? */
 	bool		ii_Summarizing;
 	/* is it a WITHOUT OVERLAPS index? */
