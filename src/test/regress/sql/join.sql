@@ -3932,6 +3932,15 @@ WHERE j1.b = j2.b
   AND (j1.a*j1.c/3) = (random()/3 + 3)::int
   AND (random()/3 + 3)::int = (j2.a*j2.c/3);
 
+-- Identical volatile restrictions on both sides must both be kept
+EXPLAIN (COSTS OFF)
+SELECT * FROM sj j1, sj j2
+WHERE j1.a = j2.a AND random() < j1.b AND random() < j2.b;
+-- ... but identical non-volatile ones are still merged
+EXPLAIN (COSTS OFF)
+SELECT * FROM sj j1, sj j2
+WHERE j1.a = j2.a AND abs(j1.b) < 10 AND abs(j2.b) < 10;
+
 -- Multiple filters
 CREATE UNIQUE INDEX sj_temp_idx1 ON sj(a,b,c);
 
