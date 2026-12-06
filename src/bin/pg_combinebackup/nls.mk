@@ -14,6 +14,8 @@ GETTEXT_FILES    = $(FRONTEND_COMMON_GETTEXT_FILES) \
                    ../../common/file_utils.c \
                    ../../common/jsonapi.c \
                    ../../common/parse_manifest.c \
+                   ../../common/rmtree.c \
+                   ../../common/stringinfo.c \
                    ../../fe_utils/option_utils.c \
                    ../../fe_utils/version.c
 GETTEXT_TRIGGERS = $(FRONTEND_COMMON_GETTEXT_TRIGGERS) \
