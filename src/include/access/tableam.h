@@ -1860,8 +1860,10 @@ table_scan_analyze_next_tuple(TableScanDesc scan,
  * any potentially broken HOT chains.  Currently, we set this if there are any
  * RECENTLY_DEAD or DELETE_IN_PROGRESS entries in a HOT chain, without trying
  * very hard to detect whether they're really incompatible with the chain tip.
- * This only really makes sense for heap AM, it might need to be generalized
- * for other AMs later.
+ * Another side effect is to advance indexInfo->ii_DeadTuplesHorizon to the
+ * newest XID that deleted a DEAD tuple, which the scan leaves out.  This only
+ * really makes sense for heap AM, it might need to be generalized for other
+ * AMs later.
  */
 static inline double
 table_index_build_scan(Relation table_rel,

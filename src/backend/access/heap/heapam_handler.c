@@ -21,6 +21,7 @@
 
 #include "access/genam.h"
 #include "access/heapam.h"
+#include "access/heapam_xlog.h"
 #include "access/heaptoast.h"
 #include "access/multixact.h"
 #include "access/rewriteheap.h"
@@ -1379,7 +1380,18 @@ heapam_index_build_range_scan(Relation heapRelation,
 											 hscan->rs_cbuf))
 			{
 				case HEAPTUPLE_DEAD:
-					/* Definitely dead, we can ignore it */
+
+					/*
+					 * Definitely dead, we can ignore it.  But remember the
+					 * newest XID that deleted such a tuple.  A snapshot on a
+					 * standby might still see the tuple, if the standby does
+					 * not report its xmin to us.  A caller that must not
+					 * leave out such a tuple without telling the standby,
+					 * such as the summarization of a BRIN page range, logs
+					 * the XID as a snapshot conflict horizon.
+					 */
+					HeapTupleHeaderAdvanceConflictHorizon(heapTuple->t_data,
+														  &indexInfo->ii_DeadTuplesHorizon);
 					indexIt = false;
 					tupleIsAlive = false;
 					break;

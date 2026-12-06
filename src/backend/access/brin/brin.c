@@ -1822,9 +1822,35 @@ summarize_range(IndexInfo *indexInfo, BrinBuildState *state, Relation heapRel,
 	 * cases.
 	 */
 	state->bs_currRangeStart = heapBlk;
+	indexInfo->ii_DeadTuplesHorizon = InvalidTransactionId;
 	table_index_build_range_scan(heapRel, state->bs_irel, indexInfo, false, true, false,
 								 heapBlk, scanNumBlks,
 								 brinbuildCallback, state, NULL);
+
+	/*
+	 * The scan left out the heap tuples that are dead to every snapshot on
+	 * this server, so the summary we are about to install might not cover
+	 * them.  A snapshot on a standby could still see such a tuple, and it
+	 * must not use the new summary.  The tuples stay in the heap, so no other
+	 * WAL record makes the standby resolve that conflict.  Log a snapshot
+	 * conflict horizon of our own, before the record that replaces the
+	 * placeholder tuple.  nbtree and hash do the same when they delete index
+	 * tuples that point to dead heap tuples (see xl_btree_delete and
+	 * xl_hash_vacuum_one_page).
+	 */
+	if (TransactionIdIsValid(indexInfo->ii_DeadTuplesHorizon) &&
+		RelationNeedsWAL(state->bs_irel) && XLogStandbyInfoActive())
+	{
+		xl_brin_summarize_conflict xlrec;
+
+		xlrec.locator = heapRel->rd_locator;
+		xlrec.snapshotConflictHorizon = indexInfo->ii_DeadTuplesHorizon;
+		xlrec.isCatalogRel = RelationIsAccessibleInLogicalDecoding(heapRel);
+
+		XLogBeginInsert();
+		XLogRegisterData(&xlrec, SizeOfBrinSummarizeConflict);
+		XLogInsert(RM_BRIN_ID, XLOG_BRIN_SUMMARIZE_CONFLICT);
+	}
 
 	/*
 	 * Now we update the values obtained by the scan with the placeholder

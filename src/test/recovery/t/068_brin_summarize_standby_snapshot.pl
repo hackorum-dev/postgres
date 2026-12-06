@@ -2,13 +2,14 @@
 # Copyright (c) 2026, PostgreSQL Global Development Group
 
 # Test that a snapshot on a standby gets correct results through a BRIN index
-# after a page range was summarized again on the primary.
+# when a page range is summarized again on the primary.
 #
 # Summarizing a page range leaves out the row versions that are dead on the
 # primary.  With hot_standby_feedback off, the primary does not know about
 # the snapshots on a standby, and one of them might still see such a row
 # version.  The summarization does not remove the row version from the table,
-# so replaying it does not conflict with that snapshot.
+# so it logs a snapshot conflict horizon of its own, and the standby must not
+# replay the new summary while such a snapshot exists.
 use strict;
 use warnings FATAL => 'all';
 
@@ -36,6 +37,10 @@ $primary->backup('backup');
 my $standby = PostgreSQL::Test::Cluster->new('standby');
 $standby->init_from_backup($primary, 'backup', has_streaming => 1);
 $standby->append_conf('postgresql.conf', 'hot_standby_feedback = off');
+
+# Make the replay wait for a conflicting snapshot, instead of cancelling its
+# query after a while.
+$standby->append_conf('postgresql.conf', 'max_standby_streaming_delay = -1');
 $standby->start;
 
 # Take a snapshot on the standby.  This session has no choice but the index,
@@ -62,16 +67,26 @@ is( $primary->safe_psql(
 	'1',
 	'the page range is summarized again');
 
-# The summarization does not commit a transaction that has an XID, so its
-# WAL records are not flushed right away.  Wait until the standby has
-# replayed all the WAL inserted so far, not just what was written out.
-$primary->wait_for_catchup($standby, 'replay', $primary->lsn('insert'));
-
-# The standby snapshot still sees the deleted row.
+# The standby must not replay the new summary while the snapshot exists, so
+# the replay has to wait.  The snapshot still sees the deleted row.
+$standby->wait_for_event('startup', 'RecoveryConflictSnapshot');
 is($reader->query_safe(q{SELECT k FROM tab WHERE k = 1}), '1',
 	'standby snapshot finds a row deleted before the range was summarized again'
 );
+
+# The replay continues once the snapshot is gone.  The summarization does
+# not commit a transaction that has an XID, so its WAL records are not
+# flushed right away; wait for all the WAL inserted so far, not just for
+# what was written out.
 $reader->query_safe('COMMIT');
+$primary->wait_for_catchup($standby, 'replay', $primary->lsn('insert'));
+
+# A snapshot taken now does not see the deleted row, and it gets correct
+# results with the new summary.
+is($reader->query_safe(q{SELECT k FROM tab WHERE k = 1}),
+	'', 'new standby snapshot does not find the deleted row');
+is($reader->query_safe(q{SELECT k FROM tab WHERE k = 5}),
+	'5', 'new standby snapshot finds the other row through the index');
 $reader->quit;
 
 done_testing();

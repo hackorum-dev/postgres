@@ -1553,6 +1553,7 @@ index_concurrently_build(Oid heapRelationId,
 	Assert(!indexInfo->ii_ReadyForInserts);
 	indexInfo->ii_Concurrent = true;
 	indexInfo->ii_BrokenHotChain = false;
+	indexInfo->ii_DeadTuplesHorizon = InvalidTransactionId;
 
 	/* Now build the index */
 	index_build(heapRel, indexRelation, indexInfo, false, true, true);

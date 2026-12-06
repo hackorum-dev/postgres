@@ -132,6 +132,16 @@ brin_summarize_new_values().  Both these procedures scan all the
 unsummarized ranges, and create a summary tuple.  Again, this includes the
 partially-filled page range at the end of the table.
 
+Summarization leaves out the heap tuples that are dead to all snapshots on
+the server, so the summary might not cover them.  A snapshot on a standby
+that does not report its xmin might still see such a tuple, and must not use
+that summary.  The tuples are not removed from the heap, so nothing else
+would tell the standby.  Therefore the summarization WAL-logs the newest XID
+that deleted such a tuple before it installs the summary.  Replaying that
+record resolves the conflict with the snapshots that might still see the
+tuples, the same way as replaying the deletion of index tuples in nbtree or
+hash does.
+
 Vacuuming
 ---------
 
