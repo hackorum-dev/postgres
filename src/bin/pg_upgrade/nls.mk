@@ -1,6 +1,7 @@
 # src/bin/pg_upgrade/nls.mk
 CATALOG_NAME     = pg_upgrade
-GETTEXT_FILES    = check.c \
+GETTEXT_FILES    = $(FRONTEND_COMMON_GETTEXT_FILES) \
+                   check.c \
                    controldata.c \
                    dump.c \
                    exec.c \
@@ -19,19 +20,23 @@ GETTEXT_FILES    = check.c \
                    task.c \
                    util.c \
                    version.c \
+                   ../../common/exec.c \
                    ../../common/fe_memutils.c \
                    ../../common/file_utils.c \
                    ../../common/restricted_token.c \
+                   ../../common/rmtree.c \
+                   ../../common/stringinfo.c \
                    ../../common/username.c \
+                   ../../common/wait_error.c \
                    ../../fe_utils/option_utils.c \
                    ../../fe_utils/string_utils.c \
                    ../../fe_utils/version.c
-GETTEXT_TRIGGERS = pg_fatal \
+GETTEXT_TRIGGERS = $(FRONTEND_COMMON_GETTEXT_TRIGGERS) \
                    pg_log:2 \
                    prep_status \
                    prep_status_progress \
                    report_status:2
-GETTEXT_FLAGS    = pg_fatal:1:c-format \
+GETTEXT_FLAGS    = $(FRONTEND_COMMON_GETTEXT_FLAGS) \
                    pg_log:2:c-format \
                    prep_status:1:c-format \
                    prep_status_progress:1:c-format \
