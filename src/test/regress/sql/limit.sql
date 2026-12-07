@@ -153,6 +153,59 @@ select sum(tenthous) as s1, sum(tenthous) + random()*0 as s2
   from tenk1 group by thousand order by thousand limit 3;
 
 --
+-- Textually identical volatile output expressions are separate evaluations,
+-- even when one of them is a sort key and the others are postponed past the
+-- Sort.  GROUP BY is different: there an equal expression is the grouped value.
+--
+
+create temp sequence tlvseq;
+
+explain (verbose, costs off)
+select nextval('tlvseq') as x, nextval('tlvseq') as y
+  from generate_series(1, 3) order by x;
+
+select nextval('tlvseq') as x, nextval('tlvseq') as y
+  from generate_series(1, 3) order by x;
+
+select setval('tlvseq', 1, false);
+select nextval('tlvseq') as x, nextval('tlvseq') * 10 as y
+  from generate_series(1, 3) order by x;
+
+select setval('tlvseq', 1, false);
+select nextval('tlvseq') as x, nextval('tlvseq') as y,
+       row_number() over (order by nextval('tlvseq'))
+  from generate_series(1, 2);
+
+-- with a set-returning function beside them
+select setval('tlvseq', 1, false);
+select generate_series(1, 2) as g, nextval('tlvseq') as x,
+       nextval('tlvseq') as y
+  from generate_series(1, 1) order by x;
+
+-- GROUP BY keeps referring to the grouped value
+select setval('tlvseq', 1, false);
+select nextval('tlvseq') as x, nextval('tlvseq') * 10 as y
+  from generate_series(1, 3) group by x order by x;
+
+-- A Gather must pass up a column already computed below it, not match it to
+-- the sort item
+begin;
+set local parallel_setup_cost = 0;
+set local parallel_tuple_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain (verbose, costs off)
+select clock_timestamp() + unique1 * interval '1 s' as x,
+       clock_timestamp() + unique1 * interval '1 s' as y
+  from tenk1 order by x;
+rollback;
+
+-- A window function with a volatile argument can't be evaluated again
+select setval('tlvseq', 1, false);
+select sum(nextval('tlvseq')) over () as x, sum(nextval('tlvseq')) over () as y
+  from generate_series(1, 2) order by x;
+
+--
 -- FETCH FIRST
 -- Check the WITH TIES clause
 --

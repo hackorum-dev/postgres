@@ -48,8 +48,7 @@ typedef struct
 {
 	PlannerInfo *root;
 	bool		is_grouping_target; /* true if processing grouping target */
-	/* This is a List of bare expressions: */
-	List	   *input_target_exprs; /* exprs available from input */
+	PathTarget *input_target;	/* exprs available from input, or NULL */
 	/* These are Lists of Lists of split_pathtarget_items: */
 	List	   *level_srfs;		/* SRF exprs to evaluate at each level */
 	List	   *level_input_vars;	/* input vars needed at each level */
@@ -735,6 +734,34 @@ add_column_to_pathtarget(PathTarget *target, Expr *expr, Index sortgroupref)
 }
 
 /*
+ * is_volatile_sortitem_twin
+ *		Is 'expr' a volatile expression that must not be taken from a lower
+ *		target entry labeled 'lower_sortgroupref', even though it is equal()?
+ *
+ * Textually identical volatile expressions are separate evaluations.  A
+ * sort/group item computed below a Sort, Unique or WindowAgg is matched to
+ * its upper reference by its label, not by equal(); any other equal()
+ * expression is a different instance and has to be evaluated on its own.
+ * GROUP BY items are the exception: the parser accepts an expression equal
+ * to a grouping expression only as a reference to the grouped value.  SRFs
+ * are excluded too, since textually equal SRFs are deliberately evaluated
+ * just once.  So are Aggrefs and WindowFuncs with volatile arguments: like
+ * Vars, they can only be taken from below, not evaluated again.
+ */
+bool
+is_volatile_sortitem_twin(PlannerInfo *root, Node *expr,
+						  Index lower_sortgroupref)
+{
+	return lower_sortgroupref != 0 &&
+		!IsA(expr, Aggref) &&
+		!IsA(expr, WindowFunc) &&
+		get_sortgroupref_clause_noerr(lower_sortgroupref,
+									  root->parse->groupClause) == NULL &&
+		!expression_returns_set(expr) &&
+		contain_volatile_functions(expr);
+}
+
+/*
  * add_new_column_to_pathtarget
  *		Append a target column to the PathTarget, but only if it's not
  *		equal() to any pre-existing target expression.
@@ -972,7 +999,7 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 	 */
 	context.root = root;
 	context.is_grouping_target = is_grouping_target;
-	context.input_target_exprs = input_target ? input_target->exprs : NIL;
+	context.input_target = input_target;
 
 	/*
 	 * Initialize with empty level-zero lists, and no levels after that.
@@ -1134,6 +1161,35 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 }
 
 /*
+ * available_in_input_target
+ *		Can 'node' be taken from the split's input_target?
+ *
+ * This must agree with what setrefs.c will do, so if 'node' is not a
+ * sort/group item itself, ignore input entries that it is a volatile twin of.
+ */
+static bool
+available_in_input_target(split_pathtarget_context *context, Node *node)
+{
+	PathTarget *input_target = context->input_target;
+	int			i = 0;
+
+	if (input_target == NULL)
+		return false;
+
+	foreach_ptr(Node, expr, input_target->exprs)
+	{
+		Index		sgref = get_pathtarget_sortgroupref(input_target, i);
+
+		i++;
+		if (equal(node, expr) &&
+			(context->current_sgref != 0 ||
+			 !is_volatile_sortitem_twin(context->root, node, sgref)))
+			return true;
+	}
+	return false;
+}
+
+/*
  * Recursively examine expressions for split_pathtarget_at_srfs.
  *
  * Note we make no effort here to prevent duplicate entries in the output
@@ -1171,7 +1227,7 @@ split_pathtarget_walker(Node *node, split_pathtarget_context *context)
 	 * substructure.  (Note in particular that this preserves the identity of
 	 * any expressions that appear as sortgrouprefs in input_target.)
 	 */
-	if (list_member(context->input_target_exprs, sanitized_node))
+	if (available_in_input_target(context, sanitized_node))
 	{
 		split_pathtarget_item *item = palloc_object(split_pathtarget_item);
 

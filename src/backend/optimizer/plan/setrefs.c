@@ -193,6 +193,9 @@ static List *fix_join_expr(PlannerInfo *root,
 						   double num_exec);
 static Node *fix_join_expr_mutator(Node *node,
 								   fix_join_expr_context *context);
+static AttrNumber find_nontwin_tlist_member(PlannerInfo *root, Node *node,
+											List *tlist,
+											AttrNumber firstresno);
 static Node *fix_upper_expr(PlannerInfo *root,
 							Node *node,
 							indexed_tlist *subplan_itlist,
@@ -3354,6 +3357,33 @@ fix_join_expr_mutator(Node *node, fix_join_expr_context *context)
 }
 
 /*
+ * find_nontwin_tlist_member
+ *		Find the first entry of a lower tlist, starting at 'firstresno', that
+ *		is equal() to 'node' and that 'node' may be taken from.
+ *
+ * 'firstresno' is the first equal() entry.  If that is a sort item that
+ * is_volatile_sortitem_twin() rejects, a later entry can still be the
+ * evaluation we want, for example when a Gather passes up a column that was
+ * already computed below it.  Returns InvalidAttrNumber if there is none.
+ */
+static AttrNumber
+find_nontwin_tlist_member(PlannerInfo *root, Node *node, List *tlist,
+						  AttrNumber firstresno)
+{
+	ListCell   *lc;
+
+	for_each_from(lc, tlist, firstresno - 1)
+	{
+		TargetEntry *tle = lfirst_node(TargetEntry, lc);
+
+		if ((tle->resno == firstresno || equal(node, tle->expr)) &&
+			!is_volatile_sortitem_twin(root, node, tle->ressortgroupref))
+			return tle->resno;
+	}
+	return InvalidAttrNumber;
+}
+
+/*
  * fix_upper_expr
  *		Modifies an expression tree so that all Var nodes reference outputs
  *		of a subplan.  Also looks for Aggref nodes that should be replaced
@@ -3450,7 +3480,19 @@ fix_upper_expr_mutator(Node *node, fix_upper_expr_context *context)
 												  context->subplan_itlist,
 												  context->newvarno);
 		if (newvar)
-			return (Node *) newvar;
+		{
+			AttrNumber	resno;
+
+			/* The first match might be a sort item we mustn't use */
+			resno = find_nontwin_tlist_member(context->root, node,
+											  context->subplan_itlist->tlist,
+											  newvar->varattno);
+			if (resno != InvalidAttrNumber)
+			{
+				newvar->varattno = resno;
+				return (Node *) newvar;
+			}
+		}
 	}
 	/* Special cases (apply only AFTER failing to match to lower tlist) */
 	if (IsA(node, Param))

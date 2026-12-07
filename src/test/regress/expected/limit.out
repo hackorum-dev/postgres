@@ -556,6 +556,139 @@ select sum(tenthous) as s1, sum(tenthous) + random()*0 as s2
 (3 rows)
 
 --
+-- Textually identical volatile output expressions are separate evaluations,
+-- even when one of them is a sort key and the others are postponed past the
+-- Sort.  GROUP BY is different: there an equal expression is the grouped value.
+--
+create temp sequence tlvseq;
+explain (verbose, costs off)
+select nextval('tlvseq') as x, nextval('tlvseq') as y
+  from generate_series(1, 3) order by x;
+                              QUERY PLAN                              
+----------------------------------------------------------------------
+ Result
+   Output: (nextval('tlvseq'::regclass)), nextval('tlvseq'::regclass)
+   ->  Sort
+         Output: (nextval('tlvseq'::regclass))
+         Sort Key: (nextval('tlvseq'::regclass))
+         ->  Function Scan on pg_catalog.generate_series
+               Output: nextval('tlvseq'::regclass)
+               Function Call: generate_series(1, 3)
+(8 rows)
+
+select nextval('tlvseq') as x, nextval('tlvseq') as y
+  from generate_series(1, 3) order by x;
+ x | y 
+---+---
+ 1 | 4
+ 2 | 5
+ 3 | 6
+(3 rows)
+
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select nextval('tlvseq') as x, nextval('tlvseq') * 10 as y
+  from generate_series(1, 3) order by x;
+ x | y  
+---+----
+ 1 | 40
+ 2 | 50
+ 3 | 60
+(3 rows)
+
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select nextval('tlvseq') as x, nextval('tlvseq') as y,
+       row_number() over (order by nextval('tlvseq'))
+  from generate_series(1, 2);
+ x | y | row_number 
+---+---+------------
+ 1 | 3 |          1
+ 2 | 4 |          2
+(2 rows)
+
+-- with a set-returning function beside them
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select generate_series(1, 2) as g, nextval('tlvseq') as x,
+       nextval('tlvseq') as y
+  from generate_series(1, 1) order by x;
+ g | x | y 
+---+---+---
+ 1 | 1 | 2
+ 2 | 1 | 3
+(2 rows)
+
+-- GROUP BY keeps referring to the grouped value
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select nextval('tlvseq') as x, nextval('tlvseq') * 10 as y
+  from generate_series(1, 3) group by x order by x;
+ x | y  
+---+----
+ 1 | 10
+ 2 | 20
+ 3 | 30
+(3 rows)
+
+-- A Gather must pass up a column already computed below it, not match it to
+-- the sort item
+begin;
+set local parallel_setup_cost = 0;
+set local parallel_tuple_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain (verbose, costs off)
+select clock_timestamp() + unique1 * interval '1 s' as x,
+       clock_timestamp() + unique1 * interval '1 s' as y
+  from tenk1 order by x;
+                                                                               QUERY PLAN                                                                               
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Gather Merge
+   Output: ((clock_timestamp() + ((unique1)::double precision * '@ 1 sec'::interval))), ((clock_timestamp() + ((unique1)::double precision * '@ 1 sec'::interval)))
+   Workers Planned: 2
+   ->  Result
+         Output: ((clock_timestamp() + ((unique1)::double precision * '@ 1 sec'::interval))), (clock_timestamp() + ((unique1)::double precision * '@ 1 sec'::interval))
+         ->  Sort
+               Output: ((clock_timestamp() + ((unique1)::double precision * '@ 1 sec'::interval))), unique1
+               Sort Key: ((clock_timestamp() + ((tenk1.unique1)::double precision * '@ 1 sec'::interval)))
+               ->  Parallel Seq Scan on public.tenk1
+                     Output: (clock_timestamp() + ((unique1)::double precision * '@ 1 sec'::interval)), unique1
+(10 rows)
+
+rollback;
+-- A window function with a volatile argument can't be evaluated again
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select sum(nextval('tlvseq')) over () as x, sum(nextval('tlvseq')) over () as y
+  from generate_series(1, 2) order by x;
+ x | y 
+---+---
+ 3 | 3
+ 3 | 3
+(2 rows)
+
+--
 -- FETCH FIRST
 -- Check the WITH TIES clause
 --
