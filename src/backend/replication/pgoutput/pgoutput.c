@@ -911,6 +911,8 @@ pgoutput_ensure_entry_cxt(PGOutputData *data, RelationSyncEntry *entry)
 
 	MemoryContextCopyAndSetIdentifier(entry->entry_cxt,
 									  RelationGetRelationName(relation));
+
+	RelationClose(relation);
 }
 
 /*
@@ -1088,6 +1090,7 @@ check_and_init_gencol(PGOutputData *data, List *publications,
 	if (!gencolpresent)
 	{
 		entry->include_gencols_type = PUBLISH_GENCOLS_NONE;
+		RelationClose(relation);
 		return;
 	}
 
@@ -1117,6 +1120,8 @@ check_and_init_gencol(PGOutputData *data, List *publications,
 						   get_namespace_name(RelationGetNamespace(relation)),
 						   RelationGetRelationName(relation)));
 	}
+
+	RelationClose(relation);
 }
 
 /*
