@@ -97,13 +97,15 @@ typedef struct BrinShared
 	 *
 	 * nparticipantsdone is number of worker processes finished.
 	 *
-	 * reltuples is the total number of input heap tuples.
+	 * reltuples is the total number of live heap tuples; indexrows counts
+	 * only those that passed the index predicate.
 	 *
 	 * brokenhotchain indicates if any worker detected a broken HOT chain
 	 * during build.
 	 */
 	int			nparticipantsdone;
 	double		reltuples;
+	double		indexrows;
 	bool		brokenhotchain;
 
 	/*
@@ -163,6 +165,7 @@ typedef struct BrinBuildState
 	Relation	bs_irel;
 	double		bs_numtuples;
 	double		bs_reltuples;
+	double		bs_indexrows;
 	Buffer		bs_currentInsertBuf;
 	BlockNumber bs_pagesPerRange;
 	BlockNumber bs_currRangeStart;
@@ -1011,6 +1014,9 @@ brinbuildCallback(Relation index,
 	BrinBuildState *state = (BrinBuildState *) brstate;
 	BlockNumber thisblock;
 
+	if (tupleIsAlive)
+		state->bs_indexrows++;
+
 	thisblock = ItemPointerGetBlockNumber(tid);
 
 	/*
@@ -1061,6 +1067,9 @@ brinbuildCallbackParallel(Relation index,
 {
 	BrinBuildState *state = (BrinBuildState *) brstate;
 	BlockNumber thisblock;
+
+	if (tupleIsAlive)
+		state->bs_indexrows++;
 
 	thisblock = ItemPointerGetBlockNumber(tid);
 
@@ -1115,7 +1124,6 @@ brinbuild(Relation heap, Relation index, IndexInfo *indexInfo)
 {
 	IndexBuildResult *result;
 	double		reltuples;
-	double		idxtuples;
 	BrinRevmap *revmap;
 	BrinBuildState *state;
 	Buffer		meta;
@@ -1263,22 +1271,19 @@ brinbuild(Relation heap, Relation index, IndexInfo *indexInfo)
 							   state->bs_maxRangeStart);
 	}
 
-	/* release resources */
-	idxtuples = state->bs_numtuples;
-	brinRevmapTerminate(state->bs_rmAccess);
-	terminate_brin_buildstate(state);
-
 	/*
-	 * Return statistics
+	 * Report heap rows covered by the index, not the number of summaries.
 	 */
 	result = palloc_object(IndexBuildResult);
-
 	result->heap_tuples = reltuples;
-	result->index_tuples = reltuples;
+	result->index_tuples = (indexInfo->ii_Predicate == NIL) ?
+		reltuples : state->bs_indexrows;
 
 	elog(DEBUG1, "BRIN index built - reltuples %f indtuples %f",
-		 reltuples, idxtuples);
+		 reltuples, state->bs_numtuples);
 
+	brinRevmapTerminate(state->bs_rmAccess);
+	terminate_brin_buildstate(state);
 	return result;
 }
 
@@ -1689,6 +1694,7 @@ initialize_brin_buildstate(Relation idxRel, BrinRevmap *revmap,
 	state->bs_irel = idxRel;
 	state->bs_numtuples = 0;
 	state->bs_reltuples = 0;
+	state->bs_indexrows = 0;
 	state->bs_currentInsertBuf = InvalidBuffer;
 	state->bs_pagesPerRange = pagesPerRange;
 	state->bs_currRangeStart = 0;
@@ -2495,6 +2501,7 @@ _brin_begin_parallel(BrinBuildState *buildstate, Relation heap, Relation index,
 	/* Initialize mutable state */
 	brinshared->nparticipantsdone = 0;
 	brinshared->reltuples = 0.0;
+	brinshared->indexrows = 0.0;
 	brinshared->brokenhotchain = false;
 
 	table_parallelscan_initialize(heap,
@@ -2619,6 +2626,7 @@ _brin_parallel_heapscan(BrinBuildState *state, bool *brokenhotchain)
 		{
 			/* copy the data into leader state */
 			state->bs_reltuples = brinshared->reltuples;
+			state->bs_indexrows = brinshared->indexrows;
 			*brokenhotchain = brinshared->brokenhotchain;
 
 			SpinLockRelease(&brinshared->mutex);
@@ -2891,6 +2899,7 @@ _brin_parallel_scan_and_build(BrinBuildState *state,
 	SpinLockAcquire(&brinshared->mutex);
 	brinshared->nparticipantsdone++;
 	brinshared->reltuples += state->bs_reltuples;
+	brinshared->indexrows += state->bs_indexrows;
 	if (indexInfo->ii_BrokenHotChain)
 		brinshared->brokenhotchain = true;
 	SpinLockRelease(&brinshared->mutex);
