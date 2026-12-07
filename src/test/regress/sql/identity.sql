@@ -538,3 +538,16 @@ CREATE UNLOGGED TABLE identity_dump_unlogged (a INT GENERATED ALWAYS AS IDENTITY
 ALTER SEQUENCE identity_dump_unlogged_a_seq SET LOGGED;
 SELECT relname, relpersistence FROM pg_class
   WHERE relname ~ '^identity_dump_' ORDER BY 1;
+
+-- Replacing an identity sequence must not leave a stale cached lookup.
+CREATE TABLE itest_seqcache (a int GENERATED ALWAYS AS IDENTITY, b int);
+INSERT INTO itest_seqcache (b) VALUES (1);
+BEGIN;
+ALTER TABLE itest_seqcache ALTER COLUMN a DROP IDENTITY;
+ALTER TABLE itest_seqcache ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY (START WITH 100);
+INSERT INTO itest_seqcache (b) VALUES (2);
+SELECT a FROM itest_seqcache WHERE b = 2;
+ROLLBACK;
+INSERT INTO itest_seqcache (b) VALUES (3);
+SELECT * FROM itest_seqcache ORDER BY b;
+DROP TABLE itest_seqcache;

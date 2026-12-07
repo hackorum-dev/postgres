@@ -41,6 +41,7 @@
 #include "access/xact.h"
 #include "catalog/binary_upgrade.h"
 #include "catalog/catalog.h"
+#include "catalog/dependency.h"
 #include "catalog/heap.h"
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
@@ -2510,6 +2511,9 @@ RelationDestroyRelation(Relation relation, bool remember_tupdesc)
 	}
 	FreeTriggerDesc(relation->trigdesc);
 	list_free_deep(relation->rd_fkeylist);
+	/* Also frees the old identity sequence cache after an in-place rebuild. */
+	if (relation->rd_identityseqs)
+		pfree(relation->rd_identityseqs);
 	list_free(relation->rd_indexlist);
 	list_free(relation->rd_statlist);
 	bms_free(relation->rd_keyattr);
@@ -4844,6 +4848,43 @@ RelationGetFKeyList(Relation relation)
 }
 
 /*
+ * Get cached OID of an identity column's sequence
+ *
+ * Partitions are not cached, because their sequence is found through
+ * pg_inherits, which DETACH PARTITION CONCURRENTLY changes without
+ * invalidating them.
+ */
+Oid
+RelationGetIdentitySequence(Relation relation, AttrNumber attnum)
+{
+	int			natts = RelationGetNumberOfAttributes(relation);
+	Oid			seqid;
+
+	Assert(attnum > 0 && attnum <= natts);
+
+	/* Don't cache lookups for partitions; see above. */
+	if (relation->rd_rel->relispartition)
+		return getIdentitySequence(relation, attnum, false);
+
+	if (relation->rd_identityseqs != NULL &&
+		OidIsValid(relation->rd_identityseqs[attnum - 1]))
+		return relation->rd_identityseqs[attnum - 1];
+
+	/*
+	 * Catalog access can rebuild the relcache entry, so do not retain a
+	 * pointer into the cache across the lookup.
+	 */
+	seqid = getIdentitySequence(relation, attnum, false);
+
+	if (relation->rd_identityseqs == NULL)
+		relation->rd_identityseqs = (Oid *)
+			MemoryContextAllocZero(CacheMemoryContext, natts * sizeof(Oid));
+	relation->rd_identityseqs[attnum - 1] = seqid;
+
+	return seqid;
+}
+
+/*
  * RelationGetIndexList -- get a list of OIDs of indexes on this relation
  *
  * The index list is created only if someone requests it.  We scan pg_index
@@ -6606,6 +6647,7 @@ load_relcache_init_file(bool shared)
 		rel->rd_statlist = NIL;
 		rel->rd_fkeyvalid = false;
 		rel->rd_fkeylist = NIL;
+		rel->rd_identityseqs = NULL;
 		rel->rd_createSubid = InvalidSubTransactionId;
 		rel->rd_newRelfilelocatorSubid = InvalidSubTransactionId;
 		rel->rd_firstRelfilelocatorSubid = InvalidSubTransactionId;
