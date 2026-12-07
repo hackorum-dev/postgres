@@ -21,6 +21,10 @@
 #include "storage/shmem.h"
 #include "storage/subsystems.h"
 
+bool		debug_buffer_fast_pins = false;
+
+BufferFastPinStripe (*BufferFastPins)[BUFFER_FAST_PIN_STRIPES];
+pg_atomic_uint64 *BufferFastPinRetryAt;
 BufferDescPadded *BufferDescriptors;
 char	   *BufferBlocks;
 ConditionVariableMinimallyPadded *BufferIOCVArray;
@@ -59,7 +63,9 @@ const ShmemCallbacks BufferManagerShmemCallbacks = {
  *		process doesn't start to use a buffer while another is
  *		faulting it in.  see WaitIO and related routines.
  *
- * refcount --	Counts the number of processes holding pins on a buffer.
+ * refcount --	Counts pins recorded in the buffer header. If a buffer
+ *		allows fast pins, additional processes can hold pins in the
+ *		shared stripe array.
  *		A buffer is pinned during IO and immediately after a BufferAlloc().
  *		Pins must be released before end of transaction.  For efficiency the
  *		shared refcount isn't increased if an individual backend pins a buffer
@@ -73,6 +79,19 @@ const ShmemCallbacks BufferManagerShmemCallbacks = {
 static void
 BufferManagerShmemRequest(void *arg)
 {
+	if (debug_buffer_fast_pins)
+	{
+		ShmemRequestStruct(.name = "Buffer Fast Pins",
+						   .size = BUFFER_FAST_PIN_BUCKETS * sizeof(*BufferFastPins),
+						   .alignment = PG_CACHE_LINE_SIZE,
+						   .ptr = (void **) &BufferFastPins,
+			);
+		ShmemRequestStruct(.name = "Buffer Fast Pin Cooldowns",
+						   .size = mul_size(NBuffers, sizeof(*BufferFastPinRetryAt)),
+						   .ptr = (void **) &BufferFastPinRetryAt,
+			);
+	}
+
 	ShmemRequestStruct(.name = "Buffer Descriptors",
 					   .size = NBuffers * sizeof(BufferDescPadded),
 	/* Align descriptors to a cacheline boundary. */
@@ -116,6 +135,16 @@ BufferManagerShmemRequest(void *arg)
 static void
 BufferManagerShmemInit(void *arg)
 {
+	if (BufferFastPins != NULL)
+	{
+		for (int bucket = 0; bucket < BUFFER_FAST_PIN_BUCKETS; bucket++)
+			for (int stripe = 0; stripe < BUFFER_FAST_PIN_STRIPES; stripe++)
+				pg_atomic_init_u64(&BufferFastPins[bucket][stripe].state, 0);
+
+		for (int i = 0; i < NBuffers; i++)
+			pg_atomic_init_u64(&BufferFastPinRetryAt[i], 0);
+	}
+
 	/*
 	 * Initialize all the buffer headers.
 	 */

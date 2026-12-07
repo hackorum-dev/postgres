@@ -160,6 +160,7 @@ typedef struct WritebackContext WritebackContext;
 
 /* in globals.c ... this duplicates miscadmin.h */
 extern PGDLLIMPORT int NBuffers;
+extern PGDLLIMPORT bool debug_buffer_fast_pins;
 
 /* in bufmgr.c */
 extern PGDLLIMPORT bool zero_damaged_pages;
