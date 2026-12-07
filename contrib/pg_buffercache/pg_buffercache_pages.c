@@ -162,7 +162,7 @@ pg_buffercache_pages(PG_FUNCTION_ARGS)
 		forknum = BufTagGetForkNum(&bufHdr->tag);
 		blocknum = bufHdr->tag.blockNum;
 		usagecount = BUF_STATE_GET_USAGECOUNT(buf_state);
-		pinning_backends = BUF_STATE_GET_REFCOUNT(buf_state);
+		pinning_backends = BufferPinCount(bufHdr, buf_state);
 
 		if (buf_state & BM_DIRTY)
 			isdirty = true;
@@ -613,7 +613,7 @@ pg_buffercache_summary(PG_FUNCTION_ARGS)
 		else
 			buffers_unused++;
 
-		if (BUF_STATE_GET_REFCOUNT(buf_state) > 0)
+		if (BufferHasAtLeastPins(bufHdr, buf_state, 1))
 			buffers_pinned++;
 	}
 
@@ -661,7 +661,7 @@ pg_buffercache_usage_counts(PG_FUNCTION_ARGS)
 		if (buf_state & BM_DIRTY)
 			dirty[usage_count]++;
 
-		if (BUF_STATE_GET_REFCOUNT(buf_state) > 0)
+		if (BufferHasAtLeastPins(bufHdr, buf_state, 1))
 			pinned[usage_count]++;
 	}
 
