@@ -92,10 +92,13 @@ typedef struct ObjectAddresses ObjectAddresses;
 #define PERFORM_DELETION_INTERNAL			0x0001	/* internal action */
 #define PERFORM_DELETION_CONCURRENTLY		0x0002	/* concurrent drop */
 #define PERFORM_DELETION_QUIETLY			0x0004	/* suppress notices */
-#define PERFORM_DELETION_SKIP_ORIGINAL		0x0008	/* keep original obj */
+#define PERFORM_DELETION_SKIP_ORIGINAL		0x0008	/* keep original obj, and
+													 * do not report it */
 #define PERFORM_DELETION_SKIP_EXTENSIONS	0x0010	/* keep extensions */
 #define PERFORM_DELETION_CONCURRENT_LOCK	0x0020	/* normal drop with
 													 * concurrent lock mode */
+#define PERFORM_DELETION_REPORT				0x0040	/* report to event triggers,
+													 * even if internal */
 
 
 /* in dependency.c */

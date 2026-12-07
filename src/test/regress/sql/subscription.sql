@@ -827,6 +827,56 @@ DROP ROLE regress_subscription_user2;
 DROP ROLE regress_subscription_user3;
 DROP ROLE regress_subscription_user_dummy;
 
+--
+-- Event triggers: a sql_drop trigger sees the conflict log table and the
+-- objects that depend on it, when the subscription or the table is dropped.
+--
+CREATE TABLE evt_dropped (cmd text, object_type text, object_identity text, original bool, normal bool);
+CREATE FUNCTION evt_log_drops() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO evt_dropped
+    SELECT tg_tag, object_type,
+           regexp_replace(object_identity, '[0-9]+', 'N', 'g'), original, normal
+    FROM pg_event_trigger_dropped_objects();
+END $$;
+-- Fire only for these commands, so that tests that run at the same time are
+-- not affected.
+CREATE EVENT TRIGGER evt_log_drops ON sql_drop
+  WHEN TAG IN ('DROP SUBSCRIPTION', 'ALTER SUBSCRIPTION')
+  EXECUTE FUNCTION evt_log_drops();
+
+-- RESTRICT, with nothing depending on the conflict log table, reports the
+-- subscription and the table
+CREATE SUBSCRIPTION regress_evt_sub_restrict CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub WITH (connect = false, slot_name = NONE, conflict_log_destination = 'table');
+DROP SUBSCRIPTION regress_evt_sub_restrict;
+SELECT object_type, object_identity, original, normal FROM evt_dropped
+  WHERE cmd = 'DROP SUBSCRIPTION' AND object_type IN ('subscription', 'table')
+  ORDER BY object_type;
+TRUNCATE evt_dropped;
+
+CREATE SUBSCRIPTION regress_evt_sub_drop CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub WITH (connect = false, slot_name = NONE, conflict_log_destination = 'table');
+SELECT subconflictlogrelid::regclass AS clt FROM pg_subscription WHERE subname = 'regress_evt_sub_drop' \gset
+CREATE VIEW regress_evt_view AS SELECT relid FROM :clt;
+
+-- CASCADE drops the table and the view; all of them are reported
+DROP SUBSCRIPTION regress_evt_sub_drop CASCADE;
+SELECT object_type, object_identity, original, normal FROM evt_dropped
+  WHERE cmd = 'DROP SUBSCRIPTION' AND object_type IN ('subscription', 'table', 'view')
+  ORDER BY object_type;
+
+-- Dropping the conflict log table by ALTER reports the table as the original
+-- object, and not the subscription, which stays
+CREATE SUBSCRIPTION regress_evt_sub_alter CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub WITH (connect = false, slot_name = NONE, conflict_log_destination = 'table');
+ALTER SUBSCRIPTION regress_evt_sub_alter SET (conflict_log_destination = 'log');
+SELECT object_type, object_identity, original, normal FROM evt_dropped
+  WHERE cmd = 'ALTER SUBSCRIPTION' AND object_type IN ('subscription', 'table')
+  ORDER BY object_type;
+
+DROP EVENT TRIGGER evt_log_drops;
+DROP FUNCTION evt_log_drops();
+DROP TABLE evt_dropped;
+DROP SUBSCRIPTION regress_evt_sub_alter;
+
 -- Any subscriptions left behind will make it difficult to drop the regression
 -- database, and not every buildfarm animal will catch that.
 \dRs

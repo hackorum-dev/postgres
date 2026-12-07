@@ -193,7 +193,9 @@ deleteObjectsInList(ObjectAddresses *targetObjects, Relation *depRel,
 	/*
 	 * Keep track of objects for event triggers, if necessary.
 	 */
-	if (trackDroppedObjectsNeeded() && !(flags & PERFORM_DELETION_INTERNAL))
+	if (trackDroppedObjectsNeeded() &&
+		(!(flags & PERFORM_DELETION_INTERNAL) ||
+		 (flags & PERFORM_DELETION_REPORT)))
 	{
 		for (i = 0; i < targetObjects->numrefs; i++)
 		{
@@ -201,6 +203,11 @@ deleteObjectsInList(ObjectAddresses *targetObjects, Relation *depRel,
 			const ObjectAddressExtra *extra = &targetObjects->extras[i];
 			bool		original = false;
 			bool		normal = false;
+
+			/* Skip tracking original objects when their deletion is skipped. */
+			if ((flags & PERFORM_DELETION_SKIP_ORIGINAL) &&
+				(extra->flags & DEPFLAG_ORIGINAL))
+				continue;
 
 			if (extra->flags & DEPFLAG_ORIGINAL)
 				original = true;
@@ -255,6 +262,10 @@ deleteObjectsInList(ObjectAddresses *targetObjects, Relation *depRel,
  * the user issued a DROP statement against it, that's not internal. Currently
  * this suppresses calling event triggers and making some permissions checks.
  *
+ * PERFORM_DELETION_REPORT: report the deleted objects to event triggers even
+ * if PERFORM_DELETION_INTERNAL is set.  Object access hooks still see the
+ * deletion as internal.
+ *
  * PERFORM_DELETION_CONCURRENTLY: perform the drop concurrently.  This does
  * not currently work for anything except dropping indexes; don't set it for
  * other object types or you may get strange results.
@@ -262,7 +273,8 @@ deleteObjectsInList(ObjectAddresses *targetObjects, Relation *depRel,
  * PERFORM_DELETION_QUIETLY: reduce message level from NOTICE to DEBUG2.
  *
  * PERFORM_DELETION_SKIP_ORIGINAL: do not delete the specified object(s),
- * but only what depends on it/them.
+ * but only what depends on it/them.  They are not reported to event
+ * triggers either; the caller that deletes them does that.
  *
  * PERFORM_DELETION_SKIP_EXTENSIONS: do not delete extensions, even when
  * deleting objects that are part of an extension.  This should generally

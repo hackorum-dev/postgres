@@ -141,6 +141,21 @@ DROP SUBSCRIPTION [ IF EXISTS ] <replaceable class="parameter">name</replaceable
    <link linkend="view-pg-prepared-xacts"><structname>pg_prepared_xacts</structname></link>)
    before dropping the subscription.
   </para>
+
+  <para>
+   <command>DROP SUBSCRIPTION</command> drops the slot on the publisher and
+   the replication origin before <literal>sql_drop</literal> and
+   <literal>ddl_command_end</literal> event triggers run.  If one of them
+   then raises an error, the subscription is kept, but its slot is gone and
+   its origin has lost its progress.  <literal>sql_drop</literal> triggers
+   also see the conflict log table of the subscription, which is in the
+   <literal>pg_conflict</literal> schema, so a trigger that refuses to drop
+   tables should let it pass, as an error would lose the slot and the origin
+   progress in the same way.  A trigger that wants to reject
+   <command>DROP SUBSCRIPTION</command> should do so as a
+   <literal>ddl_command_start</literal> trigger, which runs before anything
+   is dropped.
+  </para>
  </refsect1>
 
  <refsect1>
