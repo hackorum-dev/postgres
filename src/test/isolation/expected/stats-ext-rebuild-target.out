@@ -1,0 +1,40 @@
+Parsed test spec with 2 sessions
+
+starting permutation: set_target lock_blocker commit_target rebuild read_target
+step set_target: ALTER STATISTICS stx_target SET STATISTICS 0;
+step lock_blocker: ALTER STATISTICS stx_blocker OWNER TO CURRENT_USER;
+step commit_target: COMMIT;
+step rebuild: 
+	ALTER TABLE stx_target_tbl
+		ALTER COLUMN a TYPE bigint,
+		ALTER COLUMN b TYPE bigint;
+
+step read_target: 
+	SELECT stxstattarget FROM pg_statistic_ext
+	WHERE stxrelid = 'stx_target_tbl'::regclass AND stxname = 'stx_target';
+
+stxstattarget
+-------------
+            0
+(1 row)
+
+
+starting permutation: set_target lock_blocker rebuild commit_target read_target
+step set_target: ALTER STATISTICS stx_target SET STATISTICS 0;
+step lock_blocker: ALTER STATISTICS stx_blocker OWNER TO CURRENT_USER;
+step rebuild: 
+	ALTER TABLE stx_target_tbl
+		ALTER COLUMN a TYPE bigint,
+		ALTER COLUMN b TYPE bigint;
+ <waiting ...>
+step commit_target: COMMIT;
+step rebuild: <... completed>
+step read_target: 
+	SELECT stxstattarget FROM pg_statistic_ext
+	WHERE stxrelid = 'stx_target_tbl'::regclass AND stxname = 'stx_target';
+
+stxstattarget
+-------------
+            0
+(1 row)
+

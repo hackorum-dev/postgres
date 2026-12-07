@@ -1,0 +1,30 @@
+Parsed test spec with 2 sessions
+
+starting permutation: set_comment commit_comment rebuild read_comment
+step set_comment: COMMENT ON STATISTICS stx_comment IS 'new comment';
+step commit_comment: COMMIT;
+step rebuild: ALTER TABLE stx_comment_tbl ALTER COLUMN a TYPE bigint;
+step read_comment: 
+	SELECT obj_description(oid, 'pg_statistic_ext') AS description
+	FROM pg_statistic_ext WHERE stxrelid = 'stx_comment_tbl'::regclass;
+
+description
+-----------
+new comment
+(1 row)
+
+
+starting permutation: set_comment rebuild commit_comment read_comment
+step set_comment: COMMENT ON STATISTICS stx_comment IS 'new comment';
+step rebuild: ALTER TABLE stx_comment_tbl ALTER COLUMN a TYPE bigint; <waiting ...>
+step commit_comment: COMMIT;
+step rebuild: <... completed>
+step read_comment: 
+	SELECT obj_description(oid, 'pg_statistic_ext') AS description
+	FROM pg_statistic_ext WHERE stxrelid = 'stx_comment_tbl'::regclass;
+
+description
+-----------
+new comment
+(1 row)
+
