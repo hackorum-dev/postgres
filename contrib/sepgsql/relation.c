@@ -420,6 +420,15 @@ sepgsql_relation_drop(Oid relOid)
 	uint16_t	tclass = 0;
 	char		relkind = get_rel_relkind(relOid);
 
+	/*
+	 * Ignore conflict log tables.  They are created internally, for a
+	 * subscription, so they never get a security label, and they are dropped
+	 * with the subscription.
+	 */
+	if (relkind == RELKIND_RELATION &&
+		get_rel_namespace(relOid) == PG_CONFLICT_NAMESPACE)
+		return;
+
 	switch (relkind)
 	{
 		case RELKIND_RELATION:

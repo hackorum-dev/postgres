@@ -2754,6 +2754,12 @@ construct_subserver_conninfo(Oid subserver, Oid subowner, char **err)
  * object, which keeps the subscription itself. Otherwise, it removes the
  * internal dependency and drops the table directly.
  *
+ * The table is not dropped as an internal operation, which would hide the
+ * deletion from event triggers: they see the table, its parts, and the objects
+ * that depend on it.  When the subscription is dropped, they are reported
+ * as dependents of the subscription; otherwise the table is the original
+ * object, and a RESTRICT failure names it.
+ *
  * This is used to clean up conflict log tables that are no longer required,
  * preventing accumulation of stale or orphaned relations.
  *
@@ -2788,7 +2794,6 @@ drop_sub_conflict_log_table(Oid subid, char *subname, Oid subconflictlogrelid,
 			 */
 			ObjectAddressSet(object, SubscriptionRelationId, subid);
 			performDeletion(&object, behavior,
-							PERFORM_DELETION_INTERNAL |
 							PERFORM_DELETION_SKIP_ORIGINAL);
 		}
 		else
@@ -2807,7 +2812,7 @@ drop_sub_conflict_log_table(Oid subid, char *subname, Oid subconflictlogrelid,
 			CommandCounterIncrement();
 
 			ObjectAddressSet(object, RelationRelationId, subconflictlogrelid);
-			performDeletion(&object, behavior, PERFORM_DELETION_INTERNAL);
+			performDeletion(&object, behavior, 0);
 		}
 
 		ereport(NOTICE,
@@ -2924,8 +2929,6 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 	if (slotname)
 		PreventInTransactionBlock(isTopLevel, "DROP SUBSCRIPTION");
 
-	EventTriggerSQLDropAddObject(&myself, true, true);
-
 	/*
 	 * Stop all the subscription workers immediately.
 	 *
@@ -2964,14 +2967,24 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 				errhint("Resolve these transactions and try again."));
 
 	/*
-	 * Drop the conflict log table. This waits for any lock on the table, so
-	 * do it only after the workers are stopped and prepared transactions are
-	 * ruled out above. With RESTRICT it fails if other objects depend on the
-	 * table, so do it before the non-transactional cleanup of origins and the
-	 * slot below.
+	 * Drop what depends on the subscription: its conflict log table, which is
+	 * an internal part of it, and the objects that depend on that table. This
+	 * waits for any lock on the table, so do it only after the workers are
+	 * stopped and prepared transactions are ruled out above. With RESTRICT it
+	 * fails if other objects depend on the table, so do it before the
+	 * non-transactional cleanup of origins and the slot below.
+	 *
+	 * The subscription itself is removed below, so it is skipped here.
 	 */
 	drop_sub_conflict_log_table(subid, subname, subconflictlogrelid,
 								stmt->behavior, true);
+
+	/*
+	 * The subscription is deleted below, not by performDeletion(), which does
+	 * not report it to event triggers.  Do that here, as the original object,
+	 * after the objects that depend on it.
+	 */
+	EventTriggerSQLDropAddObject(&myself, true, false);
 
 	/*
 	 * Delete the pg_subscription tuple after dropping the conflict log table,

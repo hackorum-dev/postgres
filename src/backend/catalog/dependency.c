@@ -202,6 +202,14 @@ deleteObjectsInList(ObjectAddresses *targetObjects, Relation *depRel,
 			bool		original = false;
 			bool		normal = false;
 
+			/*
+			 * An original object that we are told to keep is not deleted
+			 * here, so it is not reported either; whoever deletes it does.
+			 */
+			if ((flags & PERFORM_DELETION_SKIP_ORIGINAL) &&
+				(extra->flags & DEPFLAG_ORIGINAL))
+				continue;
+
 			if (extra->flags & DEPFLAG_ORIGINAL)
 				original = true;
 			if (extra->flags & DEPFLAG_NORMAL)
@@ -262,7 +270,8 @@ deleteObjectsInList(ObjectAddresses *targetObjects, Relation *depRel,
  * PERFORM_DELETION_QUIETLY: reduce message level from NOTICE to DEBUG2.
  *
  * PERFORM_DELETION_SKIP_ORIGINAL: do not delete the specified object(s),
- * but only what depends on it/them.
+ * but only what depends on it/them.  They are not reported to event
+ * triggers either; the caller that deletes them does that.
  *
  * PERFORM_DELETION_SKIP_EXTENSIONS: do not delete extensions, even when
  * deleting objects that are part of an extension.  This should generally

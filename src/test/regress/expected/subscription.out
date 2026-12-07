@@ -1066,6 +1066,64 @@ DROP ROLE regress_subscription_user;
 DROP ROLE regress_subscription_user2;
 DROP ROLE regress_subscription_user3;
 DROP ROLE regress_subscription_user_dummy;
+--
+-- Event triggers: a sql_drop trigger sees the conflict log table and the
+-- objects that depend on it, when the subscription or the table is dropped.
+--
+CREATE TABLE evt_dropped (cmd text, object_type text, object_identity text, original bool);
+CREATE FUNCTION evt_log_drops() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO evt_dropped
+    SELECT tg_tag, object_type,
+           regexp_replace(object_identity, '[0-9]+', 'N', 'g'), original
+    FROM pg_event_trigger_dropped_objects();
+END $$;
+-- Fire only for these commands, so that tests that run at the same time are
+-- not affected.
+CREATE EVENT TRIGGER evt_log_drops ON sql_drop
+  WHEN TAG IN ('DROP SUBSCRIPTION', 'ALTER SUBSCRIPTION')
+  EXECUTE FUNCTION evt_log_drops();
+CREATE SUBSCRIPTION regress_evt_sub_drop CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub WITH (connect = false, slot_name = NONE, conflict_log_destination = 'table');
+WARNING:  subscription was created, but is not connected
+HINT:  To initiate replication, you must manually create the replication slot, enable the subscription, and alter the subscription to refresh publications.
+SELECT subconflictlogrelid::regclass AS clt FROM pg_subscription WHERE subname = 'regress_evt_sub_drop' \gset
+CREATE VIEW regress_evt_view AS SELECT relid FROM :clt;
+-- fail - the view depends on the conflict log table; nothing is dropped
+-- Show only the error line: the DETAIL names the conflict log table, whose name has an OID
+\set VERBOSITY terse
+DROP SUBSCRIPTION regress_evt_sub_drop;
+ERROR:  cannot drop subscription regress_evt_sub_drop because other objects depend on it
+\set VERBOSITY default
+-- CASCADE drops the table and the view; all of them are reported
+DROP SUBSCRIPTION regress_evt_sub_drop CASCADE;
+SELECT object_type, object_identity, original FROM evt_dropped
+  WHERE cmd = 'DROP SUBSCRIPTION' AND object_type IN ('subscription', 'table', 'view')
+  ORDER BY object_type;
+ object_type  |        object_identity        | original 
+--------------+-------------------------------+----------
+ subscription | regress_evt_sub_drop          | t
+ table        | pg_conflict.pg_conflict_log_N | f
+ view         | public.regress_evt_view       | f
+(3 rows)
+
+-- Dropping the conflict log table by ALTER reports the table as the original
+-- object, and not the subscription, which stays
+CREATE SUBSCRIPTION regress_evt_sub_alter CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub WITH (connect = false, slot_name = NONE, conflict_log_destination = 'table');
+WARNING:  subscription was created, but is not connected
+HINT:  To initiate replication, you must manually create the replication slot, enable the subscription, and alter the subscription to refresh publications.
+ALTER SUBSCRIPTION regress_evt_sub_alter SET (conflict_log_destination = 'log');
+SELECT object_type, object_identity, original FROM evt_dropped
+  WHERE cmd = 'ALTER SUBSCRIPTION' AND object_type IN ('subscription', 'table')
+  ORDER BY object_type;
+ object_type |        object_identity        | original 
+-------------+-------------------------------+----------
+ table       | pg_conflict.pg_conflict_log_N | t
+(1 row)
+
+DROP EVENT TRIGGER evt_log_drops;
+DROP FUNCTION evt_log_drops();
+DROP TABLE evt_dropped;
+DROP SUBSCRIPTION regress_evt_sub_alter;
 -- Any subscriptions left behind will make it difficult to drop the regression
 -- database, and not every buildfarm animal will catch that.
 \dRs
