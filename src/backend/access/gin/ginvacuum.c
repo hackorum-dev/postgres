@@ -797,13 +797,7 @@ ginvacuumcleanup(IndexVacuumInfo *info, IndexBulkDeleteResult *stats)
 
 	memset(&idxStat, 0, sizeof(idxStat));
 
-	/*
-	 * XXX we always report the heap tuple count as the number of index
-	 * entries.  This is bogus if the index is partial, but it's real hard to
-	 * tell how many distinct heap entries are referenced by a GIN index.
-	 */
-	stats->num_index_tuples = Max(info->num_heap_tuples, 0);
-	stats->estimated_count = info->estimated_count;
+	vac_estimate_index_reltuples(info, stats);
 
 	/*
 	 * Need lock unless it's local to this backend.

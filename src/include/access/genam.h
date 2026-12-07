@@ -44,10 +44,10 @@ typedef struct IndexBuildResult
 /*
  * Struct for input arguments passed to ambulkdelete and amvacuumcleanup
  *
- * num_heap_tuples is accurate only when estimated_count is false;
- * otherwise it's just an estimate (currently, the estimate is the
- * prior value of the relation's pg_class.reltuples field, so it could
- * even be -1).  It will always just be an estimate during ambulkdelete.
+ * The heap tuple counts are accurate only when estimated_count is false.
+ * During amvacuumcleanup, num_heap_tuples includes dead row versions that
+ * couldn't be removed; num_live_heap_tuples excludes them.  During
+ * ambulkdelete both counts are estimates and may be -1 if unknown.
  */
 typedef struct IndexVacuumInfo
 {
@@ -56,9 +56,10 @@ typedef struct IndexVacuumInfo
 	bool		analyze_only;	/* ANALYZE (without any actual vacuum) */
 	bool		is_autovacuum;	/* VACUUM/ANALYZE initiated by autovacuum */
 	bool		report_progress;	/* emit progress.h status reports */
-	bool		estimated_count;	/* num_heap_tuples is an estimate */
+	bool		estimated_count;	/* heap tuple counts are estimates */
 	int			message_level;	/* ereport level for progress messages */
 	double		num_heap_tuples;	/* tuples remaining in heap */
+	double		num_live_heap_tuples;	/* live tuples remaining in heap */
 	BufferAccessStrategy strategy;	/* access strategy for reads */
 } IndexVacuumInfo;
 
@@ -77,9 +78,8 @@ typedef struct IndexVacuumInfo
  * deleted by the current vacuum operation.  pages_deleted and pages_free
  * refer to free space within the index file.
  *
- * Note: Some index AMs may compute num_index_tuples by reference to
- * num_heap_tuples, in which case they should copy the estimated_count field
- * from IndexVacuumInfo.
+ * If an index AM derives num_index_tuples from a heap tuple count, it must
+ * propagate the estimated_count flag from IndexVacuumInfo.
  */
 typedef struct IndexBulkDeleteResult
 {
