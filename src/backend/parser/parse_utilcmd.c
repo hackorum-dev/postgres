@@ -2081,6 +2081,8 @@ generateClonedExtStatsStmt(RangeVar *heapRel, Oid heapRelid,
 	ArrayType  *arr;
 	char	   *enabled;
 	int			i;
+	int64		stattarget = -1;
+	bool		stattarget_set = false;
 
 	Assert(OidIsValid(heapRelid));
 	Assert(heapRel != NULL);
@@ -2173,6 +2175,16 @@ generateClonedExtStatsStmt(RangeVar *heapRel, Oid heapRelid,
 		pfree(exprsString);
 	}
 
+	/* Also keep the statistics target, if set for the object. */
+	datum = SysCacheGetAttr(STATEXTOID, ht_stats,
+							Anum_pg_statistic_ext_stxstattarget,
+							&isnull);
+	if (!isnull)
+	{
+		stattarget = DatumGetInt16(datum);
+		stattarget_set = true;
+	}
+
 	/* finally, build the output node */
 	stats = makeNode(CreateStatsStmt);
 	stats->defnames = NULL;
@@ -2182,6 +2194,8 @@ generateClonedExtStatsStmt(RangeVar *heapRel, Oid heapRelid,
 	stats->stxcomment = NULL;
 	stats->transformed = true;	/* don't need transformStatsStmt again */
 	stats->if_not_exists = false;
+	stats->stxstattarget = stattarget;
+	stats->stxstattarget_set = stattarget_set;
 
 	/* Clean up */
 	ReleaseSysCache(ht_stats);
