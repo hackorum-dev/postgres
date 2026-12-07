@@ -99,14 +99,11 @@ typedef struct BrinShared
 	 *
 	 * reltuples is the total number of input heap tuples.
 	 *
-	 * indtuples is the total number of tuples that made it into the index.
-	 *
 	 * brokenhotchain indicates if any worker detected a broken HOT chain
 	 * during build.
 	 */
 	int			nparticipantsdone;
 	double		reltuples;
-	double		indtuples;
 	bool		brokenhotchain;
 
 	/*
@@ -1277,7 +1274,10 @@ brinbuild(Relation heap, Relation index, IndexInfo *indexInfo)
 	result = palloc_object(IndexBuildResult);
 
 	result->heap_tuples = reltuples;
-	result->index_tuples = idxtuples;
+	result->index_tuples = reltuples;
+
+	elog(DEBUG1, "BRIN index built - reltuples %f indtuples %f",
+		 reltuples, idxtuples);
 
 	return result;
 }
@@ -2495,7 +2495,6 @@ _brin_begin_parallel(BrinBuildState *buildstate, Relation heap, Relation index,
 	/* Initialize mutable state */
 	brinshared->nparticipantsdone = 0;
 	brinshared->reltuples = 0.0;
-	brinshared->indtuples = 0.0;
 	brinshared->brokenhotchain = false;
 
 	table_parallelscan_initialize(heap,
@@ -2620,7 +2619,6 @@ _brin_parallel_heapscan(BrinBuildState *state, bool *brokenhotchain)
 		{
 			/* copy the data into leader state */
 			state->bs_reltuples = brinshared->reltuples;
-			state->bs_numtuples = brinshared->indtuples;
 			*brokenhotchain = brinshared->brokenhotchain;
 
 			SpinLockRelease(&brinshared->mutex);
@@ -2661,6 +2659,14 @@ _brin_parallel_merge(BrinBuildState *state, IndexInfo *indexInfo)
 	/* wait for workers to scan table and produce partial results */
 	reltuples = _brin_parallel_heapscan(state,
 										&indexInfo->ii_BrokenHotChain);
+
+	/*
+	 * The partial results may include several tuples for the same page
+	 * range, which get merged into one below.  Count the index tuples as we
+	 * insert them, rather than the partial results.  (If the leader
+	 * participated as a worker, it has counted its own partial results.)
+	 */
+	state->bs_numtuples = 0;
 
 	/* do the actual sort in the leader */
 	tuplesort_performsort(state->bs_sortstate);
@@ -2743,6 +2749,8 @@ _brin_parallel_merge(BrinBuildState *state, IndexInfo *indexInfo)
 			brin_doinsert(state->bs_irel, state->bs_pagesPerRange, state->bs_rmAccess,
 						  &state->bs_currentInsertBuf, tmp->bt_blkno, tmp, len);
 
+			state->bs_numtuples++;
+
 			/*
 			 * Reset the per-output-range context. This frees all the memory
 			 * possibly allocated by the union functions, and also the BRIN
@@ -2774,6 +2782,8 @@ _brin_parallel_merge(BrinBuildState *state, IndexInfo *indexInfo)
 
 		brin_doinsert(state->bs_irel, state->bs_pagesPerRange, state->bs_rmAccess,
 					  &state->bs_currentInsertBuf, tmp->bt_blkno, tmp, len);
+
+		state->bs_numtuples++;
 
 		pfree(tmp);
 	}
@@ -2881,7 +2891,6 @@ _brin_parallel_scan_and_build(BrinBuildState *state,
 	SpinLockAcquire(&brinshared->mutex);
 	brinshared->nparticipantsdone++;
 	brinshared->reltuples += state->bs_reltuples;
-	brinshared->indtuples += state->bs_numtuples;
 	if (indexInfo->ii_BrokenHotChain)
 		brinshared->brokenhotchain = true;
 	SpinLockRelease(&brinshared->mutex);
