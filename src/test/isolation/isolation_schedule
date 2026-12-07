@@ -103,6 +103,8 @@ test: alter-table-1
 test: alter-table-2
 test: alter-table-3
 test: alter-table-4
+test: stats-ext-rebuild-comment
+test: stats-ext-rebuild-target
 test: create-trigger
 test: sequence-ddl
 test: rowtypes-alter
