@@ -89,13 +89,15 @@ typedef struct GinBuildShared
 	 *
 	 * nparticipantsdone is number of worker processes finished.
 	 *
-	 * reltuples is the total number of input heap tuples.
+	 * reltuples is the total number of live heap tuples; indexrows counts
+	 * only those that passed the index predicate.
 	 *
 	 * brokenhotchain indicates if any worker detected a broken HOT chain
 	 * during build.
 	 */
 	int			nparticipantsdone;
 	double		reltuples;
+	double		indexrows;
 	bool		brokenhotchain;
 
 	/*
@@ -169,6 +171,7 @@ typedef struct
 	/* used to pass information from workers to leader */
 	double		bs_numtuples;
 	double		bs_reltuples;
+	double		bs_indexrows;
 
 	/*
 	 * The sortstate is used by workers (including the leader). It has to be
@@ -462,6 +465,9 @@ ginBuildCallback(Relation index, ItemPointer tid, Datum *values,
 	MemoryContext oldCtx;
 	int			i;
 
+	if (tupleIsAlive)
+		buildstate->bs_indexrows++;
+
 	oldCtx = MemoryContextSwitchTo(buildstate->tmpCtx);
 
 	for (i = 0; i < buildstate->ginstate.origTupdesc->natts; i++)
@@ -580,6 +586,9 @@ ginBuildCallbackParallel(Relation index, ItemPointer tid, Datum *values,
 	MemoryContext oldCtx;
 	int			i;
 
+	if (tupleIsAlive)
+		buildstate->bs_indexrows++;
+
 	oldCtx = MemoryContextSwitchTo(buildstate->tmpCtx);
 
 	/*
@@ -647,6 +656,7 @@ ginbuild(Relation heap, Relation index, IndexInfo *indexInfo)
 	/* Initialize fields for parallel build too. */
 	buildstate.bs_numtuples = 0;
 	buildstate.bs_reltuples = 0;
+	buildstate.bs_indexrows = 0;
 	buildstate.bs_leader = NULL;
 	memset(&buildstate.tid, 0, sizeof(ItemPointerData));
 
@@ -801,12 +811,13 @@ ginbuild(Relation heap, Relation index, IndexInfo *indexInfo)
 	}
 
 	/*
-	 * Return statistics
+	 * Report heap rows covered by the index, not the number of GIN entries.
 	 */
 	result = palloc_object(IndexBuildResult);
 
 	result->heap_tuples = reltuples;
-	result->index_tuples = reltuples;
+	result->index_tuples = (indexInfo->ii_Predicate == NIL) ?
+		reltuples : state->bs_indexrows;
 
 	elog(DEBUG1, "GIN index built - reltuples %f indtuples %f",
 		 reltuples, buildstate.indtuples);
@@ -1048,6 +1059,7 @@ _gin_begin_parallel(GinBuildState *buildstate, Relation heap, Relation index,
 	/* Initialize mutable state */
 	ginshared->nparticipantsdone = 0;
 	ginshared->reltuples = 0.0;
+	ginshared->indexrows = 0.0;
 	ginshared->brokenhotchain = false;
 
 	table_parallelscan_initialize(heap,
@@ -1168,6 +1180,7 @@ _gin_parallel_heapscan(GinBuildState *state, bool *brokenhotchain)
 		{
 			/* copy the data into leader state */
 			state->bs_reltuples = ginshared->reltuples;
+			state->bs_indexrows = ginshared->indexrows;
 			*brokenhotchain = ginshared->brokenhotchain;
 
 			SpinLockRelease(&ginshared->mutex);
@@ -2100,6 +2113,7 @@ _gin_parallel_scan_and_build(GinBuildState *state,
 	SpinLockAcquire(&ginshared->mutex);
 	ginshared->nparticipantsdone++;
 	ginshared->reltuples += state->bs_reltuples;
+	ginshared->indexrows += state->bs_indexrows;
 	if (indexInfo->ii_BrokenHotChain)
 		ginshared->brokenhotchain = true;
 	SpinLockRelease(&ginshared->mutex);
@@ -2171,6 +2185,7 @@ _gin_parallel_build_main(dsm_segment *seg, shm_toc *toc)
 	/* Initialize counters used to report tuple counts to the leader */
 	buildstate.bs_numtuples = 0;
 	buildstate.bs_reltuples = 0;
+	buildstate.bs_indexrows = 0;
 
 	memset(&buildstate.buildStats, 0, sizeof(GinStatsData));
 	memset(&buildstate.tid, 0, sizeof(ItemPointerData));
