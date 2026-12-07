@@ -91,6 +91,28 @@ TABLE build_stats_counts;
  build_stats_gin   |       199
 (3 rows)
 
+-- VACUUM can use the heap count for a full index, but not a partial one.
+CREATE INDEX build_stats_full ON build_stats USING brin (i);
+ANALYZE build_stats;
+VACUUM (DISABLE_PAGE_SKIPPING, INDEX_CLEANUP ON) build_stats;
+TABLE build_stats_counts;
+      relname      | reltuples 
+-------------------+-----------
+ build_stats_brin  |       199
+ build_stats_empty |         0
+ build_stats_full  |      1999
+ build_stats_gin   |       199
+(4 rows)
+
+-- An empty heap is conclusive even for a partial index.
+DELETE FROM build_stats;
+VACUUM (DISABLE_PAGE_SKIPPING, INDEX_CLEANUP ON) build_stats;
+SELECT bool_and(reltuples = 0) AS all_empty FROM build_stats_counts;
+ all_empty 
+-----------
+ t
+(1 row)
+
 DROP VIEW build_stats_counts;
 DROP TABLE build_stats;
 --

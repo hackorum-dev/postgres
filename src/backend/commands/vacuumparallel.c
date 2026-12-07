@@ -108,14 +108,15 @@ typedef struct PVShared
 	/*
 	 * Fields for both index vacuum and cleanup.
 	 *
-	 * reltuples is the total number of input heap tuples.  We set either old
-	 * live tuples in the index vacuum case or the new live tuples in the
-	 * index cleanup case.
+	 * During index cleanup, reltuples counts all surviving row versions and
+	 * live_tuples counts only live rows.  During bulk deletion both are the
+	 * previous estimate of live rows.
 	 *
 	 * estimated_count is true if reltuples is an estimated value.  (Note that
 	 * reltuples could be -1 in this case, indicating we have no idea.)
 	 */
 	double		reltuples;
+	double		live_tuples;
 	bool		estimated_count;
 
 	/*
@@ -609,6 +610,7 @@ parallel_vacuum_bulkdel_all_indexes(ParallelVacuumState *pvs, double num_table_t
 	 * for now.
 	 */
 	pvs->shared->reltuples = num_table_tuples;
+	pvs->shared->live_tuples = num_table_tuples;
 	pvs->shared->estimated_count = true;
 
 	parallel_vacuum_process_all_indexes(pvs, num_index_scans, true, wstats);
@@ -619,17 +621,14 @@ parallel_vacuum_bulkdel_all_indexes(ParallelVacuumState *pvs, double num_table_t
  */
 void
 parallel_vacuum_cleanup_all_indexes(ParallelVacuumState *pvs, double num_table_tuples,
-									int num_index_scans, bool estimated_count,
+									double num_live_tuples, int num_index_scans,
+									bool estimated_count,
 									PVWorkerStats *wstats)
 {
 	Assert(!IsParallelWorker());
 
-	/*
-	 * We can provide a better estimate of total number of surviving tuples
-	 * (we assume indexes are more interested in that than in the number of
-	 * nominally live tuples).
-	 */
 	pvs->shared->reltuples = num_table_tuples;
+	pvs->shared->live_tuples = num_live_tuples;
 	pvs->shared->estimated_count = estimated_count;
 
 	parallel_vacuum_process_all_indexes(pvs, num_index_scans, false, wstats);
@@ -1148,6 +1147,7 @@ parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
 	ivinfo.message_level = DEBUG2;
 	ivinfo.estimated_count = pvs->shared->estimated_count;
 	ivinfo.num_heap_tuples = pvs->shared->reltuples;
+	ivinfo.num_live_heap_tuples = pvs->shared->live_tuples;
 	ivinfo.strategy = pvs->bstrategy;
 
 	/* Update error traceback information */

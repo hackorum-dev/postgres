@@ -402,6 +402,8 @@ extern bool vacuum_is_permitted_for_relation(Oid relid, Form_pg_class reltuple,
 extern Relation vacuum_open_relation(Oid relid, RangeVar *relation,
 									 uint32 options, bool verbose,
 									 LOCKMODE lmode);
+extern void vac_estimate_index_reltuples(const IndexVacuumInfo *info,
+										 IndexBulkDeleteResult *stats);
 extern IndexBulkDeleteResult *vac_bulkdel_one_index(IndexVacuumInfo *ivinfo,
 													IndexBulkDeleteResult *istat,
 													TidStore *dead_items,
@@ -428,6 +430,7 @@ extern void parallel_vacuum_bulkdel_all_indexes(ParallelVacuumState *pvs,
 												PVWorkerStats *wstats);
 extern void parallel_vacuum_cleanup_all_indexes(ParallelVacuumState *pvs,
 												double num_table_tuples,
+												double num_live_tuples,
 												int num_index_scans,
 												bool estimated_count,
 												PVWorkerStats *wstats);

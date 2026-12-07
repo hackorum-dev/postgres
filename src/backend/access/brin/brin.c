@@ -224,7 +224,7 @@ static BrinBuildState *initialize_brin_buildstate(Relation idxRel,
 static BrinInsertState *initialize_brin_insertstate(Relation idxRel, IndexInfo *indexInfo);
 static void terminate_brin_buildstate(BrinBuildState *state);
 static void brinsummarize(Relation index, Relation heapRel, BlockNumber pageRange,
-						  bool include_partial, double *numSummarized, double *numExisting);
+						  bool include_partial, double *numSummarized);
 static void form_and_insert_tuple(BrinBuildState *state);
 static void form_and_spill_tuple(BrinBuildState *state);
 static void union_tuples(BrinDesc *bdesc, BrinMemTuple *a,
@@ -1350,8 +1350,8 @@ brinvacuumcleanup(IndexVacuumInfo *info, IndexBulkDeleteResult *stats)
 
 	brin_vacuum_scan(info->index, info->strategy);
 
-	brinsummarize(info->index, heapRel, BRIN_ALL_BLOCKRANGES, false,
-				  &stats->num_index_tuples, &stats->num_index_tuples);
+	brinsummarize(info->index, heapRel, BRIN_ALL_BLOCKRANGES, false, NULL);
+	vac_estimate_index_reltuples(info, stats);
 
 	table_close(heapRel, AccessShareLock);
 
@@ -1482,7 +1482,7 @@ brin_summarize_range(PG_FUNCTION_ARGS)
 
 	/* see gin_clean_pending_list() */
 	if (indexRel->rd_index->indisvalid)
-		brinsummarize(indexRel, heapRel, heapBlk, true, &numSummarized, NULL);
+		brinsummarize(indexRel, heapRel, heapBlk, true, &numSummarized);
 	else
 		ereport(DEBUG1,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
@@ -1900,13 +1900,11 @@ summarize_range(IndexInfo *indexInfo, BrinBuildState *state, Relation heapRel,
  * If include_partial is true, then the partial range at the end of the table
  * is summarized, otherwise not.
  *
- * For each new index tuple inserted, *numSummarized (if not NULL) is
- * incremented; for each existing tuple, *numExisting (if not NULL) is
- * incremented.
+ * For each new index tuple inserted, increment *numSummarized if not NULL.
  */
 static void
 brinsummarize(Relation index, Relation heapRel, BlockNumber pageRange,
-			  bool include_partial, double *numSummarized, double *numExisting)
+			  bool include_partial, double *numSummarized)
 {
 	BrinRevmap *revmap;
 	BrinBuildState *state = NULL;
@@ -1979,11 +1977,7 @@ brinsummarize(Relation index, Relation heapRel, BlockNumber pageRange,
 				*numSummarized += 1.0;
 		}
 		else
-		{
-			if (numExisting)
-				*numExisting += 1.0;
 			LockBuffer(buf, BUFFER_LOCK_UNLOCK);
-		}
 	}
 
 	if (BufferIsValid(buf))

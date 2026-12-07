@@ -37,6 +37,7 @@
 #include "access/xact.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_database.h"
+#include "catalog/pg_index.h"
 #include "catalog/pg_inherits.h"
 #include "commands/async.h"
 #include "commands/defrem.h"
@@ -2746,6 +2747,29 @@ static VacOptValue
 get_vacoptval_from_boolean(DefElem *def)
 {
 	return defGetBoolean(def) ? VACOPTVALUE_ENABLED : VACOPTVALUE_DISABLED;
+}
+
+/*
+ * Set the tuple count for an index AM that cannot count the heap rows
+ * represented by its entries.  A non-partial index covers the whole heap.
+ * For a partial index, unless the heap is known to be empty, keep the last
+ * index estimate and don't let VACUUM overwrite it in pg_class.
+ */
+void
+vac_estimate_index_reltuples(const IndexVacuumInfo *info,
+							 IndexBulkDeleteResult *stats)
+{
+	if ((!info->estimated_count && info->num_live_heap_tuples == 0) ||
+		heap_attisnull(info->index->rd_indextuple, Anum_pg_index_indpred, NULL))
+	{
+		stats->num_index_tuples = Max(info->num_live_heap_tuples, 0);
+		stats->estimated_count = info->estimated_count;
+	}
+	else
+	{
+		stats->num_index_tuples = Max(info->index->rd_rel->reltuples, 0);
+		stats->estimated_count = true;
+	}
 }
 
 /*
