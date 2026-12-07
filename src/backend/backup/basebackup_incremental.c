@@ -617,17 +617,18 @@ PrepareForIncrementalBackup(IncrementalBackupInfo *ib,
 			/*
 			 * A summary that ends at or after the point where we switched
 			 * away from its timeline may also cover WAL that this server
-			 * never replayed: a standby summarizes the WAL it has received,
-			 * ahead of replay, and recovery can stop at a recovery target
-			 * before the end of it.  A summary that was in progress at
-			 * promotion ends exactly at the switch point, even if it read WAL
-			 * past it.  Block references from that WAL only make us copy more
-			 * than needed, but a truncation recorded there may never have
-			 * happened on this server, and summary entries carry no LSNs to
-			 * tell.  Use a limit block of 0 instead, which makes us back up
-			 * the whole fork.  That is always safe, and only costs space in
-			 * incremental backups whose prior backup was taken before the
-			 * switch.
+			 * never replayed.  A standby now summarizes only replayed WAL,
+			 * but a summary written by an older release, which followed the
+			 * walreceiver ahead of replay, may still be on disk, and recovery
+			 * can have stopped at a recovery target before the end of it.  A
+			 * summary that was in progress at promotion ends exactly at the
+			 * switch point, even if it read WAL past it.  Block references
+			 * from that WAL only make us copy more than needed, but a
+			 * truncation recorded there may never have happened on this
+			 * server, and summary entries carry no LSNs to tell.  Use a limit
+			 * block of 0 instead, which makes us back up the whole fork.
+			 * That is always safe, and only costs space in incremental
+			 * backups whose prior backup was taken before the switch.
 			 */
 			if (past_switch && limit_block != InvalidBlockNumber)
 				limit_block = 0;
