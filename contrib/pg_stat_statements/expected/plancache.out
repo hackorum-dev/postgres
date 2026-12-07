@@ -253,6 +253,34 @@ SELECT calls, query FROM pg_stat_statements
 (1 row)
 
 DROP PROCEDURE rollback_proc;
+-- A cached query is analyzed again after its plan is invalidated, and its
+-- text is normalized again if its entry is missing.  This must not fail
+-- after a change of backslash_quote.
+SET backslash_quote = on;
+PREPARE pgss_bq_stmt AS SELECT E'pgss\'bq' AS v;
+SET backslash_quote = off;
+SELECT pg_stat_statements_reset() IS NOT NULL AS t;
+ t 
+---
+ t
+(1 row)
+
+DISCARD PLANS;
+EXECUTE pgss_bq_stmt;
+    v    
+---------
+ pgss'bq
+(1 row)
+
+SELECT calls, query FROM pg_stat_statements
+  WHERE query LIKE '%pgss_bq_stmt%' ORDER BY query COLLATE "C";
+ calls |                 query                  
+-------+----------------------------------------
+     1 | PREPARE pgss_bq_stmt AS SELECT $1 AS v
+(1 row)
+
+DEALLOCATE pgss_bq_stmt;
+RESET backslash_quote;
 --
 -- Cleanup
 --
