@@ -321,3 +321,16 @@ DROP TABLE ctl_table;
 DROP FOREIGN TABLE ctl_foreign_table1;
 DROP FOREIGN TABLE ctl_foreign_table2;
 DROP FOREIGN DATA WRAPPER ctl_dummy CASCADE;
+
+-- LIKE ... INCLUDING STATISTICS, with a non-default statistics target
+CREATE TABLE ctl_stats5_table (a int, b int, c int);
+CREATE STATISTICS ctl_stats5_stat ON a, c FROM ctl_stats5_table;
+ALTER STATISTICS ctl_stats5_stat SET STATISTICS 1000;
+CREATE TABLE ctl_stats5_new_table (LIKE ctl_stats5_table INCLUDING STATISTICS);
+
+SELECT s.stxstattarget AS stattarget
+FROM pg_statistic_ext s
+WHERE s.stxrelid = 'ctl_stats5_new_table'::regclass;
+
+DROP TABLE ctl_stats5_table;
+DROP TABLE ctl_stats5_new_table;
