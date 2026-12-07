@@ -429,7 +429,8 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 			 * After fixing the varnos, we need to run the index expressions
 			 * and predicate through const-simplification again, using a valid
 			 * "root".  This ensures that NullTest quals for Vars can be
-			 * properly reduced.
+			 * properly reduced.  That is all the second pass can achieve, so
+			 * skip it when there is nothing of that kind to reduce.
 			 */
 			info->indexprs = RelationGetIndexExpressions(indexRelation);
 			info->indpred = RelationGetIndexPredicate(indexRelation);
@@ -438,18 +439,22 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 				if (varno != 1)
 					ChangeVarNodes((Node *) info->indexprs, 1, varno, 0);
 
-				info->indexprs = (List *)
-					eval_const_expressions(root, (Node *) info->indexprs);
+				if (contain_nullability_tests((Node *) info->indexprs))
+					info->indexprs = (List *)
+						eval_const_expressions(root, (Node *) info->indexprs);
 			}
 			if (info->indpred)
 			{
 				if (varno != 1)
 					ChangeVarNodes((Node *) info->indpred, 1, varno, 0);
 
-				info->indpred = (List *)
-					eval_const_expressions(root,
-										   (Node *) make_ands_explicit(info->indpred));
-				info->indpred = make_ands_implicit((Expr *) info->indpred);
+				if (contain_nullability_tests((Node *) info->indpred))
+				{
+					info->indpred = (List *)
+						eval_const_expressions(root,
+											   (Node *) make_ands_explicit(info->indpred));
+					info->indpred = make_ands_implicit((Expr *) info->indpred);
+				}
 			}
 
 			/* Build targetlist using the completed indexprs data */
@@ -1053,7 +1058,9 @@ infer_arbiter_indexes(PlannerInfo *root)
 			if (varno != 1)
 				ChangeVarNodes((Node *) idxExprs, 1, varno, 0);
 
-			idxExprs = (List *) eval_const_expressions(root, (Node *) idxExprs);
+			if (contain_nullability_tests((Node *) idxExprs))
+				idxExprs = (List *)
+					eval_const_expressions(root, (Node *) idxExprs);
 		}
 
 		/*
@@ -1152,10 +1159,13 @@ infer_arbiter_indexes(PlannerInfo *root)
 			if (varno != 1)
 				ChangeVarNodes((Node *) predExprs, 1, varno, 0);
 
-			predExprs = (List *)
-				eval_const_expressions(root,
-									   (Node *) make_ands_explicit(predExprs));
-			predExprs = make_ands_implicit((Expr *) predExprs);
+			if (contain_nullability_tests((Node *) predExprs))
+			{
+				predExprs = (List *)
+					eval_const_expressions(root,
+										   (Node *) make_ands_explicit(predExprs));
+				predExprs = make_ands_implicit((Expr *) predExprs);
+			}
 		}
 
 		/*

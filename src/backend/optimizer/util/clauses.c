@@ -118,6 +118,7 @@ static bool contain_agg_clause_walker(Node *node, void *context);
 static bool find_window_functions_walker(Node *node, WindowFuncLists *lists);
 static bool contain_subplans_walker(Node *node, void *context);
 static bool contain_mutable_functions_walker(Node *node, void *context);
+static bool contain_nullability_tests_walker(Node *node, void *context);
 static bool xmlexpr_is_immutable(XmlExpr *xexpr);
 static bool contain_volatile_functions_walker(Node *node, void *context);
 static bool contain_volatile_functions_not_nextval_walker(Node *node, void *context);
@@ -5317,6 +5318,35 @@ expr_is_nonnullable(PlannerInfo *root, Expr *expr, NotNullSource source)
 	}
 
 	return false;
+}
+
+/*
+ * contain_nullability_tests
+ *	  Does the expression contain a node that eval_const_expressions can
+ *	  simplify only by proving that a Var is non-nullable?
+ *
+ * Such a proof requires a valid root and correct varnos.  This must cover
+ * every node type for which eval_const_expressions_mutator calls
+ * expr_is_nonnullable.
+ */
+bool
+contain_nullability_tests(Node *node)
+{
+	return contain_nullability_tests_walker(node, NULL);
+}
+
+static bool
+contain_nullability_tests_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, NullTest) ||
+		IsA(node, BooleanTest) ||
+		IsA(node, CoalesceExpr) ||
+		IsA(node, DistinctExpr))
+		return true;
+	return expression_tree_walker(node, contain_nullability_tests_walker,
+								  context);
 }
 
 /*
