@@ -154,7 +154,6 @@ typedef struct GinLeader
 typedef struct
 {
 	GinState	ginstate;
-	double		indtuples;
 	GinStatsData buildStats;
 	MemoryContext tmpCtx;
 	MemoryContext funcCtx;
@@ -455,8 +454,6 @@ ginHeapTupleBulkInsert(GinBuildState *buildstate, OffsetNumber attnum,
 	ginInsertBAEntries(&buildstate->accum, heapptr, attnum,
 					   entries, categories, nentries);
 
-	buildstate->indtuples += nentries;
-
 	MemoryContextReset(buildstate->funcCtx);
 }
 
@@ -653,7 +650,6 @@ ginbuild(Relation heap, Relation index, IndexInfo *indexInfo)
 			 RelationGetRelationName(index));
 
 	initGinState(&buildstate.ginstate, index);
-	buildstate.indtuples = 0;
 	memset(&buildstate.buildStats, 0, sizeof(GinStatsData));
 
 	/* Initialize fields for parallel build too. */
@@ -822,8 +818,8 @@ ginbuild(Relation heap, Relation index, IndexInfo *indexInfo)
 	result->index_tuples = (indexInfo->ii_Predicate == NIL) ?
 		reltuples : state->bs_indexrows;
 
-	elog(DEBUG1, "GIN index built - reltuples %f indtuples %f",
-		 reltuples, buildstate.indtuples);
+	elog(DEBUG1, "GIN index built - reltuples %f indtuples %" PRId64,
+		 reltuples, buildstate.buildStats.nEntries);
 
 	return result;
 }
@@ -2187,7 +2183,6 @@ _gin_parallel_build_main(dsm_segment *seg, shm_toc *toc)
 
 	/* initialize the GIN build state */
 	initGinState(&buildstate.ginstate, indexRel);
-	buildstate.indtuples = 0;
 
 	/* Initialize counters used to report tuple counts to the leader */
 	buildstate.bs_sorttuples = 0;
