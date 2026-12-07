@@ -452,7 +452,14 @@ WalSummarizerMain(const void *startup_data, size_t startup_data_len)
 										  switch_lsn, maximum_lsn,
 										  num_descendant_tlis, descendant_tlis);
 		Assert(XLogRecPtrIsValid(end_of_summary_lsn));
-		Assert(end_of_summary_lsn >= current_lsn);
+
+		/*
+		 * end_of_summary_lsn can be less than current_lsn, if the timeline we
+		 * were reading ended at a switch point that precedes current_lsn (for
+		 * example, because the server was promoted at a recovery target
+		 * before replaying WAL that was already summarized).  The next
+		 * iteration then backs up to the switch point.
+		 */
 
 		/*
 		 * Update state for next loop iteration.
