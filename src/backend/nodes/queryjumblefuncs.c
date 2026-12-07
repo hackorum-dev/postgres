@@ -45,6 +45,7 @@
 #include "nodes/nodeFuncs.h"
 #include "nodes/queryjumble.h"
 #include "utils/lsyscache.h"
+#include "parser/parser.h"
 #include "parser/scanner.h"
 #include "parser/scansup.h"
 
@@ -846,6 +847,13 @@ ComputeConstantLengths(const JumbleState *jstate, const char *query,
 							 &yyextra,
 							 &ScanKeywords,
 							 ScanKeywordTokens);
+
+	/*
+	 * The query text was already parsed successfully, possibly with other
+	 * settings than the current ones, so do not reject it again.  The setting
+	 * only decides whether \' raises an error; the tokens are the same.
+	 */
+	yyextra.backslash_quote = BACKSLASH_QUOTE_ON;
 
 	/* Search for each constant, in sequence */
 	for (int i = 0; i < jstate->clocations_count; i++)
