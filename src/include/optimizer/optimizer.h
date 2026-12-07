@@ -159,6 +159,8 @@ extern bool var_is_nonnullable(PlannerInfo *root, Var *var,
 extern bool expr_is_nonnullable(PlannerInfo *root, Expr *expr,
 								NotNullSource source);
 
+extern bool contain_nullability_tests(Node *node);
+
 extern List *expand_function_arguments(List *args, bool include_out_arguments,
 									   Oid result_type,
 									   HeapTuple func_tuple);
