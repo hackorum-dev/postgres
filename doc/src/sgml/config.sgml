@@ -712,6 +712,92 @@ include_dir 'conf.d'
       </listitem>
      </varlistentry>
 
+     <varlistentry id="guc-proxy-port" xreflabel="proxy_port">
+      <term><varname>proxy_port</varname> (<type>integer</type>)
+      <indexterm>
+       <primary><varname>proxy_port</varname> configuration parameter</primary>
+      </indexterm>
+      <indexterm>
+       <primary>PROXY protocol</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        The TCP port the server listens on for connections forwarded by a
+        proxy (like <productname>HAProxy</productname>) using the
+        <ulink url="https://www.haproxy.org/download/2.9/doc/proxy-protocol.txt">PROXY
+        protocol</ulink>, versions 1 and 2.  The server listens on this port
+        on the same addresses as <xref linkend="guc-port"/>, as defined by
+        <xref linkend="guc-listen-addresses"/>, and creates a Unix-domain
+        socket for it in each directory of
+        <xref linkend="guc-unix-socket-directories"/>.  Every connection on
+        this port must start with a PROXY protocol header, which declares the
+        address of the real client.  This address replaces the proxy's address
+        for host-based authentication (see <xref linkend="auth-pg-hba-conf"/>)
+        and in the server log.  Connections on <xref linkend="guc-port"/>
+        never use the PROXY protocol.  The value must be different from
+        <xref linkend="guc-port"/>.  The server does not start if it cannot
+        create any socket for this port.  The default is 0, which disables the
+        PROXY listener.  This parameter can only be set at server start.
+       </para>
+       <para>
+        When the header does not carry a client address, the server keeps the
+        proxy's address as the client address.  This happens with the
+        <literal>LOCAL</literal> command, which proxies send for health
+        checks, with the version 1 <literal>UNKNOWN</literal> protocol, and
+        with the version 2 unspecified and Unix stream address families.
+        Such connections match the <filename>pg_hba.conf</filename> entries
+        for the proxy's own address, or the <literal>local</literal> entries if
+        the proxy connects through a Unix-domain socket.  The server rejects
+        headers that do not follow the PROXY protocol specification strictly,
+        including those declaring UDP.
+       </para>
+      </listitem>
+     </varlistentry>
+
+     <varlistentry id="guc-proxy-networks" xreflabel="proxy_networks">
+      <term><varname>proxy_networks</varname> (<type>string</type>)
+      <indexterm>
+       <primary><varname>proxy_networks</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        Specifies the peers allowed to connect to
+        <xref linkend="guc-proxy-port"/>.  The value is a comma-separated
+        list of CIDR networks or the special token <literal>unix</literal>
+        for Unix-domain sockets (for example
+        <literal>192.168.1.0/24, 10.0.0.1, 2001:db8::/32, unix</literal>).
+        A connection to <xref linkend="guc-proxy-port"/> from any other
+        address is rejected, so that ordinary clients cannot spoof their
+        address.  The default is an empty string, which rejects every
+        connection to <xref linkend="guc-proxy-port"/>.  This parameter can
+        only be set in the <filename>postgresql.conf</filename> file or on
+        the server command line.
+       </para>
+       <warning>
+        <para>
+         A trusted proxy can declare any client address, including a loopback
+         address such as <literal>127.0.0.1</literal> or an address of the
+         server itself.  The server then matches
+         <filename>pg_hba.conf</filename> entries meant for local clients,
+         including <literal>samehost</literal> and <literal>samenet</literal>,
+         so a remote proxy forwarding its own local clients grants them that
+         access.  Do not use <literal>trust</literal> for these entries when a
+         remote proxy is listed here.
+        </para>
+        <para>
+         The <literal>unix</literal> token trusts every operating system user
+         allowed to connect to the <xref linkend="guc-proxy-port"/> socket.
+         Like the regular socket, it follows
+         <xref linkend="guc-unix-socket-permissions"/> and
+         <xref linkend="guc-unix-socket-group"/>.  Any of these users can
+         declare any client address.
+        </para>
+       </warning>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="guc-max-connections" xreflabel="max_connections">
       <term><varname>max_connections</varname> (<type>integer</type>)
       <indexterm>
@@ -8096,7 +8182,11 @@ local0.*    /var/log/postgresql
          <tbody>
           <row>
            <entry><literal>receipt</literal></entry>
-           <entry>Logs receipt of a connection.</entry>
+           <entry>
+            Logs receipt of a connection.  For a connection on
+            <xref linkend="guc-proxy-port"/>, also logs the client address
+            declared in the PROXY header.
+           </entry>
           </row>
 
           <row>
@@ -8268,11 +8358,15 @@ local0.*    /var/log/postgresql
       <listitem>
        <para>
         By default, connection log messages only show the IP address of the
-        connecting host. Turning this parameter on causes logging of the
-        host name as well.  Note that depending on your host name resolution
-        setup this might impose a non-negligible performance penalty.
-        This parameter can only be set in the <filename>postgresql.conf</filename>
-        file or on the server command line.
+        connecting host, and of the proxy host if the connection came from a
+        trusted proxy.  Turning this parameter on causes logging of the host
+        names as well.  Note that depending on your host name resolution setup
+        this might impose a non-negligible performance penalty.  For a
+        connection through a trusted proxy, the lookup of the client address
+        happens after the PROXY header is read, so it counts against
+        <xref linkend="guc-authentication-timeout"/>.  This parameter can only
+        be set in the <filename>postgresql.conf</filename> file or on the server
+        command line.
        </para>
       </listitem>
      </varlistentry>
@@ -8341,6 +8435,16 @@ local0.*    /var/log/postgresql
             <row>
              <entry><literal>%h</literal></entry>
              <entry>Remote host name or IP address</entry>
+             <entry>yes</entry>
+            </row>
+            <row>
+             <entry><literal>%H</literal></entry>
+             <entry>Proxy host name or IP address</entry>
+             <entry>yes</entry>
+            </row>
+            <row>
+             <entry><literal>%R</literal></entry>
+             <entry>Proxy host name or IP address, and proxy port</entry>
              <entry>yes</entry>
             </row>
             <row>
@@ -8831,6 +8935,7 @@ CREATE TABLE postgres_log
   backend_type text,
   leader_pid integer,
   query_id bigint,
+  proxy_connection text,
   PRIMARY KEY (session_id, session_line_num)
 );
 </programlisting>
@@ -8956,6 +9061,16 @@ COPY postgres_log FROM '/full/path/to/logfile.csv' WITH csv;
          <entry><literal>remote_port</literal></entry>
          <entry>number</entry>
          <entry>Client port</entry>
+        </row>
+        <row>
+         <entry><literal>proxy_host</literal></entry>
+         <entry>string</entry>
+         <entry>Proxy host</entry>
+        </row>
+        <row>
+         <entry><literal>proxy_port</literal></entry>
+         <entry>number</entry>
+         <entry>Proxy port</entry>
         </row>
         <row>
          <entry><literal>session_id</literal></entry>

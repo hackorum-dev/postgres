@@ -25,6 +25,7 @@
 #include "libpq/libpq-be.h"
 #include "libpq/pqformat.h"
 #include "libpq/pqsignal.h"
+#include "libpq/proxy_protocol.h"
 #include "miscadmin.h"
 #include "postmaster/postmaster.h"
 #include "replication/walsender.h"
@@ -70,6 +71,8 @@ typedef struct PendingCancelRequest
 } PendingCancelRequest;
 
 static void BackendInitialize(ClientSocket *client_sock, CAC_state cac);
+static void resolve_remote_addr(const SockAddr *addr, char **host, char **port,
+								char **hostname);
 static int	ProcessSSLStartup(Port *port);
 static int	ProcessStartupPacket(Port *port, PendingCancelRequest *cancel_req);
 static void ProcessCancelRequestPacket(Port *port, void *pkt, int pktlen,
@@ -139,6 +142,45 @@ BackendMain(const void *startup_data, size_t startup_data_len)
 
 
 /*
+ * Resolve a peer address into host and port strings for logging and status
+ * display.
+ */
+static void
+resolve_remote_addr(const SockAddr *addr, char **host, char **port,
+					char **hostname)
+{
+	char		remote_host[NI_MAXHOST];
+	char		remote_port[NI_MAXSERV];
+	int			ret;
+
+	remote_host[0] = '\0';
+	remote_port[0] = '\0';
+	if ((ret = pg_getnameinfo_all(&addr->addr, addr->salen,
+								  remote_host, sizeof(remote_host),
+								  remote_port, sizeof(remote_port),
+								  (log_hostname ? 0 : NI_NUMERICHOST) | NI_NUMERICSERV)) != 0)
+		ereport(WARNING,
+				(errmsg_internal("pg_getnameinfo_all() failed: %s",
+								 gai_strerror(ret))));
+
+	*host = MemoryContextStrdup(TopMemoryContext, remote_host);
+	*port = MemoryContextStrdup(TopMemoryContext, remote_port);
+	*hostname = NULL;
+
+	/*
+	 * Save the name so that authentication does not look it up again.
+	 * Without NI_NAMEREQD, an address without an rDNS entry comes back numeric
+	 * and is not saved.  A host name mistaken for a numeric address only
+	 * costs an extra lookup.
+	 */
+	if (log_hostname &&
+		ret == 0 &&
+		strspn(remote_host, "0123456789.") < strlen(remote_host) &&
+		strspn(remote_host, "0123456789ABCDEFabcdef:") < strlen(remote_host))
+		*hostname = MemoryContextStrdup(TopMemoryContext, remote_host);
+}
+
+/*
  * BackendInitialize -- initialize an interactive (postmaster-child)
  *				backend process, and collect the client's startup packet.
  *
@@ -154,10 +196,7 @@ static void
 BackendInitialize(ClientSocket *client_sock, CAC_state cac)
 {
 	int			status;
-	int			ret;
 	Port	   *port;
-	char		remote_host[NI_MAXHOST];
-	char		remote_port[NI_MAXSERV];
 	StringInfoData ps_data;
 	MemoryContext oldcontext;
 	PendingCancelRequest cancel_req = {0};
@@ -196,6 +235,8 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
 	/* set these to empty in case they are needed before we set them up */
 	port->remote_host = "";
 	port->remote_port = "";
+	port->proxy_host = "";
+	port->proxy_port = "";
 
 	/*
 	 * We arrange to do _exit(1) if we receive SIGTERM or timeout while trying
@@ -214,36 +255,23 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
 
 	/*
 	 * Get the remote host name and port for logging and status display.
+	 * After this, they will appear in log_line_prefix data for log messages.
 	 */
-	remote_host[0] = '\0';
-	remote_port[0] = '\0';
-	if ((ret = pg_getnameinfo_all(&port->raddr.addr, port->raddr.salen,
-								  remote_host, sizeof(remote_host),
-								  remote_port, sizeof(remote_port),
-								  (log_hostname ? 0 : NI_NUMERICHOST) | NI_NUMERICSERV)) != 0)
-		ereport(WARNING,
-				(errmsg_internal("pg_getnameinfo_all() failed: %s",
-								 gai_strerror(ret))));
-
-	/*
-	 * Save remote_host and remote_port in port structure (after this, they
-	 * will appear in log_line_prefix data for log messages).
-	 */
-	port->remote_host = MemoryContextStrdup(TopMemoryContext, remote_host);
-	port->remote_port = MemoryContextStrdup(TopMemoryContext, remote_port);
+	resolve_remote_addr(&port->raddr, &port->remote_host, &port->remote_port,
+						&port->remote_hostname);
 
 	/* And now we can log that the connection was received, if enabled */
 	if (log_connections & LOG_CONNECTION_RECEIPT)
 	{
-		if (remote_port[0])
+		if (port->remote_port[0])
 			ereport(LOG,
 					(errmsg("connection received: host=%s port=%s",
-							remote_host,
-							remote_port)));
+							port->remote_host,
+							port->remote_port)));
 		else
 			ereport(LOG,
 					(errmsg("connection received: host=%s",
-							remote_host)));
+							port->remote_host)));
 	}
 
 	/* For testing client error handling */
@@ -260,25 +288,6 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
 		elog(FATAL, "protocol version 2 error triggered");
 	}
 #endif
-
-	/*
-	 * If we did a reverse lookup to name, we might as well save the results
-	 * rather than possibly repeating the lookup during authentication.
-	 *
-	 * Note that we don't want to specify NI_NAMEREQD above, because then we'd
-	 * get nothing useful for a client without an rDNS entry.  Therefore, we
-	 * must check whether we got a numeric IPv4 or IPv6 address, and not save
-	 * it into remote_hostname if so.  (This test is conservative and might
-	 * sometimes classify a hostname as numeric, but an error in that
-	 * direction is safe; it only results in a possible extra lookup.)
-	 */
-	if (log_hostname &&
-		ret == 0 &&
-		strspn(remote_host, "0123456789.") < strlen(remote_host) &&
-		strspn(remote_host, "0123456789ABCDEFabcdef:") < strlen(remote_host))
-	{
-		port->remote_hostname = MemoryContextStrdup(TopMemoryContext, remote_host);
-	}
 
 	/*
 	 * Ready to begin client interaction.  We will give up and _exit(1) after
@@ -298,8 +307,34 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
 	RegisterTimeout(STARTUP_PACKET_TIMEOUT, StartupPacketTimeoutHandler);
 	enable_timeout_after(STARTUP_PACKET_TIMEOUT, AuthenticationTimeout * 1000);
 
+	/* Connections accepted on proxy_port must start with a PROXY header */
+	status = STATUS_OK;
+	if (port->proxy_protocol)
+		status = ProcessProxyProtocol(port);
+
+	/*
+	 * The address resolved above is the proxy's.  A LOCAL command, a v1
+	 * UNKNOWN, or a v2 header without an IP address keeps it as the remote
+	 * address and leaves the proxy host and port empty.
+	 */
+	if (status == STATUS_OK && port->proxy_addr.salen > 0)
+	{
+		port->proxy_host = port->remote_host;
+		port->proxy_port = port->remote_port;
+		port->proxy_hostname = port->remote_hostname;
+		resolve_remote_addr(&port->raddr, &port->remote_host,
+							&port->remote_port, &port->remote_hostname);
+
+		if (log_connections & LOG_CONNECTION_RECEIPT)
+			ereport(LOG,
+					(errmsg("connection received through proxy: host=%s port=%s",
+							port->remote_host,
+							port->remote_port)));
+	}
+
 	/* Handle direct SSL handshake */
-	status = ProcessSSLStartup(port);
+	if (status == STATUS_OK)
+		status = ProcessSSLStartup(port);
 
 	/*
 	 * Receive the startup packet, which may be a cancel request, in which
