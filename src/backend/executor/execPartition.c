@@ -2227,6 +2227,8 @@ CreatePartitionPruneState(EState *estate, PartitionPruneInfo *pruneinfo,
 				pprune->leafpart_rti_map = pinfo->leafpart_rti_map;
 				memcpy(pprune->subplan_map, pinfo->subplan_map,
 					   sizeof(int) * pinfo->nparts);
+				/* present_parts is also subject to later modification */
+				pprune->present_parts = bms_copy(pinfo->present_parts);
 			}
 			else
 			{
@@ -2246,6 +2248,7 @@ CreatePartitionPruneState(EState *estate, PartitionPruneInfo *pruneinfo,
 				 */
 				pprune->subpart_map = palloc_array(int, partdesc->nparts);
 				pprune->leafpart_rti_map = palloc_array(int, partdesc->nparts);
+				pprune->present_parts = NULL;
 
 				for (pp_idx = 0; pp_idx < partdesc->nparts; pp_idx++)
 				{
@@ -2265,6 +2268,9 @@ CreatePartitionPruneState(EState *estate, PartitionPruneInfo *pruneinfo,
 							pinfo->subpart_map[pd_idx];
 						pprune->leafpart_rti_map[pp_idx] =
 							pinfo->leafpart_rti_map[pd_idx];
+						if (bms_is_member(pd_idx, pinfo->present_parts))
+							pprune->present_parts =
+								bms_add_member(pprune->present_parts, pp_idx);
 						pd_idx++;
 						continue;
 					}
@@ -2305,9 +2311,6 @@ CreatePartitionPruneState(EState *estate, PartitionPruneInfo *pruneinfo,
 					pprune->leafpart_rti_map[pp_idx] = 0;
 				}
 			}
-
-			/* present_parts is also subject to later modification */
-			pprune->present_parts = bms_copy(pinfo->present_parts);
 
 			/*
 			 * Only initial_context is initialized here.  exec_context is

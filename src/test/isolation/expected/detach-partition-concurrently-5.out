@@ -23,16 +23,19 @@ step s1c: COMMIT;
 step s1prune: SELECT * FROM d5_p WHERE a = (SELECT 2);
 a|b
 -+-
-(0 rows)
+2|2
+(1 row)
 
 step s1upd: UPDATE d5_p SET b = 2 WHERE a = (SELECT 2) RETURNING *;
 a|b
 -+-
-(0 rows)
+2|2
+(1 row)
 
 step s1del: DELETE FROM d5_p WHERE a = (SELECT 2) RETURNING *;
 a|b
 -+-
-(0 rows)
+2|2
+(1 row)
 
 step s2detachfinal: ALTER TABLE d5_p2 DETACH PARTITION d5_p2_1 FINALIZE;
