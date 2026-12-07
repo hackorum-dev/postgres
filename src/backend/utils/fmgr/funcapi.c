@@ -105,8 +105,19 @@ InitMaterializedSRF(FunctionCallInfo fcinfo, uint32 flags)
 		stored_tupdesc = CreateTupleDescCopy(rsinfo->expectedDesc);
 	else
 	{
-		if (get_call_result_type(fcinfo, NULL, &stored_tupdesc) != TYPEFUNC_COMPOSITE)
+		TupleDesc	result_tupdesc;
+
+		/*
+		 * Resolve the result type in the caller's context, which the executor
+		 * resets between calls, and keep only a copy of the finished
+		 * descriptor; the lookup's scratch allocations would otherwise leak
+		 * into the per-query context on every call.
+		 */
+		MemoryContextSwitchTo(old_context);
+		if (get_call_result_type(fcinfo, NULL, &result_tupdesc) != TYPEFUNC_COMPOSITE)
 			elog(ERROR, "return type must be a row type");
+		MemoryContextSwitchTo(per_query_ctx);
+		stored_tupdesc = CreateTupleDescCopy(result_tupdesc);
 	}
 
 	/* If requested, bless the tuple descriptor */
