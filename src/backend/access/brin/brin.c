@@ -163,7 +163,7 @@ typedef struct BrinLeader
 typedef struct BrinBuildState
 {
 	Relation	bs_irel;
-	double		bs_numtuples;
+	double		bs_numtuples;	/* range summaries inserted into the index */
 	double		bs_reltuples;
 	double		bs_indexrows;
 	Buffer		bs_currentInsertBuf;
@@ -2033,8 +2033,6 @@ form_and_spill_tuple(BrinBuildState *state)
 	/* write the BRIN tuple to the tuplesort */
 	tuplesort_putbrintuple(state->bs_sortstate, tup, size);
 
-	state->bs_numtuples++;
-
 	pfree(tup);
 }
 
@@ -2662,14 +2660,6 @@ _brin_parallel_merge(BrinBuildState *state, IndexInfo *indexInfo)
 	reltuples = _brin_parallel_heapscan(state,
 										&indexInfo->ii_BrokenHotChain);
 
-	/*
-	 * The partial results may include several tuples for the same page
-	 * range, which get merged into one below.  Count the index tuples as we
-	 * insert them, rather than the partial results.  (If the leader
-	 * participated as a worker, it has counted its own partial results.)
-	 */
-	state->bs_numtuples = 0;
-
 	/* do the actual sort in the leader */
 	tuplesort_performsort(state->bs_sortstate);
 
@@ -3058,6 +3048,7 @@ brin_fill_empty_ranges(BrinBuildState *state,
 		brin_doinsert(state->bs_irel, state->bs_pagesPerRange, state->bs_rmAccess,
 					  &state->bs_currentInsertBuf,
 					  blkno, state->bs_emptyTuple, state->bs_emptyTupleLen);
+		state->bs_numtuples++;
 
 		/* try next page range */
 		blkno += state->bs_pagesPerRange;
