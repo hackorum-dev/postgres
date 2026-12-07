@@ -91,14 +91,11 @@ typedef struct GinBuildShared
 	 *
 	 * reltuples is the total number of input heap tuples.
 	 *
-	 * indtuples is the total number of tuples that made it into the index.
-	 *
 	 * brokenhotchain indicates if any worker detected a broken HOT chain
 	 * during build.
 	 */
 	int			nparticipantsdone;
 	double		reltuples;
-	double		indtuples;
 	bool		brokenhotchain;
 
 	/*
@@ -809,7 +806,10 @@ ginbuild(Relation heap, Relation index, IndexInfo *indexInfo)
 	result = palloc_object(IndexBuildResult);
 
 	result->heap_tuples = reltuples;
-	result->index_tuples = buildstate.indtuples;
+	result->index_tuples = reltuples;
+
+	elog(DEBUG1, "GIN index built - reltuples %f indtuples %f",
+		 reltuples, buildstate.indtuples);
 
 	return result;
 }
@@ -1048,7 +1048,6 @@ _gin_begin_parallel(GinBuildState *buildstate, Relation heap, Relation index,
 	/* Initialize mutable state */
 	ginshared->nparticipantsdone = 0;
 	ginshared->reltuples = 0.0;
-	ginshared->indtuples = 0.0;
 	ginshared->brokenhotchain = false;
 
 	table_parallelscan_initialize(heap,
@@ -1169,7 +1168,6 @@ _gin_parallel_heapscan(GinBuildState *state, bool *brokenhotchain)
 		{
 			/* copy the data into leader state */
 			state->bs_reltuples = ginshared->reltuples;
-			state->bs_numtuples = ginshared->indtuples;
 			*brokenhotchain = ginshared->brokenhotchain;
 
 			SpinLockRelease(&ginshared->mutex);
@@ -2102,7 +2100,6 @@ _gin_parallel_scan_and_build(GinBuildState *state,
 	SpinLockAcquire(&ginshared->mutex);
 	ginshared->nparticipantsdone++;
 	ginshared->reltuples += state->bs_reltuples;
-	ginshared->indtuples += state->bs_numtuples;
 	if (indexInfo->ii_BrokenHotChain)
 		ginshared->brokenhotchain = true;
 	SpinLockRelease(&ginshared->mutex);
