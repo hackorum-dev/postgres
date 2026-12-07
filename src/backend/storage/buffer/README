@@ -169,6 +169,33 @@ asynchronous I/O by using BufferDesc->io_wref and for BM_IO_IN_PROGRESS to be
 unset by sleeping on the buffer's condition variable.
 
 
+Fast Pins
+---------
+
+With debug_buffer_fast_pins enabled, a shared buffer can be marked
+BM_FAST_PIN once multiple backends pin it concurrently and its usage count
+reaches BM_MAX_USAGE_COUNT. A backend can then record its pin in a stripe
+rather than in the header refcount. Each stripe records the buffer ID
+alongside the count, so buffers that map to the same stripe cannot use it
+at the same time. A backend falls back to the ordinary refcount if its
+stripe is occupied by another buffer.
+
+A fast pinner increments the stripe before checking the buffer state.
+Both that increment and acquisition of the header lock have full memory
+barriers. A header locker either observes the new pin or the pinner
+observes BM_LOCKED or the state published when the locker releases the
+header. Callers using a backend-local cached mapping verify the buffer tag
+after pinning and fall back to the mapping table if the tag differs.
+
+Decisions about cleanup and reuse count both kinds of pins with the
+header lock held. A cleanup locker that finds a sole fast pin moves that
+pin into the header and clears BM_FAST_PIN before releasing the header
+lock. Clearing the flag when recycling or cooling an unpinned buffer
+likewise prevents speculative pins from being granted on the old state.
+An unpinner checks for a cleanup waiter after decrementing its stripe.
+The waiter publishes its flag before rechecking the pins.
+
+
 Normal Buffer Replacement Strategy
 ----------------------------------
 

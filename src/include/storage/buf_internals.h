@@ -114,7 +114,11 @@ StaticAssertDecl(BUF_REFCOUNT_BITS + BUF_USAGECOUNT_BITS + BUF_FLAG_BITS + BUF_L
 #define BM_IO_IN_PROGRESS			BUF_DEFINE_FLAG( 4)
 /* previous I/O failed */
 #define BM_IO_ERROR					BUF_DEFINE_FLAG( 5)
-/* flag bit 6 is not used anymore */
+/*
+ * Additional pins may be recorded in stripes. This flag is only set at
+ * BM_MAX_USAGE_COUNT and must be cleared before reducing the usage count.
+ */
+#define BM_FAST_PIN					BUF_DEFINE_FLAG( 6)
 /* have waiter for sole pin */
 #define BM_PIN_COUNT_WAITER			BUF_DEFINE_FLAG( 7)
 /* must write for checkpoint */
@@ -409,9 +413,54 @@ typedef struct WritebackContext
 	PendingWriteback pending_writebacks[WRITEBACK_MAX_PENDING_FLUSHES];
 } WritebackContext;
 
+/*
+ * Each bucket has a fixed number of cache-line-separated counters. The
+ * upper half identifies the buffer and the lower half counts backend pins.
+ * A stripe can be reused for a different buffer only while its count is zero.
+ */
+#define BUFFER_FAST_PIN_BUCKETS	128
+#define BUFFER_FAST_PIN_STRIPES	32
+
+typedef union BufferFastPinStripe
+{
+	pg_atomic_uint64 state;
+	char		pad[PG_CACHE_LINE_SIZE];
+} BufferFastPinStripe;
+
 /* in buf_init.c */
+extern PGDLLIMPORT BufferFastPinStripe (*BufferFastPins)[BUFFER_FAST_PIN_STRIPES];
+extern PGDLLIMPORT pg_atomic_uint64 *BufferFastPinRetryAt;
 extern PGDLLIMPORT BufferDescPadded *BufferDescriptors;
 extern PGDLLIMPORT ConditionVariableMinimallyPadded *BufferIOCVArray;
+
+extern uint32 CountFastBufferPins(BufferDesc *buf, uint32 limit);
+
+/*
+ * Hold the buffer header lock when the answer controls reclamation or
+ * cleanup. Without it the result is suitable only for monitoring.
+ */
+static inline bool
+BufferHasAtLeastPins(BufferDesc *buf, uint64 state, uint32 threshold)
+{
+	uint32		count = BUF_STATE_GET_REFCOUNT(state);
+
+	if (count >= threshold)
+		return true;
+
+	return (state & BM_FAST_PIN) &&
+		CountFastBufferPins(buf, threshold - count) >= threshold - count;
+}
+
+static inline uint32
+BufferPinCount(BufferDesc *buf, uint64 state)
+{
+	uint32		count = BUF_STATE_GET_REFCOUNT(state);
+
+	if (state & BM_FAST_PIN)
+		count += CountFastBufferPins(buf, PG_UINT32_MAX);
+
+	return count;
+}
 
 /* in localbuf.c */
 extern PGDLLIMPORT BufferDesc *LocalBufferDescriptors;

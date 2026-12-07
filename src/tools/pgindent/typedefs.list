@@ -358,9 +358,11 @@ BufferCacheOsPagesContext
 BufferCacheOsPagesRec
 BufferDesc
 BufferDescPadded
+BufferFastPinStripe
 BufferHeapTupleTableSlot
 BufferLockMode
 BufferLookupEnt
+BufferLookupEntry
 BufferManagerRelation
 BufferStrategyControl
 BufferTag

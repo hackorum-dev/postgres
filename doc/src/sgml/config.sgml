@@ -12905,6 +12905,21 @@ dynamic_library_path = '/usr/local/lib/postgresql:$libdir'
       </listitem>
      </varlistentry>
 
+     <varlistentry id="guc-debug-buffer-fast-pins" xreflabel="debug_buffer_fast_pins">
+      <term><varname>debug_buffer_fast_pins</varname> (<type>boolean</type>)
+      <indexterm>
+       <primary><varname>debug_buffer_fast_pins</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        Enables the experimental use of separate shared counters for pins
+        on contended shared buffers. This parameter can only be set at
+        server start. The default is <literal>off</literal>.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="guc-debug-discard-caches" xreflabel="debug_discard_caches">
       <term><varname>debug_discard_caches</varname> (<type>integer</type>)
       <indexterm>

@@ -350,7 +350,8 @@ create_toy_buffer(Relation rel, BlockNumber blkno)
 	 * small bit of belt-and-suspenders defense, none of this code should ever
 	 * run in a cluster with real data.
 	 */
-	if (BUF_STATE_GET_REFCOUNT(buf_state) > 1)
+	if (RelationUsesLocalBuffers(rel) ? BUF_STATE_GET_REFCOUNT(buf_state) > 1 :
+		BufferHasAtLeastPins(buf_hdr, buf_state, 2))
 		was_pinned = true;
 	else
 		unset_bits |= BM_VALID | BM_DIRTY;

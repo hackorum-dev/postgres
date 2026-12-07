@@ -104,7 +104,8 @@ typedef struct PrivateRefCountData
 	/*
 	 * How many times has the buffer been pinned by this backend.
 	 */
-	int32		refcount;
+	uint32		refcount:31;
+	uint32		fast_pin:1;		/* shared pin is recorded in a stripe */
 
 	/*
 	 * Is the buffer locked by this backend? BUFFER_LOCK_UNLOCK indicates that
@@ -269,6 +270,29 @@ static uint32 PrivateRefCountClock = 0;
 static int	ReservedRefCountSlot = -1;
 static int	PrivateRefCountEntryLast = -1;
 
+/*
+ * Cache mappings for buffers on which this backend has obtained a fast pin.
+ * Each hit is revalidated after pinning, since cache entries can outlive
+ * the corresponding buffer assignment.
+ */
+#define BUFFER_LOOKUP_CACHE_SIZE 8
+
+typedef struct BufferLookupEntry
+{
+	BufferTag	tag;
+	Buffer		buffer;
+} BufferLookupEntry;
+
+static BufferLookupEntry BufferLookupCache[BUFFER_LOOKUP_CACHE_SIZE];
+static int	BufferLookupCacheCount;
+
+static inline BufferLookupEntry *
+BufferLookupCacheEntry(const BufferTag *tag)
+{
+	return &BufferLookupCache[(tag->blockNum ^ BufTagGetRelNumber(tag)) &
+							  (BUFFER_LOOKUP_CACHE_SIZE - 1)];
+}
+
 static uint32 MaxProportionalPins;
 
 static WritebackContext BackendWritebackContext;
@@ -402,6 +426,7 @@ NewPrivateRefCountEntry(Buffer buffer)
 	PrivateRefCountArrayKeys[ReservedRefCountSlot] = buffer;
 	res->buffer = buffer;
 	res->data.refcount = 0;
+	res->data.fast_pin = false;
 	res->data.lockmode = BUFFER_LOCK_UNLOCK;
 
 	/* update cache for the next lookup */
@@ -633,6 +658,9 @@ static BlockNumber ExtendBufferedRelShared(BufferManagerRelation bmr,
 										   uint32 *extended_by);
 static bool PinBuffer(BufferDesc *buf, BufferAccessStrategy strategy,
 					  bool skip_if_not_valid);
+static void WakePinCountWaiter(BufferDesc *buf);
+static bool TryPinCachedBuffer(BufferLookupEntry *entry);
+static inline void TrackNewBufferPinInternal(Buffer buf, bool fast_pin);
 static void PinBuffer_Locked(BufferDesc *buf);
 static void UnpinBuffer(BufferDesc *buf);
 static void UnpinBufferNoOwner(BufferDesc *buf);
@@ -2219,6 +2247,19 @@ BufferAlloc(SMgrRelation smgr, char relpersistence, ForkNumber forkNum,
 	/* create a tag so we can lookup the buffer */
 	InitBufferTag(&newTag, &smgr->smgr_rlocator.locator, forkNum, blockNum);
 
+	if (BufferLookupCacheCount != 0 && strategy == NULL)
+	{
+		BufferLookupEntry *entry = BufferLookupCacheEntry(&newTag);
+
+		if (BufferIsValid(entry->buffer) &&
+			BufferTagsEqual(&entry->tag, &newTag) &&
+			TryPinCachedBuffer(entry))
+		{
+			*foundPtr = true;
+			return GetBufferDescriptor(entry->buffer - 1);
+		}
+	}
+
 	/* determine its hash code and partition lock ID */
 	newHash = BufTableHashCode(&newTag);
 	newPartitionLock = BufMappingPartitionLock(newHash);
@@ -2421,7 +2462,7 @@ retry:
 	 * not yet done StartBufferIO, WaitIO will fall through and we'll
 	 * effectively be busy-looping here.)
 	 */
-	if (BUF_STATE_GET_REFCOUNT(buf_state) != 0)
+	if (BufferHasAtLeastPins(buf, buf_state, 1))
 	{
 		UnlockBufHdr(buf);
 		LWLockRelease(oldPartitionLock);
@@ -2504,7 +2545,7 @@ InvalidateVictimBuffer(BufferDesc *buf_hdr)
 	 * If somebody else pinned the buffer since, or even worse, dirtied it,
 	 * give up on this buffer: It's clearly in use.
 	 */
-	if (BUF_STATE_GET_REFCOUNT(buf_state) != 1 || (buf_state & BM_DIRTY))
+	if (BufferHasAtLeastPins(buf_hdr, buf_state, 2) || (buf_state & BM_DIRTY))
 	{
 		Assert(BUF_STATE_GET_REFCOUNT(buf_state) > 0);
 
@@ -3203,7 +3244,7 @@ MarkBufferDirty(Buffer buffer)
 
 		buf_state = old_buf_state;
 
-		Assert(BUF_STATE_GET_REFCOUNT(buf_state) > 0);
+		Assert(BufferHasAtLeastPins(bufHdr, buf_state, 1));
 		buf_state |= BM_DIRTY;
 
 		if (pg_atomic_compare_exchange_u64(&bufHdr->state, &old_buf_state,
@@ -3271,6 +3312,201 @@ ReleaseAndReadBuffer(Buffer buffer,
 }
 
 /*
+ * No new fast pin can be granted while the header lock is held.
+ * Speculative pins that have yet to validate the header may be counted,
+ * so the result can overestimate the number of usable pins.
+ */
+uint32
+CountFastBufferPins(BufferDesc *buf, uint32 limit)
+{
+	BufferFastPinStripe *stripes = BufferFastPins[buf->buf_id % BUFFER_FAST_PIN_BUCKETS];
+	Buffer		buffer = BufferDescriptorGetBuffer(buf);
+	uint32		count = 0;
+	static int	first_stripe;
+
+	/*
+	 * Try the last stripe where this backend found a pin first. Repeated
+	 * checks of a still-pinned buffer usually finish after one read.
+	 */
+	for (int offset = 0; offset < BUFFER_FAST_PIN_STRIPES; offset++)
+	{
+		int			stripe = (first_stripe + offset) % BUFFER_FAST_PIN_STRIPES;
+		uint64		state = pg_atomic_read_u64(&stripes[stripe].state);
+
+		if ((state >> 32) == (uint32) buffer)
+		{
+			count += (uint32) state;
+			if (count >= limit)
+			{
+				first_stripe = stripe;
+				break;
+			}
+		}
+	}
+	return count;
+}
+
+static inline pg_atomic_uint64 *
+MyFastPinStripe(BufferDesc *buf)
+{
+	return &BufferFastPins[buf->buf_id % BUFFER_FAST_PIN_BUCKETS]
+		[MyProcNumber % BUFFER_FAST_PIN_STRIPES].state;
+}
+
+#define FAST_PIN_STATE (BM_FAST_PIN | BM_VALID | BM_TAG_VALID)
+#define FAST_PIN_STATE_MASK (FAST_PIN_STATE | BM_LOCKED | BM_PIN_COUNT_WAITER)
+
+static inline void
+DropFastPin(BufferDesc *buf)
+{
+	PG_USED_FOR_ASSERTS_ONLY uint64 old;
+
+	old = pg_atomic_fetch_sub_u64(MyFastPinStripe(buf), 1);
+	Assert((old >> 32) == (uint32) BufferDescriptorGetBuffer(buf));
+	Assert((uint32) old > 0);
+}
+
+/*
+ * LockBufferForCleanup() publishes BM_PIN_COUNT_WAITER before rechecking
+ * the pin count. DropFastPin() and publication of the waiter flag are both
+ * atomic operations with full barriers, so either the waiter sees the
+ * unpin or we see the waiter flag.
+ */
+static inline void
+ReleaseFastPin(BufferDesc *buf)
+{
+	DropFastPin(buf);
+	if (pg_atomic_read_u64(&buf->state) & BM_PIN_COUNT_WAITER)
+		WakePinCountWaiter(buf);
+}
+
+/*
+ * Publish the pin before reading the buffer state. Acquiring the header
+ * lock and incrementing the stripe are full-barrier operations. A locker
+ * either sees our pin or we see BM_LOCKED or the state published when the
+ * lock was released. Callers without the mapping lock must validate the
+ * tag after acquiring the pin.
+ */
+static inline bool
+TryFastPin(BufferDesc *buf)
+{
+	pg_atomic_uint64 *stripe = MyFastPinStripe(buf);
+	uint32		buffer = BufferDescriptorGetBuffer(buf);
+	uint64		old = pg_atomic_read_u64(stripe);
+	uint64		state;
+
+	for (;;)
+	{
+		uint32		pins = (uint32) old;
+		uint64		next;
+
+		if (pins != 0 && (old >> 32) != buffer)
+			return false;
+		next = ((uint64) buffer << 32) | (pins + 1);
+		if (pg_atomic_compare_exchange_u64(stripe, &old, next))
+			break;
+	}
+
+	state = pg_atomic_read_u64(&buf->state);
+	if ((state & FAST_PIN_STATE_MASK) == FAST_PIN_STATE)
+	{
+		pg_read_barrier();
+		return true;
+	}
+
+	ReleaseFastPin(buf);
+	return false;
+}
+
+/*
+ * With the header and exclusive content locks held, check for a sole pin.
+ * On success, release the header lock and clear any caller-specified flags.
+ * Move a sole fast pin into the header before allowing new pins, and delay
+ * promotion of this buffer slot to avoid repeated transitions during cleanup.
+ */
+static inline bool
+TryUnlockHeaderForCleanup(BufferDesc *buf, uint64 state, uint64 unset_bits)
+{
+	int			refcount_change = 0;
+
+	if (likely(!(state & BM_FAST_PIN)))
+	{
+		if (BUF_STATE_GET_REFCOUNT(state) != 1)
+			return false;
+	}
+	else
+	{
+		PrivateRefCountEntry *ref;
+
+		if (BufferHasAtLeastPins(buf, state, 2))
+			return false;
+
+		ref = GetPrivateRefCountEntry(BufferDescriptorGetBuffer(buf), false);
+		Assert(ref != NULL && ref->data.refcount == 1);
+		if (ref->data.fast_pin)
+		{
+			DropFastPin(buf);
+			ref->data.fast_pin = false;
+			refcount_change = 1;
+		}
+		unset_bits |= BM_FAST_PIN;
+		pg_atomic_write_u64(&BufferFastPinRetryAt[buf->buf_id],
+							TimestampTzPlusMilliseconds(GetCurrentTimestamp(), 250));
+	}
+
+	if (unset_bits)
+		UnlockBufHdrExt(buf, state, 0, unset_bits, refcount_change);
+	else
+		UnlockBufHdr(buf);
+
+	return true;
+}
+
+/*
+ * Use a cached mapping only if we can pin the buffer and verify its tag.
+ * Discard entries that refer to a different page or to a demoted buffer.
+ */
+static bool
+TryPinCachedBuffer(BufferLookupEntry *entry)
+{
+	Buffer		buffer = entry->buffer;
+	BufferDesc *buf = GetBufferDescriptor(buffer - 1);
+	uint64		state = pg_atomic_read_u64(&buf->state);
+	PrivateRefCountEntry *ref;
+
+	if (!(state & BM_FAST_PIN))
+		goto discard;
+
+	if ((state & FAST_PIN_STATE_MASK) != FAST_PIN_STATE)
+		return false;
+
+	ref = GetPrivateRefCountEntry(buffer, false);
+	if (ref == NULL && !TryFastPin(buf))
+		return false;
+
+	if (!BufferTagsEqual(&buf->tag, &entry->tag))
+	{
+		if (ref == NULL)
+			ReleaseFastPin(buf);
+		goto discard;
+	}
+
+	if (ref == NULL)
+		TrackNewBufferPinInternal(buffer, true);
+	else
+	{
+		ref->data.refcount++;
+		ResourceOwnerRememberBuffer(CurrentResourceOwner, buffer);
+	}
+	return true;
+
+discard:
+	entry->buffer = InvalidBuffer;
+	BufferLookupCacheCount--;
+	return false;
+}
+
+/*
  * PinBuffer -- make buffer unavailable for replacement.
  *
  * For the default access strategy, the buffer's usage_count is incremented
@@ -3314,6 +3550,22 @@ PinBuffer(BufferDesc *buf, BufferAccessStrategy strategy,
 		uint64		old_buf_state;
 
 		old_buf_state = pg_atomic_read_u64(&buf->state);
+		if (strategy == NULL &&
+			(old_buf_state & FAST_PIN_STATE_MASK) == FAST_PIN_STATE)
+		{
+			if (TryFastPin(buf))
+			{
+				BufferLookupEntry *entry = BufferLookupCacheEntry(&buf->tag);
+
+				if (!BufferIsValid(entry->buffer))
+					BufferLookupCacheCount++;
+				entry->buffer = b;
+				entry->tag = buf->tag;
+				TrackNewBufferPinInternal(b, true);
+				return true;
+			}
+			old_buf_state = pg_atomic_read_u64(&buf->state);
+		}
 		for (;;)
 		{
 			if (unlikely(skip_if_not_valid && !(old_buf_state & BM_VALID)))
@@ -3341,6 +3593,22 @@ PinBuffer(BufferDesc *buf, BufferAccessStrategy strategy,
 				/* Default case: increase usagecount unless already max. */
 				if (BUF_STATE_GET_USAGECOUNT(buf_state) < BM_MAX_USAGE_COUNT)
 					buf_state += BUF_USAGECOUNT_ONE;
+
+				/*
+				 * Only consider promotion when two other backends already
+				 * hold the buffer and its usage count has reached the limit.
+				 */
+				if (BUF_STATE_GET_REFCOUNT(old_buf_state) >= 2 &&
+					BufferFastPins != NULL &&
+					(old_buf_state & FAST_PIN_STATE_MASK) == (BM_VALID | BM_TAG_VALID) &&
+					BUF_STATE_GET_USAGECOUNT(buf_state) == BM_MAX_USAGE_COUNT)
+				{
+					TimestampTz retry_at;
+
+					retry_at = (TimestampTz) pg_atomic_read_u64(&BufferFastPinRetryAt[buf->buf_id]);
+					if (retry_at == 0 || GetCurrentTimestamp() >= retry_at)
+						buf_state |= BM_FAST_PIN;
+				}
 			}
 			else
 			{
@@ -3459,7 +3727,7 @@ WakePinCountWaiter(BufferDesc *buf)
 	uint64		buf_state = LockBufHdr(buf);
 
 	if ((buf_state & BM_PIN_COUNT_WAITER) &&
-		BUF_STATE_GET_REFCOUNT(buf_state) == 1)
+		!BufferHasAtLeastPins(buf, buf_state, 2))
 	{
 		/* we just released the last pin other than the waiter's */
 		int			wait_backend_pgprocno = buf->wait_backend_pgprocno;
@@ -3503,8 +3771,6 @@ UnpinBufferNoOwner(BufferDesc *buf)
 	ref->data.refcount--;
 	if (ref->data.refcount == 0)
 	{
-		uint64		old_buf_state;
-
 		/*
 		 * Mark buffer non-accessible to Valgrind.
 		 *
@@ -3520,12 +3786,19 @@ UnpinBufferNoOwner(BufferDesc *buf)
 		 */
 		Assert(!BufferLockHeldByMe(buf));
 
-		/* decrement the shared reference count */
-		old_buf_state = pg_atomic_fetch_sub_u64(&buf->state, BUF_REFCOUNT_ONE);
+		if (ref->data.fast_pin)
+			ReleaseFastPin(buf);
+		else
+		{
+			uint64		old_buf_state;
 
-		/* Support LockBufferForCleanup() */
-		if (old_buf_state & BM_PIN_COUNT_WAITER)
-			WakePinCountWaiter(buf);
+			/* decrement the shared reference count */
+			old_buf_state = pg_atomic_fetch_sub_u64(&buf->state, BUF_REFCOUNT_ONE);
+
+			/* Support LockBufferForCleanup() */
+			if (old_buf_state & BM_PIN_COUNT_WAITER)
+				WakePinCountWaiter(buf);
+		}
 
 		ForgetPrivateRefCountEntry(ref);
 	}
@@ -3535,13 +3808,14 @@ UnpinBufferNoOwner(BufferDesc *buf)
  * Set up backend-local tracking of a buffer pinned the first time by this
  * backend.
  */
-inline void
-TrackNewBufferPin(Buffer buf)
+static inline void
+TrackNewBufferPinInternal(Buffer buf, bool fast_pin)
 {
 	PrivateRefCountEntry *ref;
 
 	ref = NewPrivateRefCountEntry(buf);
-	ref->data.refcount++;
+	ref->data.refcount = 1;
+	ref->data.fast_pin = fast_pin;
 
 	ResourceOwnerRememberBuffer(CurrentResourceOwner, buf);
 
@@ -3556,6 +3830,12 @@ TrackNewBufferPin(Buffer buf)
 	 */
 	VALGRIND_MAKE_MEM_DEFINED(BufHdrGetBlock(GetBufferDescriptor(buf - 1)),
 							  BLCKSZ);
+}
+
+void
+TrackNewBufferPin(Buffer buf)
+{
+	TrackNewBufferPinInternal(buf, false);
 }
 
 #define ST_SORT sort_checkpoint_bufferids
@@ -4175,6 +4455,7 @@ SyncOneBuffer(int buf_id, bool skip_recently_used, WritebackContext *wb_context)
 	 */
 	buf_state = LockBufHdr(bufHdr);
 
+	/* A buffer eligible for fast pins still has maximum usage count. */
 	if (BUF_STATE_GET_REFCOUNT(buf_state) == 0 &&
 		BUF_STATE_GET_USAGECOUNT(buf_state) == 0)
 	{
@@ -4447,7 +4728,8 @@ DebugPrintBufferRefcount(Buffer buffer)
 					  relpathbackend(BufTagGetRelFileLocator(&buf->tag), backend,
 									 BufTagGetForkNum(&buf->tag)).str,
 					  buf->tag.blockNum, buf_state & BUF_FLAG_MASK,
-					  BUF_STATE_GET_REFCOUNT(buf_state), loccount);
+					  BufferIsLocal(buffer) ? BUF_STATE_GET_REFCOUNT(buf_state) :
+					  BufferPinCount(buf, buf_state), loccount);
 	return result;
 }
 
@@ -5659,6 +5941,7 @@ UnlockReleaseBuffer(Buffer buffer)
 	PrivateRefCountEntry *ref;
 	uint64		sub;
 	uint64		lockstate;
+	bool		release_fast_pin = false;
 
 	Assert(BufferIsPinned(buffer));
 
@@ -5689,18 +5972,22 @@ UnlockReleaseBuffer(Buffer buffer)
 		/* See comment in UnpinBufferNoOwner() */
 		VALGRIND_MAKE_MEM_NOACCESS(BufHdrGetBlock(buf), BLCKSZ);
 
-		sub |= BUF_REFCOUNT_ONE;
+		release_fast_pin = ref->data.fast_pin;
+		if (!release_fast_pin)
+			sub |= BUF_REFCOUNT_ONE;
 		ForgetPrivateRefCountEntry(ref);
 	}
 
-	/* perform the lock and pin release in one atomic op */
+	/* Release the lock and any ordinary pin in one atomic operation. */
 	lockstate = pg_atomic_sub_fetch_u64(&buf->state, sub);
 
 	/* wake up waiters for the lock */
 	BufferLockProcessRelease(buf, mode, lockstate);
 
-	/* wake up waiter for the pin release */
-	if (lockstate & BM_PIN_COUNT_WAITER)
+	/* Keep the fast pin until the content lock release is processed. */
+	if (release_fast_pin)
+		ReleaseFastPin(buf);
+	else if (lockstate & BM_PIN_COUNT_WAITER)
 		WakePinCountWaiter(buf);
 
 	/*
@@ -5813,7 +6100,7 @@ MarkSharedBufferDirtyHint(Buffer buffer, BufferDesc *bufHdr, uint64 lockstate,
 		 * comment above.
 		 */
 		Assert(!(buf_state & BM_DIRTY));
-		Assert(BUF_STATE_GET_REFCOUNT(buf_state) > 0);
+		Assert(BufferHasAtLeastPins(bufHdr, buf_state, 1));
 		UnlockBufHdrExt(bufHdr, buf_state,
 						BM_DIRTY,
 						0, 0);
@@ -6753,13 +7040,10 @@ LockBufferForCleanup(Buffer buffer)
 		LockBuffer(buffer, BUFFER_LOCK_EXCLUSIVE);
 		buf_state = LockBufHdr(bufHdr);
 
-		Assert(BUF_STATE_GET_REFCOUNT(buf_state) > 0);
-		if (BUF_STATE_GET_REFCOUNT(buf_state) == 1)
-		{
-			/* Successfully acquired exclusive lock with pincount 1 */
-			UnlockBufHdr(bufHdr);
+		Assert(BufferHasAtLeastPins(bufHdr, buf_state, 1));
+		if (TryUnlockHeaderForCleanup(bufHdr, buf_state, 0))
 			goto cleanup_lock_acquired;
-		}
+
 		/* Failed, so mark myself as waiting for pincount 1 */
 		if (buf_state & BM_PIN_COUNT_WAITER)
 		{
@@ -6772,8 +7056,9 @@ LockBufferForCleanup(Buffer buffer)
 
 		/*
 		 * Publish BM_PIN_COUNT_WAITER while retaining the buffer header lock.
-		 * The shared refcount can be decremented while BM_LOCKED is set, so
-		 * use an atomic operation that preserves concurrent refcount changes.
+		 * The header refcount can be decremented while BM_LOCKED is set. Use
+		 * an atomic operation that preserves concurrent changes and orders
+		 * publication of the flag before scanning the fast pins.
 		 */
 		pg_atomic_fetch_or_u64(&bufHdr->state, BM_PIN_COUNT_WAITER);
 
@@ -6785,11 +7070,8 @@ LockBufferForCleanup(Buffer buffer)
 		 */
 		buf_state = pg_atomic_read_u64(&bufHdr->state);
 
-		if (BUF_STATE_GET_REFCOUNT(buf_state) == 1)
+		if (TryUnlockHeaderForCleanup(bufHdr, buf_state, BM_PIN_COUNT_WAITER))
 		{
-			UnlockBufHdrExt(bufHdr, buf_state,
-							0, BM_PIN_COUNT_WAITER,
-							0);
 			PinCountWaitBuf = NULL;
 			goto cleanup_lock_acquired;
 		}
@@ -6951,15 +7233,9 @@ ConditionalLockBufferForCleanup(Buffer buffer)
 
 	bufHdr = GetBufferDescriptor(buffer - 1);
 	buf_state = LockBufHdr(bufHdr);
-	refcount = BUF_STATE_GET_REFCOUNT(buf_state);
-
-	Assert(refcount > 0);
-	if (refcount == 1)
-	{
-		/* Successfully acquired exclusive lock with pincount 1 */
-		UnlockBufHdr(bufHdr);
+	Assert(BufferHasAtLeastPins(bufHdr, buf_state, 1));
+	if (TryUnlockHeaderForCleanup(bufHdr, buf_state, 0))
 		return true;
-	}
 
 	/* Failed, so release the lock */
 	UnlockBufHdr(bufHdr);
@@ -7005,13 +7281,9 @@ IsBufferCleanupOK(Buffer buffer)
 
 	buf_state = LockBufHdr(bufHdr);
 
-	Assert(BUF_STATE_GET_REFCOUNT(buf_state) > 0);
-	if (BUF_STATE_GET_REFCOUNT(buf_state) == 1)
-	{
-		/* pincount is OK. */
-		UnlockBufHdr(bufHdr);
+	Assert(BufferHasAtLeastPins(bufHdr, buf_state, 1));
+	if (TryUnlockHeaderForCleanup(bufHdr, buf_state, 0))
 		return true;
-	}
 
 	UnlockBufHdr(bufHdr);
 	return false;
@@ -7983,7 +8255,7 @@ EvictUnpinnedBufferInternal(BufferDesc *desc, bool *buffer_flushed)
 	}
 
 	/* Check that it's not pinned already. */
-	if (BUF_STATE_GET_REFCOUNT(buf_state) > 0)
+	if (BufferHasAtLeastPins(desc, buf_state, 1))
 	{
 		UnlockBufHdr(desc);
 		return false;
@@ -8176,7 +8448,7 @@ MarkDirtyUnpinnedBufferInternal(Buffer buf, BufferDesc *desc,
 	}
 
 	/* Check that it's not pinned already. */
-	if (BUF_STATE_GET_REFCOUNT(buf_state) > 0)
+	if (BufferHasAtLeastPins(desc, buf_state, 1))
 	{
 		UnlockBufHdr(desc);
 		return false;
@@ -8413,7 +8685,8 @@ buffer_stage_common(PgAioHandle *ioh, bool is_write, bool is_temp)
 		if (!is_temp)
 			Assert(buf_state & BM_IO_IN_PROGRESS);
 
-		Assert(BUF_STATE_GET_REFCOUNT(buf_state) >= 1);
+		Assert(is_temp ? BUF_STATE_GET_REFCOUNT(buf_state) >= 1 :
+			   BufferHasAtLeastPins(buf_hdr, buf_state, 1));
 
 		/*
 		 * Reflect that the buffer is now owned by the AIO subsystem.

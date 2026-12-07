@@ -260,7 +260,26 @@ StrategyGetBuffer(BufferAccessStrategy strategy, uint64 *buf_state, bool *from_r
 			 * scanning.
 			 */
 
-			if (BUF_STATE_GET_REFCOUNT(local_buf_state) != 0)
+			if (unlikely((local_buf_state & BM_FAST_PIN) &&
+						 BUF_STATE_GET_REFCOUNT(local_buf_state) == 0))
+			{
+				/*
+				 * Prevent new fast pins while checking for existing ones.
+				 * Retire the fast path before the lockless clock sweep
+				 * changes usage_count or reserves the buffer.
+				 */
+				local_buf_state = LockBufHdr(buf);
+				if (!BufferHasAtLeastPins(buf, local_buf_state, 1))
+				{
+					UnlockBufHdrExt(buf, local_buf_state, 0, BM_FAST_PIN, 0);
+					old_buf_state = pg_atomic_read_u64(&buf->state);
+					continue;
+				}
+				UnlockBufHdr(buf);
+			}
+
+			if ((local_buf_state & BM_FAST_PIN) ||
+				BUF_STATE_GET_REFCOUNT(local_buf_state) != 0)
 			{
 				if (--trycounter == 0)
 				{
@@ -663,8 +682,10 @@ GetBufferFromRing(BufferAccessStrategy strategy, uint64 *buf_state)
 		 * A higher usage_count indicates someone else has touched the buffer,
 		 * so we shouldn't re-use it.
 		 */
-		if (BUF_STATE_GET_REFCOUNT(local_buf_state) != 0
-			|| BUF_STATE_GET_USAGECOUNT(local_buf_state) > 1)
+		Assert(!(local_buf_state & BM_FAST_PIN) ||
+			   BUF_STATE_GET_USAGECOUNT(local_buf_state) == BM_MAX_USAGE_COUNT);
+		if (BUF_STATE_GET_REFCOUNT(local_buf_state) != 0 ||
+			BUF_STATE_GET_USAGECOUNT(local_buf_state) > 1)
 			break;
 
 		/* See equivalent code in PinBuffer() */
