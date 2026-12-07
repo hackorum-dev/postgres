@@ -2942,19 +2942,6 @@ index_update_stats(Relation rel,
 	bool		dirty;
 
 	/*
-	 * As a special hack, if we are dealing with an empty table and the
-	 * existing reltuples is -1, we leave that alone.  This ensures that
-	 * creating an index as part of CREATE TABLE doesn't cause the table to
-	 * prematurely look like it's been vacuumed.  The rd_rel we modify may
-	 * differ from rel->rd_rel due to e.g. commit of concurrent GRANT, but the
-	 * commands that change reltuples take locks conflicting with ours.  (Even
-	 * if a command changed reltuples under a weaker lock, this affects only
-	 * statistics for an empty table.)
-	 */
-	if (reltuples == 0 && rel->rd_rel->reltuples < 0)
-		reltuples = -1;
-
-	/*
 	 * Don't update statistics during binary upgrade, because the indexes are
 	 * created before the data is moved into place.
 	 */
@@ -3273,8 +3260,19 @@ index_build(Relation heapRelation,
 	}
 
 	/*
-	 * Update heap and index pg_class rows
+	 * Don't make a new empty table look like it has already been vacuumed
+	 * just because an index was created.  On a nonempty table, however, an
+	 * empty partial index has a known tuple count of zero.
 	 */
+	if (stats->heap_tuples == 0)
+	{
+		if (heapRelation->rd_rel->reltuples < 0)
+			stats->heap_tuples = -1;
+		if (stats->index_tuples == 0 && indexRelation->rd_rel->reltuples < 0)
+			stats->index_tuples = -1;
+	}
+
+	/* Update heap and index pg_class rows */
 	index_update_stats(heapRelation,
 					   true,
 					   stats->heap_tuples);

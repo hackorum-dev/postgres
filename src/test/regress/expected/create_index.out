@@ -55,6 +55,44 @@ CREATE INDEX onek2_u2_prtl ON onek2 USING btree(unique2 int4_ops)
 	where stringu1 < 'B';
 CREATE INDEX onek2_stu1_prtl ON onek2 USING btree(stringu1 name_ops)
 	where onek2.stringu1 >= 'J' and onek2.stringu1 < 'K';
+-- BRIN and GIN reltuples count live rows satisfying the predicate, not
+-- summaries or extracted keys.  The uncommitted deletion doesn't count.
+CREATE TABLE build_stats (i int, a int[])
+  WITH (autovacuum_enabled = false, parallel_workers = 2);
+INSERT INTO build_stats SELECT i, ARRAY[1, 2] FROM generate_series(1, 2000) i;
+BEGIN;
+SET LOCAL max_parallel_maintenance_workers = 0;
+DELETE FROM build_stats WHERE i = 2000;
+CREATE INDEX build_stats_brin ON build_stats USING brin (i) WHERE i % 10 = 0;
+CREATE INDEX build_stats_gin ON build_stats USING gin (a) WHERE i % 10 = 0;
+CREATE INDEX build_stats_empty ON build_stats USING gin (a) WHERE i < 0;
+COMMIT;
+CREATE TEMP VIEW build_stats_counts AS
+  SELECT relname, reltuples FROM pg_class
+  WHERE oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = 'build_stats'::regclass)
+  ORDER BY relname;
+TABLE build_stats_counts;
+      relname      | reltuples 
+-------------------+-----------
+ build_stats_brin  |       199
+ build_stats_empty |         0
+ build_stats_gin   |       199
+(3 rows)
+
+BEGIN;
+SET LOCAL max_parallel_maintenance_workers = 2;
+REINDEX TABLE build_stats;
+COMMIT;
+TABLE build_stats_counts;
+      relname      | reltuples 
+-------------------+-----------
+ build_stats_brin  |       199
+ build_stats_empty |         0
+ build_stats_gin   |       199
+(3 rows)
+
+DROP VIEW build_stats_counts;
+DROP TABLE build_stats;
 --
 -- GiST (rtree-equivalent opclasses only)
 --
