@@ -1007,6 +1007,7 @@ SummarizeWAL(TimeLineID tli, XLogRecPtr start_lsn, bool exact,
 	WalSummaryIO io;
 	BlockRefTable *brtab = CreateEmptyBlockRefTable();
 	bool		fast_forward = true;
+	bool		first_record = true;
 	char	   *errormsg;
 
 	/* Initialize private data for xlogreader. */
@@ -1207,7 +1208,13 @@ SummarizeWAL(TimeLineID tli, XLogRecPtr start_lsn, bool exact,
 			 */
 			if (SummarizeXlogRecord(xlogreader, &new_fast_forward))
 			{
-				if (xlogreader->ReadRecPtr > summary_start_lsn)
+				/*
+				 * Don't compare against summary_start_lsn here: when we start
+				 * exactly at a page boundary, for instance at a timeline
+				 * switch point at the start of a WAL segment, the first
+				 * record begins after the page header.
+				 */
+				if (!first_record)
 				{
 					summary_end_lsn = xlogreader->ReadRecPtr;
 					break;
@@ -1235,6 +1242,8 @@ SummarizeWAL(TimeLineID tli, XLogRecPtr start_lsn, bool exact,
 					break;
 			}
 		}
+
+		first_record = false;
 
 		/*
 		 * If we're in fast-forward mode, we don't really need to do anything.
