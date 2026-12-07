@@ -22,7 +22,6 @@
 #include "injection_points.h"
 #include "miscadmin.h"
 #include "nodes/pg_list.h"
-#include "nodes/value.h"
 #include "storage/dsm_registry.h"
 #include "storage/ipc.h"
 #include "storage/lwlock.h"
@@ -46,8 +45,8 @@ PG_MODULE_MAGIC;
 #define INJ_WAIT_MAX_US			100000	/* 100ms */
 
 /*
- * List of injection points stored in TopMemoryContext attached
- * locally to this process.
+ * Names of injection points attached locally to this process, stored as
+ * C strings in TopMemoryContext.
  */
 static List *inj_list_local = NIL;
 
@@ -183,7 +182,7 @@ injection_points_cleanup(int code, Datum arg)
 	/* Detach all the local points */
 	foreach(lc, inj_list_local)
 	{
-		char	   *name = strVal(lfirst(lc));
+		char	   *name = lfirst(lc);
 
 		(void) InjectionPointDetach(name);
 	}
@@ -369,7 +368,7 @@ injection_points_attach(PG_FUNCTION_ARGS)
 
 		/* Local injection point, so track it for automated cleanup */
 		oldctx = MemoryContextSwitchTo(TopMemoryContext);
-		inj_list_local = lappend(inj_list_local, makeString(pstrdup(name)));
+		inj_list_local = lappend(inj_list_local, pstrdup(name));
 		MemoryContextSwitchTo(oldctx);
 	}
 
@@ -551,18 +550,22 @@ Datum
 injection_points_detach(PG_FUNCTION_ARGS)
 {
 	char	   *name = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	ListCell   *lc;
 
 	if (!InjectionPointDetach(name))
 		elog(ERROR, "could not detach injection point \"%s\"", name);
 
 	/* Remove point from local list, if required */
-	if (inj_list_local != NIL)
+	foreach(lc, inj_list_local)
 	{
-		MemoryContext oldctx;
+		char	   *local_name = lfirst(lc);
 
-		oldctx = MemoryContextSwitchTo(TopMemoryContext);
-		inj_list_local = list_delete(inj_list_local, makeString(name));
-		MemoryContextSwitchTo(oldctx);
+		if (strcmp(local_name, name) == 0)
+		{
+			inj_list_local = foreach_delete_current(inj_list_local, lc);
+			pfree(local_name);
+			break;
+		}
 	}
 
 	PG_RETURN_VOID();
