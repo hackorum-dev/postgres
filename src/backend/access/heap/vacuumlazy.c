@@ -3015,6 +3015,7 @@ lazy_cleanup_all_indexes(LVRelState *vacrel)
 	{
 		/* Outsource everything to parallel variant */
 		parallel_vacuum_cleanup_all_indexes(vacrel->pvs, reltuples,
+											vacrel->new_live_tuples,
 											vacrel->num_index_scans,
 											estimated_count,
 											&(vacrel->worker_usage.cleanup));
@@ -3058,6 +3059,7 @@ lazy_vacuum_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 	ivinfo.estimated_count = true;
 	ivinfo.message_level = DEBUG2;
 	ivinfo.num_heap_tuples = reltuples;
+	ivinfo.num_live_heap_tuples = reltuples;
 	ivinfo.strategy = vacrel->bstrategy;
 
 	/* Report which index we're currently processing */
@@ -3122,6 +3124,7 @@ lazy_cleanup_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 	ivinfo.message_level = DEBUG2;
 
 	ivinfo.num_heap_tuples = reltuples;
+	ivinfo.num_live_heap_tuples = vacrel->new_live_tuples;
 	ivinfo.strategy = vacrel->bstrategy;
 
 	/* Report which index we're currently processing */

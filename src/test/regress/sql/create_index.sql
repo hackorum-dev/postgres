@@ -84,6 +84,15 @@ SET LOCAL max_parallel_maintenance_workers = 2;
 REINDEX TABLE build_stats;
 COMMIT;
 TABLE build_stats_counts;
+-- VACUUM can use the heap count for a full index, but not a partial one.
+CREATE INDEX build_stats_full ON build_stats USING brin (i);
+ANALYZE build_stats;
+VACUUM (DISABLE_PAGE_SKIPPING, INDEX_CLEANUP ON) build_stats;
+TABLE build_stats_counts;
+-- An empty heap is conclusive even for a partial index.
+DELETE FROM build_stats;
+VACUUM (DISABLE_PAGE_SKIPPING, INDEX_CLEANUP ON) build_stats;
+SELECT bool_and(reltuples = 0) AS all_empty FROM build_stats_counts;
 DROP VIEW build_stats_counts;
 DROP TABLE build_stats;
 
