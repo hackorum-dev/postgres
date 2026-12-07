@@ -1287,7 +1287,7 @@ build_column_default(Relation rel, int attrno)
 	{
 		NextValueExpr *nve = makeNode(NextValueExpr);
 
-		nve->seqid = getIdentitySequence(rel, attrno, false);
+		nve->seqid = RelationGetIdentitySequence(rel, attrno);
 		nve->typeId = att_tup->atttypid;
 
 		return (Node *) nve;
