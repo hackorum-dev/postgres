@@ -2964,6 +2964,74 @@ ReorderBufferSkipPrepare(ReorderBuffer *rb, TransactionId xid)
 }
 
 /*
+ * Remember that the output plugin filters out the origin of this prepared
+ * transaction's PREPARE record.
+ */
+void
+ReorderBufferMarkPrepareOriginFiltered(ReorderBuffer *rb, TransactionId xid)
+{
+	ReorderBufferTXN *txn;
+
+	txn = ReorderBufferTXNByXid(rb, xid, false, NULL, InvalidXLogRecPtr, false);
+
+	/* unknown transaction, nothing to do */
+	if (txn == NULL)
+		return;
+
+	/* txn must have been marked as a prepared transaction */
+	Assert(rbtxn_is_prepared(txn));
+	txn->txn_flags |= RBTXN_PREPARE_ORIGIN_FILTERED;
+}
+
+/*
+ * Did the output plugin filter out the origin of this prepared transaction's
+ * PREPARE record?  False if the transaction is unknown.
+ */
+bool
+ReorderBufferIsPrepareOriginFiltered(ReorderBuffer *rb, TransactionId xid)
+{
+	ReorderBufferTXN *txn;
+
+	txn = ReorderBufferTXNByXid(rb, xid, false, NULL, InvalidXLogRecPtr, false);
+
+	return txn != NULL && rbtxn_prepare_origin_filtered(txn);
+}
+
+/*
+ * Discard a prepared transaction whose PREPARE is skipped because the output
+ * plugin filters out its origin.  Its COMMIT PREPARED or ROLLBACK PREPARED
+ * will be skipped too, so nothing will ever be sent for it.
+ *
+ * If part of it was already streamed, tell the downstream to discard that
+ * now, instead of leaving the stream open until the transaction is resolved,
+ * which can take arbitrarily long.  'lsn' is the PREPARE record's LSN.
+ *
+ * Also free its changes, which are no longer needed and must not be streamed
+ * later.  The transaction itself is kept until it is resolved, because the
+ * computation of restart_lsn needs it; see SnapBuildProcessRunningXacts.
+ */
+void
+ReorderBufferDiscardOriginFilteredPrepare(ReorderBuffer *rb, TransactionId xid,
+										  XLogRecPtr lsn)
+{
+	ReorderBufferTXN *txn;
+
+	txn = ReorderBufferTXNByXid(rb, xid, false, NULL, InvalidXLogRecPtr, false);
+
+	/* unknown transaction, nothing to do */
+	if (txn == NULL)
+		return;
+
+	Assert(rbtxn_skip_prepared(txn));
+	Assert(rbtxn_prepare_origin_filtered(txn));
+
+	if (rbtxn_is_streamed(txn))
+		rb->stream_abort(rb, txn, lsn);
+
+	ReorderBufferTruncateTXN(rb, txn, true);
+}
+
+/*
  * Prepare a two-phase transaction.
  *
  * See comments for ReorderBufferReplay().
@@ -3136,10 +3204,16 @@ ReorderBufferAbort(ReorderBuffer *rb, TransactionId xid, XLogRecPtr lsn,
 
 	txn->abort_time = abort_time;
 
-	/* For streamed transactions notify the remote node about the abort. */
+	/*
+	 * For streamed transactions notify the remote node about the abort.  A
+	 * prepared transaction's stream was already closed when its PREPARE was
+	 * decoded; see ReorderBufferForget.  Check the toplevel transaction, as
+	 * only it is marked prepared: its subtransactions are aborted first.
+	 */
 	if (rbtxn_is_streamed(txn))
 	{
-		rb->stream_abort(rb, txn, lsn);
+		if (!rbtxn_is_prepared(rbtxn_get_toptxn(txn)))
+			rb->stream_abort(rb, txn, lsn);
 
 		/*
 		 * We might have decoded changes for this transaction that could load
@@ -3233,10 +3307,11 @@ ReorderBufferForget(ReorderBuffer *rb, TransactionId xid, XLogRecPtr lsn)
 	 * it discards what it has received.  We have no abort time to report;
 	 * txn->abort_time stays 0.
 	 *
-	 * Don't do this for a prepared transaction.  If its PREPARE was sent,
-	 * stream prepare already closed the stream and the downstream discarded
-	 * what it had spooled, so a stream abort would make it discard that a
-	 * second time.
+	 * Don't do this for a prepared transaction: its stream was closed when
+	 * its PREPARE was decoded, by stream prepare if the PREPARE was sent and
+	 * by stream abort if it was skipped by origin (see
+	 * ReorderBufferDiscardOriginFilteredPrepare).  A second stream abort
+	 * would make the downstream discard its spool a second time.
 	 */
 	if (rbtxn_is_streamed(txn) && !rbtxn_is_prepared(rbtxn_get_toptxn(txn)))
 		rb->stream_abort(rb, txn, lsn);

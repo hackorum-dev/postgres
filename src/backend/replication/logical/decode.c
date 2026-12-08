@@ -67,7 +67,8 @@ static inline bool FilterPrepare(LogicalDecodingContext *ctx,
 								 TransactionId xid, const char *gid);
 static bool DecodeTXNNeedSkip(LogicalDecodingContext *ctx,
 							  XLogRecordBuffer *buf, Oid txn_dbid,
-							  ReplOriginId origin_id);
+							  ReplOriginId origin_id,
+							  TransactionId prepared_xid);
 
 /*
  * Take every XLogReadRecord()ed record and perform the actions required to
@@ -736,7 +737,8 @@ DecodeCommit(LogicalDecodingContext *ctx, XLogRecordBuffer *buf,
 	 * syscaches.
 	 * ---
 	 */
-	if (DecodeTXNNeedSkip(ctx, buf, parsed->dbId, origin_id))
+	if (DecodeTXNNeedSkip(ctx, buf, parsed->dbId, origin_id,
+						  two_phase ? xid : InvalidTransactionId))
 	{
 		for (i = 0; i < parsed->nsubxacts; i++)
 		{
@@ -818,6 +820,14 @@ DecodePrepare(LogicalDecodingContext *ctx, XLogRecordBuffer *buf,
 										  origin_lsn))
 		return;
 
+	/*
+	 * Remember whether the output plugin filters out the PREPARE's origin.
+	 * The PREPARE and its COMMIT PREPARED or ROLLBACK PREPARED are all
+	 * decided by that, not by their own origins; see DecodeTXNNeedSkip.
+	 */
+	if (FilterByOrigin(ctx, origin_id))
+		ReorderBufferMarkPrepareOriginFiltered(ctx->reorder, xid);
+
 	/* We can't start streaming unless a consistent state is reached. */
 	if (SnapBuildCurrentState(builder) < SNAPBUILD_CONSISTENT)
 	{
@@ -837,9 +847,12 @@ DecodePrepare(LogicalDecodingContext *ctx, XLogRecordBuffer *buf,
 	 * invalidations if there are any for the reasons mentioned in
 	 * DecodeCommit.
 	 */
-	if (DecodeTXNNeedSkip(ctx, buf, parsed->dbId, origin_id))
+	if (DecodeTXNNeedSkip(ctx, buf, parsed->dbId, origin_id, xid))
 	{
 		ReorderBufferSkipPrepare(ctx->reorder, xid);
+		if (ReorderBufferIsPrepareOriginFiltered(ctx->reorder, xid))
+			ReorderBufferDiscardOriginFilteredPrepare(ctx->reorder, xid,
+													  buf->origptr);
 		ReorderBufferInvalidate(ctx->reorder, xid, buf->origptr);
 		return;
 	}
@@ -891,7 +904,8 @@ DecodeAbort(LogicalDecodingContext *ctx, XLogRecordBuffer *buf,
 	 * DecodeTXNNeedSkip for the reasons why we sometimes want to skip the
 	 * transaction.
 	 */
-	skip_xact = DecodeTXNNeedSkip(ctx, buf, parsed->dbId, origin_id);
+	skip_xact = DecodeTXNNeedSkip(ctx, buf, parsed->dbId, origin_id,
+								  two_phase ? xid : InvalidTransactionId);
 
 	/*
 	 * Send the final rollback record for a prepared transaction unless we
@@ -1372,13 +1386,27 @@ DecodeXLogTuple(char *data, Size len, HeapTuple tuple)
  * 2) The transaction happened in another database.
  * 3) The output plugin is not interested in the origin.
  * 4) We are doing fast-forwarding
+ *
+ * For the PREPARE, COMMIT PREPARED and ROLLBACK PREPARED of a transaction
+ * decoded in two phases, pass its xid as prepared_xid: for 3), the origin of
+ * its PREPARE, as remembered by DecodePrepare, then counts instead of
+ * origin_id.  Otherwise the downstream could be sent COMMIT PREPARED for a
+ * transaction whose PREPARE was filtered out, or not be sent it for one
+ * whose PREPARE was sent.  This also applies when COMMIT PREPARED replays a
+ * transaction whose PREPARE came before two_phase_at.  If the transaction
+ * is unknown, the origin doesn't matter: there is nothing to send or forget.
  */
 static bool
 DecodeTXNNeedSkip(LogicalDecodingContext *ctx, XLogRecordBuffer *buf,
-				  Oid txn_dbid, ReplOriginId origin_id)
+				  Oid txn_dbid, ReplOriginId origin_id,
+				  TransactionId prepared_xid)
 {
 	if (SnapBuildXactNeedsSkip(ctx->snapshot_builder, buf->origptr) ||
-		(txn_dbid != InvalidOid && txn_dbid != ctx->slot->data.database) ||
+		(txn_dbid != InvalidOid && txn_dbid != ctx->slot->data.database))
+		return true;
+
+	if (TransactionIdIsValid(prepared_xid) ?
+		ReorderBufferIsPrepareOriginFiltered(ctx->reorder, prepared_xid) :
 		FilterByOrigin(ctx, origin_id))
 		return true;
 

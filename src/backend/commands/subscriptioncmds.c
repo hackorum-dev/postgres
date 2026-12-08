@@ -1576,7 +1576,8 @@ CheckAlterSubOption(Subscription *sub, const char *option,
 	Assert(strcmp(option, "failover") == 0 ||
 		   strcmp(option, "two_phase") == 0 ||
 		   strcmp(option, "retain_dead_tuples") == 0 ||
-		   strcmp(option, "conflict_log_destination") == 0);
+		   strcmp(option, "conflict_log_destination") == 0 ||
+		   strcmp(option, "origin") == 0);
 
 	/*
 	 * Only the failover and two_phase options change the slot on the
@@ -1632,8 +1633,9 @@ CheckAlterSubOption(Subscription *sub, const char *option,
 	 * consistency.
 	 *
 	 * Also, when two_phase is enabled, do not allow changing the
-	 * conflict_log_destination option to 'log' when the subscription is
-	 * enabled; see AlterSubscription() and DropSubscription() for details.
+	 * conflict_log_destination option to 'log' or changing the origin option
+	 * when the subscription is enabled; see AlterSubscription() and
+	 * DropSubscription() for details.
 	 */
 	if (sub->enabled)
 		ereport(ERROR,
@@ -2165,6 +2167,43 @@ AlterSubscription(ParseState *pstate, AlterSubscriptionStmt *stmt,
 
 				if (IsSet(opts.specified_opts, SUBOPT_ORIGIN))
 				{
+					/*
+					 * With two_phase enabled, the publisher sends COMMIT
+					 * PREPARED or ROLLBACK PREPARED only if it sent the
+					 * PREPARE, which it decides by the origin filter.  When
+					 * it decodes a PREPARE again, after a reconnect, it
+					 * applies the filter in force then.  If a changed filter
+					 * excluded the origin of a PREPARE we have already
+					 * applied, its COMMIT PREPARED or ROLLBACK PREPARED would
+					 * never arrive, leaving the transaction prepared here.
+					 *
+					 * So allow changing the origin only when the subscription
+					 * is disabled, its workers have exited, and none of its
+					 * transactions is prepared here.  Check the workers
+					 * first, so that no worker can prepare a transaction
+					 * after we have looked for them.
+					 */
+					if (sub->twophasestate == LOGICALREP_TWOPHASE_STATE_ENABLED &&
+						pg_strcasecmp(opts.origin, sub->origin) != 0)
+					{
+						CheckAlterSubOption(sub, "origin", false, isTopLevel);
+
+						if (logicalrep_workers_find(subid, true, true))
+							ereport(ERROR,
+									(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+									 errmsg("cannot alter option \"%s\" when logical replication worker is still running",
+											"origin"),
+									 errhint("Try again after some time.")));
+
+						if (LookupGXactBySubid(subid))
+							ereport(ERROR,
+									(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+									 errmsg("cannot alter option \"%s\" when prepared transactions exist",
+											"origin"),
+									 errdetail("The publisher might not send the COMMIT PREPARED or ROLLBACK PREPARED of a prepared transaction of this subscription."),
+									 errhint("Resolve these transactions and try again.")));
+					}
+
 					values[Anum_pg_subscription_suborigin - 1] =
 						CStringGetTextDatum(opts.origin);
 					replaces[Anum_pg_subscription_suborigin - 1] = true;

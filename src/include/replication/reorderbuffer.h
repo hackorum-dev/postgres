@@ -182,6 +182,7 @@ typedef struct ReorderBufferChange
 #define RBTXN_IS_COMMITTED			0x0400
 #define RBTXN_IS_ABORTED			0x0800
 #define RBTXN_DISTR_INVAL_OVERFLOWED	0x1000
+#define RBTXN_PREPARE_ORIGIN_FILTERED	0x2000
 
 #define RBTXN_PREPARE_STATUS_MASK	(RBTXN_IS_PREPARED | RBTXN_SKIPPED_PREPARE | RBTXN_SENT_PREPARE)
 
@@ -269,6 +270,12 @@ typedef struct ReorderBufferChange
 #define rbtxn_skip_prepared(txn) \
 ( \
 	((txn)->txn_flags & RBTXN_SKIPPED_PREPARE) != 0 \
+)
+
+/* Was this transaction's PREPARE filtered out by its origin? */
+#define rbtxn_prepare_origin_filtered(txn) \
+( \
+	((txn)->txn_flags & RBTXN_PREPARE_ORIGIN_FILTERED) != 0 \
 )
 
 /* Is the array of distributed inval messages overflowed? */
@@ -782,6 +789,10 @@ extern bool ReorderBufferRememberPrepareInfo(ReorderBuffer *rb, TransactionId xi
 											 TimestampTz prepare_time,
 											 ReplOriginId origin_id, XLogRecPtr origin_lsn);
 extern void ReorderBufferSkipPrepare(ReorderBuffer *rb, TransactionId xid);
+extern void ReorderBufferMarkPrepareOriginFiltered(ReorderBuffer *rb, TransactionId xid);
+extern bool ReorderBufferIsPrepareOriginFiltered(ReorderBuffer *rb, TransactionId xid);
+extern void ReorderBufferDiscardOriginFilteredPrepare(ReorderBuffer *rb, TransactionId xid,
+													  XLogRecPtr lsn);
 extern void ReorderBufferPrepare(ReorderBuffer *rb, TransactionId xid, char *gid);
 extern ReorderBufferTXN *ReorderBufferGetOldestTXN(ReorderBuffer *rb);
 extern TransactionId ReorderBufferGetOldestXmin(ReorderBuffer *rb);
