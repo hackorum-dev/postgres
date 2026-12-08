@@ -6543,10 +6543,21 @@ LogicalRepWorkersWakeupAtCommit(Oid subid)
 
 /*
  * Wake up the workers of any subscriptions that were changed in this xact.
+ * In a logical replication worker, also clear the replication origin LSN and
+ * timestamp. The origin itself stays set.
  */
 void
 AtEOXact_LogicalRepWorkers(bool isCommit)
 {
+	/*
+	 * The apply handlers set the origin LSN and timestamp only for the remote
+	 * transaction they apply. Clear them, so that a later commit by this
+	 * worker, such as a table state update, doesn't get the values of the
+	 * last applied transaction.
+	 */
+	if (MyLogicalRepWorker != NULL)
+		replorigin_xact_clear(false);
+
 	if (isCommit && on_commit_wakeup_workers_subids != NIL)
 	{
 		ListCell   *lc;

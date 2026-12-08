@@ -1492,6 +1492,13 @@ pa_stream_abort(LogicalRepStreamAbortData *abort_data)
 			}
 		}
 	}
+
+	/*
+	 * The origin LSN and timestamp were only for this abort. A subtransaction
+	 * abort or an empty transaction doesn't reach the end-of-transaction
+	 * clear, so clear them here.
+	 */
+	replorigin_xact_clear(false);
 }
 
 /*

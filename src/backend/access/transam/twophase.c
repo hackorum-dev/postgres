@@ -2433,18 +2433,18 @@ RecordTransactionCommitPrepared(TransactionId xid,
 								   XactLastRecEnd);
 
 	/*
-	 * Record commit timestamp.  The value comes from plain commit timestamp
-	 * if replorigin is not enabled, or replorigin already set a value for us
-	 * in replorigin_xact_state.origin_timestamp otherwise.
+	 * Record commit timestamp. committs holds the local commit time. Use the
+	 * remote one instead if there's a replication origin and replication set
+	 * one.
 	 *
 	 * We don't need to WAL-log anything here, as the commit record written
 	 * above already contains the data.
 	 */
-	if (!replorigin || replorigin_xact_state.origin_timestamp == 0)
-		replorigin_xact_state.origin_timestamp = committs;
+	if (replorigin && replorigin_xact_state.origin_timestamp != 0)
+		committs = replorigin_xact_state.origin_timestamp;
 
 	TransactionTreeSetCommitTsData(xid, nchildren, children,
-								   replorigin_xact_state.origin_timestamp,
+								   committs,
 								   replorigin_xact_state.origin);
 
 	/*
