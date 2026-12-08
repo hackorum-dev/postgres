@@ -115,7 +115,8 @@ InitMaterializedSRF(FunctionCallInfo fcinfo, uint32 flags)
 
 	random_access = (rsinfo->allowedModes & SFRM_Materialize_Random) != 0;
 
-	tupstore = tuplestore_begin_heap(random_access, false, work_mem);
+	tupstore = tuplestore_begin_heap(random_access, false,
+									 SRFGetWorkMem(rsinfo));
 	rsinfo->returnMode = SFRM_Materialize;
 	rsinfo->setResult = tupstore;
 	rsinfo->setDesc = stored_tupdesc;
@@ -250,6 +251,24 @@ shutdown_MultiFuncCall(Datum arg)
 	MemoryContextDelete(funcctx->multi_call_memory_ctx);
 }
 
+
+/*
+ * SRFGetWorkMem
+ *		Working memory, in kB, for the tuplestore of a set-returning function
+ *		in materialize mode: the calling plan node's limit if it has one, else
+ *		work_mem.
+ *
+ * Every function that builds its own result tuplestore should size it with
+ * this, so that the tuplestore follows the limit of the node it runs for.
+ */
+int
+SRFGetWorkMem(ReturnSetInfo *rsinfo)
+{
+	if (rsinfo != NULL && rsinfo->econtext != NULL &&
+		rsinfo->econtext->ecxt_workmem > 0)
+		return rsinfo->econtext->ecxt_workmem;
+	return work_mem;
+}
 
 /*
  * get_call_result_type
