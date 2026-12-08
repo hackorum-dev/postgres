@@ -232,6 +232,10 @@ ExecSortReleaseMemory(SortState *node)
 	tuplesort_end((Tuplesortstate *) node->tuplesortstate);
 	node->tuplesortstate = NULL;
 	node->sort_Released = true;
+
+	/* a sort that may be rescanned will need its memory again */
+	if (node->sort_RunsOnce && ExecNodeMemoryReleased_hook)
+		(*ExecNodeMemoryReleased_hook) (&node->ss.ps);
 }
 
 /* ----------------------------------------------------------------
@@ -267,6 +271,7 @@ ExecInitSort(Sort *node, EState *estate, int eflags)
 	sortstate->bounded = false;
 	sortstate->sort_Done = false;
 	sortstate->sort_Released = false;
+	sortstate->sort_RunsOnce = ExecNodeRunsOnce(eflags);
 	sortstate->tuplesortstate = NULL;
 
 	/*

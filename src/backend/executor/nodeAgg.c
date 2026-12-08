@@ -2315,6 +2315,9 @@ agg_release_hash_memory(AggState *aggstate)
 	MemoryContextReset(aggstate->hash_metacxt);
 	aggstate->table_filled = false;
 	aggstate->agg_Released = true;
+
+	if (ExecNodeMemoryReleased_hook)
+		(*ExecNodeMemoryReleased_hook) (&aggstate->ss.ps);
 }
 
 /*
