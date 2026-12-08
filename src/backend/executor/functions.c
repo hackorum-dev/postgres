@@ -149,6 +149,7 @@ typedef struct SQLFunctionCache
 	bool		shutdown_reg;	/* true if registered shutdown callback */
 	bool		lazyEval;		/* true if using lazyEval for result query */
 	bool		randomAccess;	/* true if tstore needs random access */
+	int			tsworkmem;		/* kB for tstore: the calling node's limit */
 	bool		ownSubcontext;	/* is subcontext really a separate context? */
 
 	ParamListInfo paramLI;		/* Param list representing current args */
@@ -1334,7 +1335,7 @@ postquel_start(execution_state *es, SQLFunctionCachePtr fcache)
 		{
 			MemoryContextSwitchTo(fcache->tscontext);
 			fcache->tstore = tuplestore_begin_heap(fcache->randomAccess,
-												   false, work_mem);
+												   false, fcache->tsworkmem);
 		}
 	}
 
@@ -1627,6 +1628,8 @@ fmgr_sql(PG_FUNCTION_ARGS)
 	/* Remember info that we might need later to construct tuplestore */
 	fcache->tscontext = tscontext;
 	fcache->randomAccess = randomAccess;
+	fcache->tsworkmem = fcinfo->flinfo->fn_retset ?
+		SRFGetWorkMem((ReturnSetInfo *) fcinfo->resultinfo) : work_mem;
 
 	/*
 	 * Now we can set up error traceback support for ereport()

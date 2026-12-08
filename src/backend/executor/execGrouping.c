@@ -208,10 +208,12 @@ BuildTupleHashTable(PlanState *parent,
 	 * various reasons why the planner might not be able to provide a good
 	 * estimate here; for example, recursive CTEs don't base their estimate on
 	 * anything reliable and can yield some rather large estimates.  Here we
-	 * cap nbuckets to hash_mem to help prevent insane memory allocations. The
-	 * hash table can still grow when the bucket count is insufficient. That
-	 * will make the query a little slower, but that's better than outright
-	 * failing due to OOM if we were to request an insane bucket count.
+	 * cap nbuckets to the parent node's hash memory limit (hash_mem, unless
+	 * the node has a limit of its own) to help prevent insane memory
+	 * allocations.  The hash table can still grow when the bucket count is
+	 * insufficient.  That will make the query a little slower, but that's
+	 * better than outright failing due to OOM if we were to request an
+	 * insane bucket count.
 	 * Queries being slightly slower with smaller work_mem values is also
 	 * aligned to user expectations.  We purposefully don't include the tuple
 	 * width in this calculation, as that would make the cap depend on planner
@@ -230,7 +232,8 @@ BuildTupleHashTable(PlanState *parent,
 			nbuckets = (uint32) nelements;
 
 		entrysize = sizeof(TupleHashEntryData) + additionalsize;
-		hash_mem_limit = get_hash_memory_limit() / entrysize;
+		hash_mem_limit = (parent ? ExecGetHashMemoryLimit(parent) :
+						  get_hash_memory_limit()) / entrysize;
 		if (nbuckets > hash_mem_limit)
 			nbuckets = hash_mem_limit;
 	}

@@ -55,7 +55,8 @@ static HTAB *load_categories_hash(char *cats_sql, MemoryContext per_query_ctx);
 static Tuplestorestate *get_crosstab_tuplestore(char *sql,
 												HTAB *crosstab_hash,
 												TupleDesc tupdesc,
-												bool randomAccess);
+												bool randomAccess,
+												int workmem);
 static void validateConnectbyTupleDesc(TupleDesc td, bool show_branch, bool show_serial);
 static void compatCrosstabTupleDescs(TupleDesc ret_tupdesc, TupleDesc sql_tupdesc);
 static void compatConnectbyTupleDescs(TupleDesc ret_tupdesc, TupleDesc sql_tupdesc);
@@ -71,6 +72,7 @@ static Tuplestorestate *connectby(char *relname,
 								  bool show_serial,
 								  MemoryContext per_query_ctx,
 								  bool randomAccess,
+								  int workmem,
 								  AttInMetadata *attinmeta);
 static void build_tuplestore_recursively(char *key_fld,
 										 char *parent_key_fld,
@@ -462,7 +464,7 @@ crosstab(PG_FUNCTION_ARGS)
 	/* initialize our tuplestore in long-lived context */
 	tupstore =
 		tuplestore_begin_heap(rsinfo->allowedModes & SFRM_Materialize_Random,
-							  false, work_mem);
+							  false, SRFGetWorkMem(rsinfo));
 
 	MemoryContextSwitchTo(oldcontext);
 
@@ -685,7 +687,8 @@ crosstab_hash(PG_FUNCTION_ARGS)
 	rsinfo->setResult = get_crosstab_tuplestore(sql,
 												crosstab_hash,
 												tupdesc,
-												rsinfo->allowedModes & SFRM_Materialize_Random);
+												rsinfo->allowedModes & SFRM_Materialize_Random,
+												SRFGetWorkMem(rsinfo));
 
 	/*
 	 * SFRM_Materialize mode expects us to return a NULL Datum. The actual
@@ -793,7 +796,8 @@ static Tuplestorestate *
 get_crosstab_tuplestore(char *sql,
 						HTAB *crosstab_hash,
 						TupleDesc tupdesc,
-						bool randomAccess)
+						bool randomAccess,
+						int workmem)
 {
 	Tuplestorestate *tupstore;
 	int			num_categories = hash_get_num_entries(crosstab_hash);
@@ -804,7 +808,7 @@ get_crosstab_tuplestore(char *sql,
 	uint64		proc;
 
 	/* initialize our tuplestore (while still in query context!) */
-	tupstore = tuplestore_begin_heap(randomAccess, false, work_mem);
+	tupstore = tuplestore_begin_heap(randomAccess, false, workmem);
 
 	/* Connect to SPI manager */
 	SPI_connect();
@@ -1037,6 +1041,7 @@ connectby_text(PG_FUNCTION_ARGS)
 								  show_serial,
 								  per_query_ctx,
 								  rsinfo->allowedModes & SFRM_Materialize_Random,
+								  SRFGetWorkMem(rsinfo),
 								  attinmeta);
 	rsinfo->setDesc = tupdesc;
 
@@ -1116,6 +1121,7 @@ connectby_text_serial(PG_FUNCTION_ARGS)
 								  show_serial,
 								  per_query_ctx,
 								  rsinfo->allowedModes & SFRM_Materialize_Random,
+								  SRFGetWorkMem(rsinfo),
 								  attinmeta);
 	rsinfo->setDesc = tupdesc;
 
@@ -1147,6 +1153,7 @@ connectby(char *relname,
 		  bool show_serial,
 		  MemoryContext per_query_ctx,
 		  bool randomAccess,
+		  int workmem,
 		  AttInMetadata *attinmeta)
 {
 	Tuplestorestate *tupstore = NULL;
@@ -1160,7 +1167,7 @@ connectby(char *relname,
 	oldcontext = MemoryContextSwitchTo(per_query_ctx);
 
 	/* initialize our tuplestore */
-	tupstore = tuplestore_begin_heap(randomAccess, false, work_mem);
+	tupstore = tuplestore_begin_heap(randomAccess, false, workmem);
 
 	MemoryContextSwitchTo(oldcontext);
 
