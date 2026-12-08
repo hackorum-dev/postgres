@@ -985,6 +985,8 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 			& ~(EXEC_FLAG_REWIND | EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK);
 		if (bms_is_member(i, plannedstmt->rewindPlanIDs))
 			sp_eflags |= EXEC_FLAG_REWIND;
+		/* SubPlans are rerun per outer row, InitPlans when a param changes */
+		sp_eflags |= EXEC_FLAG_RESCAN;
 
 		subplanstate = ExecInitNode(subplan, estate, sp_eflags);
 
@@ -3188,7 +3190,7 @@ EvalPlanQualStart(EPQState *epqstate, Plan *planTree)
 		Plan	   *subplan = (Plan *) lfirst(l);
 		PlanState  *subplanstate;
 
-		subplanstate = ExecInitNode(subplan, rcestate, 0);
+		subplanstate = ExecInitNode(subplan, rcestate, EXEC_FLAG_RESCAN);
 		rcestate->es_subplanstates = lappend(rcestate->es_subplanstates,
 											 subplanstate);
 	}
@@ -3229,7 +3231,9 @@ EvalPlanQualStart(EPQState *epqstate, Plan *planTree)
 	 * of the plan tree we need to run.  This opens files, allocates storage
 	 * and leaves us ready to start processing tuples.
 	 */
-	epqstate->recheckplanstate = ExecInitNode(planTree, rcestate, 0);
+	/* the recheck plan is rescanned for every row that needs a recheck */
+	epqstate->recheckplanstate = ExecInitNode(planTree, rcestate,
+											  EXEC_FLAG_RESCAN);
 
 	MemoryContextSwitchTo(oldcontext);
 }

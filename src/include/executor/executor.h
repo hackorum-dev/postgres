@@ -51,6 +51,12 @@ typedef struct FullTransactionId FullTransactionId;
  * through complete recalculation.  Note that a parameter change forces a
  * full recalculation in any case.)
  *
+ * RESCAN indicates that the node may be rescanned, with or without
+ * parameter changes, even if it need not support that efficiently (REWIND).
+ * A node given none of REWIND, RESCAN, BACKWARD and MARK runs at most once,
+ * so it can release its working memory as soon as it has returned its last
+ * tuple; see ExecNodeRunsOnce().
+ *
  * BACKWARD indicates that the plan node must respect the es_direction flag.
  * When this is not passed, the plan node will only be run forwards.
  *
@@ -73,6 +79,15 @@ typedef struct FullTransactionId FullTransactionId;
 #define EXEC_FLAG_MARK				0x0010	/* need mark/restore */
 #define EXEC_FLAG_SKIP_TRIGGERS		0x0020	/* skip AfterTrigger setup */
 #define EXEC_FLAG_WITH_NO_DATA		0x0040	/* REFRESH ... WITH NO DATA */
+#define EXEC_FLAG_RESCAN			0x0080	/* node may be rescanned */
+
+/* Will a node initialized with these eflags run at most once? */
+static inline bool
+ExecNodeRunsOnce(int eflags)
+{
+	return (eflags & (EXEC_FLAG_REWIND | EXEC_FLAG_BACKWARD |
+					  EXEC_FLAG_MARK | EXEC_FLAG_RESCAN)) == 0;
+}
 
 
 /* Hook for plugins to get control in ExecutorStart() */

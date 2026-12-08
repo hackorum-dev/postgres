@@ -1,0 +1,297 @@
+--
+-- Nodes that run only once release their working memory as soon as they
+-- have returned their last tuple; nodes that may be rescanned keep it.
+-- Each query reads pg_backend_memory_contexts in a later UNION ALL branch,
+-- after the node in the first branch has finished.
+--
+SET max_parallel_workers_per_gather = 0;
+CREATE TEMP TABLE er_t AS
+  SELECT g AS a, md5(g::text) AS pad FROM generate_series(1, 20000) g;
+ANALYZE er_t;
+-- Sort: freed after its last tuple
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM (SELECT a FROM er_t ORDER BY pad OFFSET 0) s
+UNION ALL
+SELECT count(*) FROM pg_backend_memory_contexts WHERE name = 'TupleSort main';
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ Append
+   ->  Aggregate
+         ->  Sort
+               Sort Key: er_t.pad
+               ->  Seq Scan on er_t
+   ->  Aggregate
+         ->  Function Scan on pg_get_backend_memory_contexts
+               Filter: (name = 'TupleSort main'::text)
+(8 rows)
+
+SELECT count(*) FROM (SELECT a FROM er_t ORDER BY pad OFFSET 0) s
+UNION ALL
+SELECT count(*) FROM pg_backend_memory_contexts WHERE name = 'TupleSort main';
+ count 
+-------
+ 20000
+     0
+(2 rows)
+
+-- Hash join: hash table freed after the last joined row
+SET enable_mergejoin = off;
+SET enable_nestloop = off;
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM er_t x JOIN er_t y USING (a)
+UNION ALL
+SELECT count(*) FROM pg_backend_memory_contexts WHERE name = 'HashTableContext';
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ Append
+   ->  Aggregate
+         ->  Hash Join
+               Hash Cond: (x.a = y.a)
+               ->  Seq Scan on er_t x
+               ->  Hash
+                     ->  Seq Scan on er_t y
+   ->  Aggregate
+         ->  Function Scan on pg_get_backend_memory_contexts
+               Filter: (name = 'HashTableContext'::text)
+(10 rows)
+
+SELECT count(*) FROM er_t x JOIN er_t y USING (a)
+UNION ALL
+SELECT count(*) FROM pg_backend_memory_contexts WHERE name = 'HashTableContext';
+ count 
+-------
+ 20000
+     0
+(2 rows)
+
+-- ... but not inside a correlated subplan, which is rescanned for each row
+EXPLAIN (COSTS OFF)
+SELECT (SELECT count(*) FROM er_t x JOIN er_t y USING (a) WHERE x.a > o.n)
+  FROM generate_series(15000, 15001) o(n)
+UNION ALL
+SELECT count(*) FROM pg_backend_memory_contexts WHERE name = 'HashTableContext';
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ Append
+   ->  Function Scan on generate_series o
+         SubPlan expr_1
+           ->  Aggregate
+                 ->  Hash Join
+                       Hash Cond: (y.a = x.a)
+                       ->  Seq Scan on er_t y
+                       ->  Hash
+                             ->  Seq Scan on er_t x
+                                   Filter: (a > o.n)
+   ->  Aggregate
+         ->  Function Scan on pg_get_backend_memory_contexts
+               Filter: (name = 'HashTableContext'::text)
+(13 rows)
+
+SELECT (SELECT count(*) FROM er_t x JOIN er_t y USING (a) WHERE x.a > o.n)
+  FROM generate_series(15000, 15001) o(n)
+UNION ALL
+SELECT count(*) FROM pg_backend_memory_contexts WHERE name = 'HashTableContext';
+ count 
+-------
+  5000
+  4999
+     1
+(3 rows)
+
+-- ... nor on the inner side of a nested loop (here a parameterized LATERAL)
+RESET enable_nestloop;
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM generate_series(1, 2) v(i),
+  LATERAL (SELECT count(*) FROM er_t x JOIN er_t y USING (a) WHERE x.a > v.i * 10000) l
+UNION ALL
+SELECT count(*) FROM pg_backend_memory_contexts WHERE name = 'HashTableContext';
+                            QUERY PLAN                             
+-------------------------------------------------------------------
+ Append
+   ->  Aggregate
+         ->  Nested Loop
+               ->  Function Scan on generate_series v
+               ->  Aggregate
+                     ->  Hash Join
+                           Hash Cond: (y.a = x.a)
+                           ->  Seq Scan on er_t y
+                           ->  Hash
+                                 ->  Seq Scan on er_t x
+                                       Filter: (a > (v.i * 10000))
+   ->  Aggregate
+         ->  Function Scan on pg_get_backend_memory_contexts
+               Filter: (name = 'HashTableContext'::text)
+(14 rows)
+
+SELECT count(*) FROM generate_series(1, 2) v(i),
+  LATERAL (SELECT count(*) FROM er_t x JOIN er_t y USING (a) WHERE x.a > v.i * 10000) l
+UNION ALL
+SELECT count(*) FROM pg_backend_memory_contexts WHERE name = 'HashTableContext';
+ count 
+-------
+     2
+     1
+(2 rows)
+
+-- A node that may be rescanned keeps its hash table, so the input of the
+-- table runs only once; had it been released, a rescan would run it again.
+CREATE FUNCTION er_input_loops(query text) RETURNS SETOF text
+LANGUAGE plpgsql AS
+$$
+DECLARE
+  ln text;
+BEGIN
+  FOR ln IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF) ' || query
+  LOOP
+    IF ln ~ 'Seq Scan on er_t y' THEN
+      RETURN NEXT substring(ln FROM 'loops=\d+');
+    END IF;
+  END LOOP;
+END;
+$$;
+SET enable_nestloop = off;
+-- ... so its input runs once: a correlated subplan whose hash join does not
+-- depend on the parameter
+EXPLAIN (COSTS OFF)
+SELECT (SELECT count(*) FROM er_t x JOIN er_t y USING (a) WHERE o.n > 0)
+  FROM generate_series(1, 2) o(n);
+                     QUERY PLAN                     
+----------------------------------------------------
+ Function Scan on generate_series o
+   SubPlan expr_1
+     ->  Aggregate
+           ->  Result
+                 One-Time Filter: (o.n > 0)
+                 ->  Hash Join
+                       Hash Cond: (x.a = y.a)
+                       ->  Seq Scan on er_t x
+                       ->  Hash
+                             ->  Seq Scan on er_t y
+(10 rows)
+
+SELECT er_input_loops($q$
+SELECT (SELECT count(*) FROM er_t x JOIN er_t y USING (a) WHERE o.n > 0)
+  FROM generate_series(1, 2) o(n)
+$q$);
+ er_input_loops 
+----------------
+ loops=1
+(1 row)
+
+RESET enable_nestloop;
+-- ... the inner side of a nested loop, the parameter only above the hash join
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM generate_series(1, 2) v(i),
+  LATERAL (SELECT count(*) FROM er_t x JOIN er_t y USING (a) WHERE v.i > 0) l;
+                       QUERY PLAN                       
+--------------------------------------------------------
+ Aggregate
+   ->  Nested Loop
+         ->  Function Scan on generate_series v
+         ->  Aggregate
+               ->  Result
+                     One-Time Filter: (v.i > 0)
+                     ->  Hash Join
+                           Hash Cond: (x.a = y.a)
+                           ->  Seq Scan on er_t x
+                           ->  Hash
+                                 ->  Seq Scan on er_t y
+(11 rows)
+
+SELECT er_input_loops($q$
+SELECT count(*) FROM generate_series(1, 2) v(i),
+  LATERAL (SELECT count(*) FROM er_t x JOIN er_t y USING (a) WHERE v.i > 0) l
+$q$);
+ er_input_loops 
+----------------
+ loops=1
+(1 row)
+
+-- ... and a hashed aggregate in a correlated subplan
+SET enable_sort = off;
+EXPLAIN (COSTS OFF)
+SELECT (SELECT count(*) FROM (SELECT y.a FROM er_t y GROUP BY y.a) g WHERE o.n > 0)
+  FROM generate_series(1, 2) o(n);
+                  QUERY PLAN                  
+----------------------------------------------
+ Function Scan on generate_series o
+   SubPlan expr_1
+     ->  Aggregate
+           ->  Result
+                 One-Time Filter: (o.n > 0)
+                 ->  HashAggregate
+                       Group Key: y.a
+                       ->  Seq Scan on er_t y
+(8 rows)
+
+SELECT er_input_loops($q$
+SELECT (SELECT count(*) FROM (SELECT y.a FROM er_t y GROUP BY y.a) g WHERE o.n > 0)
+  FROM generate_series(1, 2) o(n)
+$q$);
+ er_input_loops 
+----------------
+ loops=1
+(1 row)
+
+RESET enable_sort;
+RESET enable_mergejoin;
+-- Hashed aggregate: hash tables emptied after the last group
+SET enable_sort = off;
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM (SELECT pad, count(*) FROM er_t GROUP BY pad) s
+UNION ALL
+SELECT (sum(total_bytes) < 65536)::int FROM pg_backend_memory_contexts
+  WHERE name IN ('HashAgg meta context', 'HashAgg hashed tuples');
+                                              QUERY PLAN                                               
+-------------------------------------------------------------------------------------------------------
+ Append
+   ->  Aggregate
+         ->  HashAggregate
+               Group Key: er_t.pad
+               ->  Seq Scan on er_t
+   ->  Subquery Scan on unnamed_subquery_1
+         ->  Aggregate
+               ->  Function Scan on pg_get_backend_memory_contexts
+                     Filter: (name = ANY ('{"HashAgg meta context","HashAgg hashed tuples"}'::text[]))
+(9 rows)
+
+SELECT count(*) FROM (SELECT pad, count(*) FROM er_t GROUP BY pad) s
+UNION ALL
+SELECT (sum(total_bytes) < 65536)::int FROM pg_backend_memory_contexts
+  WHERE name IN ('HashAgg meta context', 'HashAgg hashed tuples');
+ count 
+-------
+ 20000
+     1
+(2 rows)
+
+RESET enable_sort;
+-- Cursors: a NO SCROLL cursor's sort is freed once fully read; a SCROLL
+-- cursor's sort is kept, since it can be read again backwards
+BEGIN;
+DECLARE c NO SCROLL CURSOR FOR SELECT a FROM er_t ORDER BY pad;
+MOVE ALL IN c;
+SELECT count(*) FROM pg_backend_memory_contexts WHERE name = 'TupleSort main';
+ count 
+-------
+     0
+(1 row)
+
+DECLARE s SCROLL CURSOR FOR SELECT a FROM er_t ORDER BY pad;
+MOVE ALL IN s;
+SELECT count(*) FROM pg_backend_memory_contexts WHERE name = 'TupleSort main';
+ count 
+-------
+     1
+(1 row)
+
+FETCH BACKWARD 1 FROM s;
+   a   
+-------
+ 12673
+(1 row)
+
+COMMIT;
+DROP FUNCTION er_input_loops(text);
+DROP TABLE er_t;
+RESET max_parallel_workers_per_gather;
