@@ -108,3 +108,15 @@ REVOKE ALL PRIVILEGES ON PARAMETER
 	FROM regress_role_joe;
 DROP ROLE regress_role_joe;
 DROP ROLE regress_test_user;
+
+-- Rechecking an unchanged FK still invokes the access hooks.
+BEGIN;
+CREATE TABLE fk_audit_parent (id int PRIMARY KEY);
+CREATE TABLE fk_audit_child (id int REFERENCES fk_audit_parent, payload int);
+INSERT INTO fk_audit_parent VALUES (1), (2);
+INSERT INTO fk_audit_child VALUES (1, 0);
+UPDATE fk_audit_child SET id = 2;
+SET test_oat_hooks.audit = true;
+UPDATE fk_audit_child SET payload = 1;
+SET test_oat_hooks.audit = false;
+ROLLBACK;
