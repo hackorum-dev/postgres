@@ -26,16 +26,25 @@
 	DatumGetFloat8(DirectFunctionCall2(point_distance, \
 									   PointPGetDatum(p1), PointPGetDatum(p2)))
 
-/* Point-box distance in the assumption that box is aligned by axis */
+/*
+ * Point-box distance in the assumption that box is aligned by axis.
+ *
+ * Callers use the result as a lower bound for the distance from the point to
+ * anything inside the box.  A NaN in either of them makes the distance
+ * meaningless, and NaN is no bound: the search queue puts it after every
+ * number, so the items under the box would be visited after farther rows.
+ * Return 0 instead, the only lower bound that is always safe.
+ */
 static double
 point_box_distance(Point *point, BOX *box)
 {
 	double		dx,
 				dy;
 
-	if (isnan(point->x) || isnan(box->low.x) ||
-		isnan(point->y) || isnan(box->low.y))
-		return get_float8_nan();
+	if (isnan(point->x) || isnan(point->y) ||
+		isnan(box->low.x) || isnan(box->low.y) ||
+		isnan(box->high.x) || isnan(box->high.y))
+		return 0.0;
 
 	if (point->x < box->low.x)
 		dx = box->low.x - point->x;
