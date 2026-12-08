@@ -100,6 +100,10 @@
  *	  (notably, it requires an exclusive lock), so we don't want to do it
  *	  often. We make sending backends do this work if they advanced the queue
  *	  head into a new page, but only once every QUEUE_CLEANUP_DELAY pages.
+ *	  The tail must not pass the queue position of any listening backend, nor
+ *	  the entries of a transaction that has not yet finished committing: a
+ *	  backend that starts listening before that transaction commits starts
+ *	  reading at the tail, and must still find them.
  *
  * 7. So far we have not discussed how backends change their listening state,
  *	  nor how notification senders know which backends to awaken.  To handle
@@ -293,6 +297,9 @@ typedef struct QueueBackendStatus
 	QueuePosition pos;			/* backend has read queue up to here */
 	bool		wakeupPending;	/* signal sent to backend, not yet processed */
 	bool		isAdvancing;	/* backend is advancing its position */
+	bool		writePending;	/* backend has queued entries for a
+								 * transaction that is still committing */
+	QueuePosition writePos;		/* position of the first of those entries */
 } QueueBackendStatus;
 
 /*
@@ -333,7 +340,7 @@ typedef struct AsyncQueueControl
 {
 	QueuePosition head;			/* head points to the next free location */
 	QueuePosition tail;			/* tail must be <= the queue position of every
-								 * listening backend */
+								 * listening backend and every pending write */
 	int64		stopPage;		/* oldest unrecycled page; must be <=
 								 * tail.page */
 	ProcNumber	firstListener;	/* id of first listener, or
@@ -366,6 +373,8 @@ const ShmemCallbacks AsyncShmemCallbacks = {
 #define QUEUE_BACKEND_POS(i)		(asyncQueueControl->backend[i].pos)
 #define QUEUE_BACKEND_WAKEUP_PENDING(i)	(asyncQueueControl->backend[i].wakeupPending)
 #define QUEUE_BACKEND_IS_ADVANCING(i)	(asyncQueueControl->backend[i].isAdvancing)
+#define QUEUE_BACKEND_WRITE_PENDING(i)	(asyncQueueControl->backend[i].writePending)
+#define QUEUE_BACKEND_WRITE_POS(i)	(asyncQueueControl->backend[i].writePos)
 
 /*
  * The SLRU buffer area through which we access the notification queue
@@ -566,6 +575,13 @@ static bool amRegisteredListener = false;
  */
 static QueuePosition queueHeadBeforeWrite;
 static QueuePosition queueHeadAfterWrite;
+
+/*
+ * True from the moment we add our first entry to the queue until our
+ * transaction has committed or aborted.  While it is, the writePending flag
+ * in our QueueBackendStatus is set.
+ */
+static bool queueWritten = false;
 
 /*
  * Workspace arrays for SignalBackends.  These are preallocated in
@@ -845,6 +861,8 @@ AsyncShmemInit(void *arg)
 		SET_QUEUE_POS(QUEUE_BACKEND_POS(i), 0, 0);
 		QUEUE_BACKEND_WAKEUP_PENDING(i) = false;
 		QUEUE_BACKEND_IS_ADVANCING(i) = false;
+		QUEUE_BACKEND_WRITE_PENDING(i) = false;
+		SET_QUEUE_POS(QUEUE_BACKEND_WRITE_POS(i), 0, 0);
 	}
 
 	/*
@@ -1333,6 +1351,14 @@ PreCommit_Notify(void)
 			if (firstIteration)
 			{
 				queueHeadBeforeWrite = QUEUE_HEAD;
+
+				/*
+				 * Keep asyncQueueAdvanceTail() from moving the tail past our
+				 * entries until we have committed or aborted.
+				 */
+				QUEUE_BACKEND_WRITE_POS(MyProcNumber) = QUEUE_HEAD;
+				QUEUE_BACKEND_WRITE_PENDING(MyProcNumber) = true;
+				queueWritten = true;
 				firstIteration = false;
 			}
 			if (asyncQueueIsFull() &&
@@ -1469,8 +1495,9 @@ BecomeRegisteredListener(void)
 	 *
 	 * We set our pointer to the global tail pointer and then move it forward
 	 * over already-committed notifications.  This ensures we cannot miss any
-	 * not-yet-committed notifications.  We might get a few more but that
-	 * doesn't hurt.
+	 * not-yet-committed notifications, since asyncQueueAdvanceTail() never
+	 * moves the tail past them.  We might get a few more but that doesn't
+	 * hurt.
 	 *
 	 * In some scenarios there might be a lot of committed notifications that
 	 * have not yet been pruned away (because some backend is being lazy about
@@ -2267,6 +2294,9 @@ asyncQueueFillWarning(void)
  *
  * Since we know the ProcNumber and the Pid the signaling is quite cheap.
  *
+ * Our transaction has committed by now, so we also let the global tail
+ * advance past our entries again.
+ *
  * This is called during CommitTransaction(), so it's important for it
  * to have very low probability of failure.
  */
@@ -2289,6 +2319,13 @@ SignalBackends(void)
 	count = 0;
 
 	LWLockAcquire(NotifyQueueLock, LW_EXCLUSIVE);
+
+	/*
+	 * A backend that starts listening from now on is not supposed to see our
+	 * notifications, so asyncQueueAdvanceTail() may move the tail past them.
+	 */
+	QUEUE_BACKEND_WRITE_PENDING(MyProcNumber) = false;
+	queueWritten = false;
 
 	/* Scan each channel name that we notified in this transaction */
 	foreach_ptr(char, channel, pendingNotifies->uniqueChannelNames)
@@ -2439,6 +2476,18 @@ AtAbort_Notify(void)
 		LWLockAcquire(NotifyQueueLock, LW_SHARED);
 		QUEUE_BACKEND_IS_ADVANCING(MyProcNumber) = false;
 		LWLockRelease(NotifyQueueLock);
+	}
+
+	/*
+	 * If we failed after adding entries to the queue, they will never be
+	 * delivered, so the global tail may advance past them.
+	 */
+	if (queueWritten)
+	{
+		LWLockAcquire(NotifyQueueLock, LW_SHARED);
+		QUEUE_BACKEND_WRITE_PENDING(MyProcNumber) = false;
+		LWLockRelease(NotifyQueueLock);
+		queueWritten = false;
 	}
 
 	/* Revert any staged listen/unlisten changes */
@@ -2888,7 +2937,9 @@ asyncQueueProcessPageEntries(QueuePosition *current,
 
 /*
  * Compute the position that the shared queue tail can be advanced to: the
- * oldest position that any listening backend still has to read from.
+ * oldest position that any listening backend still has to read from, or
+ * where a transaction that has not finished committing yet wrote its first
+ * entry.
  *
  * Caller must hold NotifyQueueLock exclusively, and must also hold
  * NotifyQueueTailLock exclusively to store the result in QUEUE_TAIL.
@@ -2904,12 +2955,28 @@ asyncQueueComputeTail(void)
 		min = QUEUE_POS_MIN(min, QUEUE_BACKEND_POS(i));
 	}
 
+	/*
+	 * A backend that starts listening before such a transaction commits must
+	 * see its notifications, and BecomeRegisteredListener() starts the new
+	 * listener at the tail.  The listeners alone don't hold the tail back in
+	 * that case: there may be none, or only ones in other databases, which
+	 * read past the entries.  We have to look at every backend for this, but
+	 * the tail isn't computed often.
+	 */
+	for (ProcNumber i = 0; i < MaxBackends; i++)
+	{
+		if (QUEUE_BACKEND_WRITE_PENDING(i))
+			min = QUEUE_POS_MIN(min, QUEUE_BACKEND_WRITE_POS(i));
+	}
+
 	return min;
 }
 
 /*
  * Advance the shared queue tail variable to the minimum of all the
- * per-backend tail pointers.  Truncate pg_notify space if possible.
+ * per-backend tail pointers, that is, the queue positions of listening
+ * backends and the first entries of transactions that are still committing.
+ * Truncate pg_notify space if possible.
  *
  * This is (usually) called during CommitTransaction(), so it's important for
  * it to have very low probability of failure.

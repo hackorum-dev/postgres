@@ -48,6 +48,7 @@ injection_points_isolation = [
   'on_conflict_probe_window',
   'multixact-aborted-updater',
   'notify_queue_full',
+  'notify_tail',
 ]
 
 # wait_cleanup terminates another backend, whose FATAL message can be lost
