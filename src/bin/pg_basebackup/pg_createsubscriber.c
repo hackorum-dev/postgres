@@ -555,6 +555,36 @@ store_pub_sub_info(const struct CreateSubscriberOptions *opt,
 			dbinfo[i].subname = subcell->val;
 		else
 			dbinfo[i].subname = NULL;
+
+		/*
+		 * Reject names that CREATE SUBSCRIPTION would only reject after the
+		 * target server has been promoted.  Other invalid slot names already
+		 * fail when the slot is created on the publisher.
+		 */
+		if (dbinfo[i].subname && dbinfo[i].subname[0] == '\0')
+		{
+			pg_log_error("subscription name cannot be empty");
+			exit(1);
+		}
+		{
+			const char *slotname = dbinfo[i].replslotname ?
+				dbinfo[i].replslotname : dbinfo[i].subname;
+
+			/* slot_name = 'none' means no slot in CREATE SUBSCRIPTION */
+			if (slotname &&
+				(strcmp(slotname, "none") == 0 ||
+				 strlen(slotname) >= NAMEDATALEN))
+			{
+				if (strcmp(slotname, "none") == 0)
+					pg_log_error("replication slot name \"%s\" cannot be used for a subscription", slotname);
+				else
+					pg_log_error("replication slot name \"%s\" is too long", slotname);
+				if (dbinfo[i].replslotname == NULL)
+					pg_log_error_detail("The subscription name is used as the replication slot name when --replication-slot is not specified.");
+				pg_log_error_hint("Specify a different replication slot name with --replication-slot.");
+				exit(1);
+			}
+		}
 		/* Other fields will be filled later */
 
 		pg_log_debug("publisher(%d): publication: %s ; replication slot: %s ; connection string: %s", i,
