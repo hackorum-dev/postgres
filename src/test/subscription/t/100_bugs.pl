@@ -864,4 +864,197 @@ DROP SUBSCRIPTION sub_drop_refresh;
 $node_publisher->stop('fast');
 $node_subscriber->stop('fast');
 
+# Transactions skipped because of their origin, with origin = none.  A
+# streamed transaction whose commit record's origin is filtered out must be
+# aborted on the subscriber, and COMMIT PREPARED must be sent if and only if
+# the PREPARE was.
+my $node_origin_pub = PostgreSQL::Test::Cluster->new('origin_pub');
+$node_origin_pub->init(allows_streaming => 'logical');
+$node_origin_pub->append_conf(
+	'postgresql.conf', qq(
+logical_decoding_work_mem = 64kB
+max_prepared_transactions = 10
+));
+$node_origin_pub->start;
+
+my $node_origin_sub = PostgreSQL::Test::Cluster->new('origin_sub');
+$node_origin_sub->init;
+$node_origin_sub->append_conf('postgresql.conf',
+	'max_prepared_transactions = 10');
+$node_origin_sub->start;
+
+$node_origin_pub->safe_psql(
+	'postgres', qq(
+CREATE TABLE tab_origin_skip (a int PRIMARY KEY);
+CREATE PUBLICATION pub_origin_skip FOR TABLE tab_origin_skip;
+SELECT pg_replication_origin_create('origin_skip');
+));
+$node_origin_sub->safe_psql('postgres',
+	'CREATE TABLE tab_origin_skip (a int PRIMARY KEY)');
+my $origin_pub_connstr = $node_origin_pub->connstr . ' dbname=postgres';
+$node_origin_sub->safe_psql('postgres',
+	"CREATE SUBSCRIPTION sub_origin_skip CONNECTION '$origin_pub_connstr' PUBLICATION pub_origin_skip WITH (origin = none, two_phase = true, streaming = parallel)"
+);
+$node_origin_sub->wait_for_subscription_sync($node_origin_pub,
+	'sub_origin_skip');
+$node_origin_sub->poll_query_until('postgres',
+	"SELECT subtwophasestate = 'e' FROM pg_subscription WHERE subname = 'sub_origin_skip'"
+) or die "timed out waiting for two_phase to be enabled";
+
+# PREPARE with a filtered origin, COMMIT PREPARED without one.  COMMIT
+# PREPARED must not be sent, or the subscriber fails on every retry because it
+# has no such prepared transaction.
+$node_origin_pub->safe_psql(
+	'postgres', qq(
+SELECT pg_replication_origin_session_setup('origin_skip');
+BEGIN;
+INSERT INTO tab_origin_skip VALUES (1);
+PREPARE TRANSACTION 'origin_skip_1';
+SELECT pg_replication_origin_session_reset();
+COMMIT PREPARED 'origin_skip_1';
+INSERT INTO tab_origin_skip VALUES (100);
+));
+$node_origin_pub->wait_for_catchup('sub_origin_skip');
+is( $node_origin_sub->safe_psql(
+		'postgres',
+		'SELECT string_agg(a::text, \',\' ORDER BY a) FROM tab_origin_skip'),
+	'100',
+	'COMMIT PREPARED not sent when PREPARE was filtered by origin');
+
+# PREPARE without origin, COMMIT PREPARED with a filtered one.  COMMIT
+# PREPARED must still be sent, or the prepared transaction stays behind on the
+# subscriber.
+$node_origin_pub->safe_psql(
+	'postgres', qq(
+BEGIN;
+INSERT INTO tab_origin_skip VALUES (2);
+PREPARE TRANSACTION 'origin_skip_2';
+SELECT pg_replication_origin_session_setup('origin_skip');
+COMMIT PREPARED 'origin_skip_2';
+SELECT pg_replication_origin_session_reset();
+));
+$node_origin_pub->wait_for_catchup('sub_origin_skip');
+is( $node_origin_sub->safe_psql(
+		'postgres',
+		'SELECT string_agg(a::text, \',\' ORDER BY a) FROM tab_origin_skip; SELECT count(*) FROM pg_prepared_xacts'
+	),
+	"2,100\n0",
+	'COMMIT PREPARED sent when PREPARE was sent, whatever its own origin');
+
+# A streamed transaction whose commit record has a filtered origin.  Stream a
+# transaction first, so that the leader apply worker is ready to hand streamed
+# transactions to a parallel apply worker.
+$node_origin_pub->safe_psql('postgres',
+	'INSERT INTO tab_origin_skip SELECT generate_series(10001, 15000)');
+$node_origin_pub->safe_psql('postgres',
+	'DELETE FROM tab_origin_skip WHERE a > 10000');
+$node_origin_pub->wait_for_catchup('sub_origin_skip');
+$node_origin_pub->safe_psql(
+	'postgres', qq(
+BEGIN;
+INSERT INTO tab_origin_skip SELECT generate_series(1001, 6000);
+SELECT pg_replication_origin_session_setup('origin_skip');
+INSERT INTO tab_origin_skip VALUES (0);
+COMMIT;
+SELECT pg_replication_origin_session_reset();
+INSERT INTO tab_origin_skip VALUES (200);
+));
+$node_origin_pub->wait_for_catchup('sub_origin_skip');
+# The streamed changes must have been aborted, not left in an open
+# transaction of a parallel apply worker.  (If the leader spooled the
+# transaction to a file instead, this check proves nothing; the test_decoding
+# tests cover the stream abort itself.)
+$node_origin_sub->poll_query_until('postgres',
+	"SELECT count(*) = 0 FROM pg_stat_activity WHERE backend_type = 'logical replication parallel worker' AND backend_xid IS NOT NULL"
+) or die "timed out waiting for the streamed transaction to be aborted";
+is( $node_origin_sub->safe_psql(
+		'postgres',
+		'SELECT string_agg(a::text, \',\' ORDER BY a) FROM tab_origin_skip'),
+	'2,100,200',
+	'streamed transaction skipped by origin at commit is aborted');
+
+# A streamed transaction with a subtransaction whose PREPARE has a filtered
+# origin.  The stream must be aborted when the PREPARE is decoded, not left
+# open until the prepared transaction is resolved, and ROLLBACK PREPARED must
+# not abort the subtransaction's stream a second time.
+$node_origin_pub->safe_psql(
+	'postgres', qq(
+BEGIN;
+INSERT INTO tab_origin_skip SELECT generate_series(20001, 25000);
+SAVEPOINT s1;
+INSERT INTO tab_origin_skip SELECT generate_series(25001, 30000);
+SELECT pg_replication_origin_session_setup('origin_skip');
+PREPARE TRANSACTION 'origin_skip_3';
+SELECT pg_replication_origin_session_reset();
+INSERT INTO tab_origin_skip VALUES (300);
+));
+$node_origin_pub->wait_for_catchup('sub_origin_skip');
+$node_origin_sub->poll_query_until('postgres',
+	"SELECT count(*) = 0 FROM pg_stat_activity WHERE backend_type = 'logical replication parallel worker' AND backend_xid IS NOT NULL"
+) or die "timed out waiting for the stream of a filtered PREPARE to be aborted";
+$node_origin_pub->safe_psql('postgres',
+	"ROLLBACK PREPARED 'origin_skip_3'");
+$node_origin_pub->safe_psql('postgres',
+	'INSERT INTO tab_origin_skip VALUES (400)');
+$node_origin_pub->wait_for_catchup('sub_origin_skip');
+is( $node_origin_sub->safe_psql(
+		'postgres',
+		"SELECT string_agg(a::text, ',' ORDER BY a) FROM tab_origin_skip; SELECT count(*) FROM pg_prepared_xacts"
+	),
+	"2,100,200,300,400\n0",
+	'streamed transaction whose PREPARE is filtered by origin is aborted at PREPARE'
+);
+
+# With two_phase enabled, changing the origin option is refused while the
+# subscription is enabled or has a prepared transaction, since a changed
+# filter could make the publisher skip its COMMIT PREPARED.
+$node_origin_pub->safe_psql(
+	'postgres', qq(
+BEGIN;
+INSERT INTO tab_origin_skip VALUES (500);
+PREPARE TRANSACTION 'origin_skip_4';
+));
+$node_origin_pub->wait_for_catchup('sub_origin_skip');
+$node_origin_sub->safe_psql('postgres',
+	"ALTER SUBSCRIPTION sub_origin_skip SET (origin = NONE)");
+($ret, $stdout, $stderr) = $node_origin_sub->psql('postgres',
+	"ALTER SUBSCRIPTION sub_origin_skip SET (origin = any)");
+like(
+	$stderr,
+	qr/cannot set option "origin" for enabled subscription/,
+	'origin of an enabled two-phase subscription cannot be changed');
+$node_origin_sub->safe_psql('postgres',
+	"ALTER SUBSCRIPTION sub_origin_skip DISABLE");
+$node_origin_sub->poll_query_until('postgres',
+	"SELECT count(*) = 0 FROM pg_stat_activity WHERE backend_type = 'logical replication apply worker'"
+) or die "timed out waiting for the apply worker to exit";
+($ret, $stdout, $stderr) = $node_origin_sub->psql('postgres',
+	"ALTER SUBSCRIPTION sub_origin_skip SET (origin = any)");
+like(
+	$stderr,
+	qr/cannot alter option "origin" when prepared transactions exist/,
+	'origin of a two-phase subscription cannot be changed with a prepared transaction'
+);
+$node_origin_sub->safe_psql('postgres',
+	"ALTER SUBSCRIPTION sub_origin_skip ENABLE");
+$node_origin_pub->safe_psql('postgres', "COMMIT PREPARED 'origin_skip_4'");
+$node_origin_pub->wait_for_catchup('sub_origin_skip');
+$node_origin_sub->safe_psql('postgres',
+	"ALTER SUBSCRIPTION sub_origin_skip DISABLE");
+$node_origin_sub->poll_query_until('postgres',
+	"SELECT count(*) = 0 FROM pg_stat_activity WHERE backend_type = 'logical replication apply worker'"
+) or die "timed out waiting for the apply worker to exit";
+$node_origin_sub->safe_psql('postgres',
+	"ALTER SUBSCRIPTION sub_origin_skip SET (origin = any)");
+is( $node_origin_sub->safe_psql(
+		'postgres',
+		"SELECT suborigin FROM pg_subscription WHERE subname = 'sub_origin_skip'"
+	),
+	'any',
+	'origin of a disabled two-phase subscription without prepared transactions can be changed'
+);
+
+$node_origin_pub->stop('fast');
+$node_origin_sub->stop('fast');
+
 done_testing();
