@@ -1441,6 +1441,7 @@ RecordTransactionCommit(void)
 	else
 	{
 		bool		replorigin;
+		TimestampTz committs;
 
 		/*
 		 * Are we using the replication origins feature?  Or, in other words,
@@ -1499,20 +1500,21 @@ RecordTransactionCommit(void)
 									   XactLastRecEnd);
 
 		/*
-		 * Record commit timestamp.  The value comes from plain commit
-		 * timestamp if there's no replication origin; otherwise, the
-		 * timestamp was already set in replorigin_xact_state.origin_timestamp
-		 * by replication.
+		 * Record commit timestamp. Use the remote one if there's a
+		 * replication origin and replication set one, else the local commit
+		 * time. Keep it in a local variable, so that it doesn't leak into
+		 * later transactions.
 		 *
 		 * We don't need to WAL-log anything here, as the commit record
 		 * written above already contains the data.
 		 */
-
-		if (!replorigin || replorigin_xact_state.origin_timestamp == 0)
-			replorigin_xact_state.origin_timestamp = GetCurrentTransactionStopTimestamp();
+		if (replorigin && replorigin_xact_state.origin_timestamp != 0)
+			committs = replorigin_xact_state.origin_timestamp;
+		else
+			committs = GetCurrentTransactionStopTimestamp();
 
 		TransactionTreeSetCommitTsData(xid, nchildren, children,
-									   replorigin_xact_state.origin_timestamp,
+									   committs,
 									   replorigin_xact_state.origin);
 	}
 
@@ -6042,7 +6044,16 @@ XactLogCommitRecord(TimestampTz commit_time,
 		xl_xinfo.xinfo |= XACT_XINFO_HAS_ORIGIN;
 
 		xl_origin.origin_lsn = replorigin_xact_state.origin_lsn;
-		xl_origin.origin_timestamp = replorigin_xact_state.origin_timestamp;
+
+		/*
+		 * Use the commit time if replication didn't set an origin timestamp.
+		 * That's the value the caller puts in commit_ts, and redo and logical
+		 * decoding take the commit time from here.
+		 */
+		if (replorigin_xact_state.origin_timestamp != 0)
+			xl_origin.origin_timestamp = replorigin_xact_state.origin_timestamp;
+		else
+			xl_origin.origin_timestamp = commit_time;
 	}
 
 	if (xl_xinfo.xinfo != 0)
@@ -6195,7 +6206,15 @@ XactLogAbortRecord(TimestampTz abort_time,
 		xl_xinfo.xinfo |= XACT_XINFO_HAS_ORIGIN;
 
 		xl_origin.origin_lsn = replorigin_xact_state.origin_lsn;
-		xl_origin.origin_timestamp = replorigin_xact_state.origin_timestamp;
+
+		/*
+		 * Use the abort time if replication didn't set an origin timestamp,
+		 * so that logical decoding doesn't see a zero time.
+		 */
+		if (replorigin_xact_state.origin_timestamp != 0)
+			xl_origin.origin_timestamp = replorigin_xact_state.origin_timestamp;
+		else
+			xl_origin.origin_timestamp = abort_time;
 	}
 
 	if (xl_xinfo.xinfo != 0)

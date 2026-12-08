@@ -864,4 +864,106 @@ DROP SUBSCRIPTION sub_drop_refresh;
 $node_publisher->stop('fast');
 $node_subscriber->stop('fast');
 
+# Commits on the subscriber that have a replication origin but no remote
+# timestamp must get their own local commit time, not the timestamp of an
+# earlier transaction.
+#
+# Subscriptions left by earlier tests start their apply workers too, so raise
+# max_logical_replication_workers to leave a slot for tablesync.
+$node_subscriber->append_conf(
+	'postgresql.conf', qq[
+track_commit_timestamp = on
+max_logical_replication_workers = 10
+]);
+$node_publisher->rotate_logfile();
+$node_publisher->start;
+$node_subscriber->rotate_logfile();
+$node_subscriber->start;
+
+$publisher_connstr = $node_publisher->connstr . ' dbname=postgres';
+$node_publisher->safe_psql(
+	'postgres', qq[
+	CREATE TABLE tab_committs1(a int PRIMARY KEY);
+	INSERT INTO tab_committs1 SELECT generate_series(1, 5);
+	CREATE PUBLICATION pub_committs FOR TABLE tab_committs1;
+]);
+$node_subscriber->safe_psql(
+	'postgres', qq[
+	CREATE TABLE tab_committs1(a int PRIMARY KEY);
+	CREATE TABLE tab_committs2(a int PRIMARY KEY);
+	CREATE SUBSCRIPTION sub_committs CONNECTION '$publisher_connstr'
+		PUBLICATION pub_committs WITH (enabled = false);
+]);
+
+# The table copy commits in a later transaction than the DATASYNC state
+# update, which has no origin. Hold a lock on the table, so that tablesync
+# stops between the two and we can read the DATASYNC commit time.
+my $lock_psql = $node_subscriber->background_psql('postgres');
+$lock_psql->query_safe(
+	'BEGIN; LOCK TABLE tab_committs1 IN ACCESS EXCLUSIVE MODE;');
+
+$node_subscriber->safe_psql('postgres',
+	'ALTER SUBSCRIPTION sub_committs ENABLE');
+$node_subscriber->poll_query_until('postgres',
+	"SELECT srsubstate = 'd' FROM pg_subscription_rel WHERE srrelid = 'tab_committs1'::regclass"
+) or die "timed out waiting for tablesync to reach DATASYNC";
+
+my $datasync_ts = $node_subscriber->safe_psql('postgres',
+	"SELECT pg_xact_commit_timestamp(xmin) FROM pg_subscription_rel WHERE srrelid = 'tab_committs1'::regclass"
+);
+
+$lock_psql->query_safe('COMMIT');
+$lock_psql->quit;
+$node_subscriber->wait_for_subscription_sync($node_publisher, 'sub_committs');
+
+is( $node_subscriber->safe_psql(
+		'postgres', qq[
+	SELECT count(*) FROM tab_committs1
+	WHERE pg_xact_commit_timestamp(xmin) > '$datasync_ts']),
+	'5',
+	'copied rows get the commit time of the copy, not of DATASYNC');
+
+# After the apply worker applies a remote transaction, its next commit for
+# the READY state must not get the remote LSN and timestamp.
+$node_publisher->safe_psql('postgres',
+	'INSERT INTO tab_committs1 VALUES (6)');
+$node_publisher->wait_for_catchup('sub_committs');
+
+$node_publisher->safe_psql(
+	'postgres', qq[
+	CREATE TABLE tab_committs2(a int PRIMARY KEY);
+	ALTER PUBLICATION pub_committs ADD TABLE tab_committs2;
+]);
+$node_subscriber->safe_psql('postgres',
+	'ALTER SUBSCRIPTION sub_committs REFRESH PUBLICATION');
+
+# Wait for READY, not just SYNCDONE. The apply worker commits READY, while
+# the SYNCDONE commit is made by the tablesync worker.
+$node_subscriber->poll_query_until('postgres',
+	"SELECT srsubstate = 'r' FROM pg_subscription_rel WHERE srrelid = 'tab_committs2'::regclass"
+) or die "timed out waiting for tab_committs2 to reach READY";
+
+is( $node_subscriber->safe_psql(
+		'postgres', qq[
+	SELECT pg_xact_commit_timestamp(r.xmin) > pg_xact_commit_timestamp(t.xmin)
+	FROM pg_subscription_rel r, tab_committs1 t
+	WHERE r.srrelid = 'tab_committs2'::regclass AND t.a = 6]),
+	't',
+	'READY commit does not get the timestamp of the last applied transaction'
+);
+
+$node_subscriber->safe_psql(
+	'postgres', qq[
+	DROP SUBSCRIPTION sub_committs;
+	DROP TABLE tab_committs1, tab_committs2;
+]);
+$node_publisher->safe_psql(
+	'postgres', qq[
+	DROP PUBLICATION pub_committs;
+	DROP TABLE tab_committs1, tab_committs2;
+]);
+
+$node_publisher->stop('fast');
+$node_subscriber->stop('fast');
+
 done_testing();

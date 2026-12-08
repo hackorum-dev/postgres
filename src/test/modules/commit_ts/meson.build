@@ -18,6 +18,7 @@ tests += {
       't/002_standby.pl',
       't/003_standby_2.pl',
       't/004_restart.pl',
+      't/005_origin.pl',
     ],
   },
 }
