@@ -5,7 +5,7 @@
  *	Generic trigger procedures for referential integrity constraint
  *	checks.
  *
- *	Note about memory management: the private hashtables kept here live
+ *	Note about memory management: the RI metadata and plan caches live
  *	across query and transaction boundaries, in fact they live as long as
  *	the backend does.  This works because the hashtable structures
  *	themselves are allocated by dynahash.c in its permanent DynaHashCxt,
@@ -39,6 +39,7 @@
 #include "catalog/pg_index.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_type.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/spi.h"
@@ -72,6 +73,8 @@
 #define RI_INIT_CONSTRAINTHASHSIZE		64
 #define RI_INIT_QUERYHASHSIZE			(RI_INIT_CONSTRAINTHASHSIZE * 4)
 
+#define RI_MAX_CACHED_FK_CHECKS			1024
+
 #define RI_KEYS_ALL_NULL				0
 #define RI_KEYS_SOME_NULL				1
 #define RI_KEYS_NONE_NULL				2
@@ -104,6 +107,13 @@
 #define RI_TRIGTYPE_DELETE 3
 
 typedef struct FastPathMeta FastPathMeta;
+
+typedef enum RI_KeyComparison
+{
+	RI_KEYS_PK_IMAGE,
+	RI_KEYS_FK_EQUAL,
+	RI_KEYS_FK_IMAGE
+} RI_KeyComparison;
 
 /* Eligibility checks that require the referenced table and index to be open. */
 typedef enum RI_FastPathState
@@ -141,6 +151,7 @@ typedef struct RI_ConstraintInfo
 												 * delete */
 	char		confmatchtype;	/* foreign key's match type */
 	bool		hasperiod;		/* if the foreign key uses PERIOD */
+	bool		check_reusable; /* can reuse a check if the key is unchanged? */
 	int			nkeys;			/* number of key columns */
 	int16		pk_attnums[RI_MAX_NUMKEYS]; /* attnums of referenced cols */
 	int16		fk_attnums[RI_MAX_NUMKEYS]; /* attnums of referencing cols */
@@ -216,12 +227,30 @@ typedef struct RI_CompareHashEntry
 } RI_CompareHashEntry;
 
 /*
+ * RI_FKCheckKey
+ *
+ * The key identifying a completed check of a heap tuple version in the
+ * current transaction.
+ */
+struct RI_FKCheckKey
+{
+	Oid			constraint;		/* OID of the foreign key constraint */
+	Oid			rel;			/* OID of the referencing relation */
+	CommandId	cmin;			/* insertion command ID for TID reuse */
+	ItemPointerData tid;		/* TID of the checked tuple version */
+};
+
+/*
  * Local data
  */
 static HTAB *ri_constraint_cache = NULL;
 static HTAB *ri_query_cache = NULL;
 static HTAB *ri_compare_cache = NULL;
 static dclist_head ri_constraint_cache_valid_list;
+
+/* Completed UPDATE checks in the current transaction. */
+static HTAB *ri_fk_check_cache = NULL;
+static uint64 ri_fk_check_generation = 0;
 
 /*
  * FastPathMeta objects detached from their cache entry by invalidation, but
@@ -273,10 +302,14 @@ static void ri_BuildQueryKey(RI_QueryKey *key,
 							 const RI_ConstraintInfo *riinfo,
 							 int32 constr_queryno);
 static bool ri_KeysEqual(Relation rel, TupleTableSlot *oldslot, TupleTableSlot *newslot,
-						 const RI_ConstraintInfo *riinfo, bool rel_is_pk);
+						 const RI_ConstraintInfo *riinfo, RI_KeyComparison comparison);
 static bool ri_CompareWithCast(Oid eq_opr, Oid typeid, Oid collid,
 							   Datum lhs, Datum rhs);
 
+static void ri_RememberFKCheck(const struct RI_FKCheckKey *key);
+static void ri_FKCheckCacheRelCallback(Datum arg, Oid relid);
+static void ri_FKCheckCacheSysCallback(Datum arg, SysCacheIdentifier cacheid,
+									   uint32 hashvalue);
 static void ri_InitHashTables(void);
 static void InvalidateConstraintCacheCallBack(Datum arg, SysCacheIdentifier cacheid,
 											  uint32 hashvalue);
@@ -334,6 +367,21 @@ pg_noreturn static void ri_ReportViolation(const RI_ConstraintInfo *riinfo,
 										   int queryno, bool is_restrict, bool partgone);
 
 
+/* Identify a version of a heap tuple inserted by this transaction. */
+static void
+ri_BuildFKCheckKey(struct RI_FKCheckKey *key, TriggerData *trigdata,
+				   TupleTableSlot *slot)
+{
+	HeapTuple	tuple = ExecFetchSlotHeapTuple(slot, false, NULL);
+
+	/* HASH_BLOBS compares the padding as well. */
+	memset(key, 0, sizeof(*key));
+	key->constraint = trigdata->tg_trigger->tgconstraint;
+	key->rel = RelationGetRelid(trigdata->tg_relation);
+	key->cmin = HeapTupleHeaderGetCmin(tuple->t_data);
+	key->tid = slot->tts_tid;
+}
+
 /*
  * RI_FKey_check -
  *
@@ -348,6 +396,8 @@ RI_FKey_check(TriggerData *trigdata)
 	TupleTableSlot *newslot;
 	RI_QueryKey qkey;
 	SPIPlanPtr	qplan;
+	uint64		check_generation = ri_fk_check_generation;
+	bool		can_cache;
 
 	riinfo = ri_FetchConstraintInfo(trigdata->tg_trigger,
 									trigdata->tg_relation, false);
@@ -435,6 +485,34 @@ RI_FKey_check(TriggerData *trigdata)
 	}
 
 	/*
+	 * Let the actual lookup enforce read-only mode and invoke access hooks.
+	 * Extensions can change their decisions without a catalog change.
+	 */
+	can_cache = TRIGGER_FIRED_BY_UPDATE(trigdata->tg_event) &&
+		riinfo->check_reusable && !XactReadOnly &&
+		!ExecutorCheckPerms_hook && !object_access_hook && !needs_fmgr_hook;
+
+	/*
+	 * Keep the trigger event until its normal firing time.  Earlier triggers
+	 * or commands run before SET CONSTRAINTS may have removed the parent
+	 * since the UPDATE was queued.
+	 */
+	if (can_cache && ri_fk_check_cache &&
+		TTS_IS_BUFFERTUPLE(trigdata->tg_trigslot) &&
+		slot_is_current_xact_tuple(trigdata->tg_trigslot))
+	{
+		struct RI_FKCheckKey key;
+
+		ri_BuildFKCheckKey(&key, trigdata, trigdata->tg_trigslot);
+		/* This UPDATE superseded the old tuple, even if the key changed. */
+		if (hash_search(ri_fk_check_cache, &key, HASH_REMOVE, NULL) &&
+			ri_KeysEqual(fk_rel, trigdata->tg_trigslot, newslot, riinfo,
+						 RI_KEYS_FK_IMAGE) &&
+			check_generation == ri_fk_check_generation)
+			goto checked;
+	}
+
+	/*
 	 * Fast path: probe the PK unique index directly, bypassing SPI.
 	 *
 	 * For non-partitioned, non-temporal FKs, we can skip the SPI machinery
@@ -449,7 +527,7 @@ RI_FKey_check(TriggerData *trigdata)
 	 */
 	if (ri_fastpath_is_applicable(riinfo) &&
 		ri_FastPathCheck(riinfo, fk_rel, newslot))
-		return PointerGetDatum(NULL);
+		goto checked;
 
 	SPI_connect();
 
@@ -566,6 +644,21 @@ RI_FKey_check(TriggerData *trigdata)
 		elog(ERROR, "SPI_finish failed");
 
 	table_close(pk_rel, RowShareLock);
+
+checked:
+
+	/*
+	 * Cache completed UPDATE checks from either path.  A check skipped under
+	 * SnapshotSelf establishes nothing about the replacement tuple.
+	 */
+	if (can_cache && check_generation == ri_fk_check_generation &&
+		TTS_IS_BUFFERTUPLE(newslot) && slot_is_current_xact_tuple(newslot))
+	{
+		struct RI_FKCheckKey key;
+
+		ri_BuildFKCheckKey(&key, trigdata, newslot);
+		ri_RememberFKCheck(&key);
+	}
 
 	return PointerGetDatum(NULL);
 }
@@ -1504,11 +1597,80 @@ RI_FKey_pk_upd_check_required(Trigger *trigger, Relation pk_rel,
 		return false;
 
 	/* If all old and new key values are equal, no check is needed */
-	if (newslot && ri_KeysEqual(pk_rel, oldslot, newslot, riinfo, true))
+	if (newslot && ri_KeysEqual(pk_rel, oldslot, newslot, riinfo, RI_KEYS_PK_IMAGE))
 		return false;
 
 	/* Else we need to fire the trigger. */
 	return true;
+}
+
+/*
+ * ri_RememberFKCheck -
+ *
+ * Remember a completed check, up to a fixed limit per transaction.
+ */
+static void
+ri_RememberFKCheck(const struct RI_FKCheckKey *key)
+{
+	if (!ri_fk_check_cache)
+	{
+		HASHCTL		ctl;
+
+		ctl.keysize = sizeof(struct RI_FKCheckKey);
+		ctl.entrysize = sizeof(struct RI_FKCheckKey);
+		ctl.hcxt = TopTransactionContext;
+		ri_fk_check_cache = hash_create("RI completed FK checks", 32,
+										&ctl,
+										HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+	}
+
+	if (hash_get_num_entries(ri_fk_check_cache) < RI_MAX_CACHED_FK_CHECKS)
+		hash_search(ri_fk_check_cache, key, HASH_ENTER, NULL);
+}
+
+/*
+ * RI_FKey_invalidate_check_cache -
+ *
+ * Discard completed checks and prevent any check in progress from caching
+ * a result after invalidation.
+ */
+void
+RI_FKey_invalidate_check_cache(void)
+{
+	ri_fk_check_generation++;
+	if (ri_fk_check_cache)
+	{
+		hash_destroy(ri_fk_check_cache);
+		ri_fk_check_cache = NULL;
+	}
+}
+
+/*
+ * ri_FKCheckCacheRelCallback -
+ *
+ * A relcache change can include changes to the FK action triggers.
+ */
+static void
+ri_FKCheckCacheRelCallback(Datum arg, Oid relid)
+{
+	RI_FKey_invalidate_check_cache();
+}
+
+/*
+ * ri_FKCheckCacheSysCallback -
+ *
+ * Permissions or the qualified names used in an SPI query can change
+ * after a successful check.
+ */
+static void
+ri_FKCheckCacheSysCallback(Datum arg, SysCacheIdentifier cacheid,
+						   uint32 hashvalue)
+{
+	/* Database ownership confers membership in pg_database_owner. */
+	if (cacheid == DATABASEOID && hashvalue != 0 && hashvalue != cached_db_hash)
+		return;
+
+	RI_FKey_invalidate_check_cache();
 }
 
 /*
@@ -1597,7 +1759,7 @@ RI_FKey_fk_upd_check_required(Trigger *trigger, Relation fk_rel,
 		return true;
 
 	/* If all old and new key values are equal, no check is needed */
-	if (ri_KeysEqual(fk_rel, oldslot, newslot, riinfo, false))
+	if (ri_KeysEqual(fk_rel, oldslot, newslot, riinfo, RI_KEYS_FK_EQUAL))
 		return false;
 
 	/* Else we need to fire the trigger. */
@@ -2368,6 +2530,38 @@ ri_FetchConstraintInfo(Trigger *trigger, Relation trig_rel, bool rel_is_pk)
 }
 
 /*
+ * Reuse an FK check only if the values can reach an immutable comparison
+ * without a function call or other coercion.
+ */
+static bool
+ri_CheckIsReusable(const RI_ConstraintInfo *riinfo)
+{
+	if (riinfo->hasperiod)
+		return false;
+
+	for (int i = 0; i < riinfo->nkeys; i++)
+	{
+		Oid			pk_type = get_atttype(riinfo->pk_relid, riinfo->pk_attnums[i]);
+		Oid			fk_type = get_atttype(riinfo->fk_relid, riinfo->fk_attnums[i]);
+		Oid			pf_eq = riinfo->pf_eq_oprs[i];
+		Oid			op_left;
+		Oid			op_right;
+
+		op_input_types(pf_eq, &op_left, &op_right);
+
+		/* Generic comparisons can call another type's equality function. */
+		if (op_left == RECORDOID || op_right == RECORDOID ||
+			IsPolymorphicType(op_left) || IsPolymorphicType(op_right) ||
+			!IsBinaryCoercible(pk_type, op_left) ||
+			!IsBinaryCoercible(fk_type, op_right) ||
+			func_volatile(get_opcode(pf_eq)) != PROVOLATILE_IMMUTABLE)
+			return false;
+	}
+
+	return true;
+}
+
+/*
  * Fetch or create the RI_ConstraintInfo struct for an FK constraint.
  */
 static RI_ConstraintInfo *
@@ -2436,6 +2630,8 @@ ri_LoadConstraintInfo(Oid constraintOid)
 							   &riinfo->ndelsetcols,
 							   riinfo->confdelsetcols);
 
+	riinfo->check_reusable = ri_CheckIsReusable(riinfo);
+
 	/*
 	 * For temporal FKs, get the operators and functions we need. We ask the
 	 * opclass of the PK element for these. This all gets cached (as does the
@@ -2497,7 +2693,7 @@ get_ri_constraint_root(Oid constrOid)
 }
 
 /*
- * Callback for pg_constraint, pg_amop and pg_cast inval events
+ * Callback for changes affecting constraint metadata
  *
  * While most syscache callbacks just flush all their entries, pg_constraint
  * gets enough update traffic that it's probably worth being smarter.
@@ -2521,6 +2717,7 @@ InvalidateConstraintCacheCallBack(Datum arg, SysCacheIdentifier cacheid,
 	dlist_mutable_iter iter;
 
 	Assert(ri_constraint_cache != NULL);
+	RI_FKey_invalidate_check_cache();
 
 	/*
 	 * pg_amop changes can affect any constraint's fast-path metadata, and
@@ -2537,8 +2734,9 @@ InvalidateConstraintCacheCallBack(Datum arg, SysCacheIdentifier cacheid,
 	 * Likewise for pg_cast: whether a constraint's FK values are
 	 * binary-coercible to the operator's input type, which decides fast-path
 	 * eligibility, can depend on a binary cast, which may be replaced.
+	 * pg_proc changes can affect the volatility of an FK equality function.
 	 */
-	if (cacheid == CASTSOURCETARGET)
+	if (cacheid == CASTSOURCETARGET || cacheid == PROCOID)
 		hashvalue = 0;
 
 	/*
@@ -3673,7 +3871,21 @@ ri_InitHashTables(void)
 									  RI_INIT_CONSTRAINTHASHSIZE,
 									  &ctl, HASH_ELEM | HASH_BLOBS);
 
-	/* Arrange to flush cache on pg_constraint, pg_amop or pg_cast changes */
+	CacheRegisterRelcacheCallback(ri_FKCheckCacheRelCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(NAMESPACEOID,
+								  ri_FKCheckCacheSysCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(OPEROID,
+								  ri_FKCheckCacheSysCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(TYPEOID,
+								  ri_FKCheckCacheSysCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(AUTHOID,
+								  ri_FKCheckCacheSysCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(AUTHMEMROLEMEM,
+								  ri_FKCheckCacheSysCallback, (Datum) 0);
+	CacheRegisterSyscacheCallback(DATABASEOID,
+								  ri_FKCheckCacheSysCallback, (Datum) 0);
+
+	/* Operator and cast changes can affect which checks are reusable. */
 	CacheRegisterSyscacheCallback(CONSTROID,
 								  InvalidateConstraintCacheCallBack,
 								  (Datum) 0);
@@ -3681,6 +3893,9 @@ ri_InitHashTables(void)
 								  InvalidateConstraintCacheCallBack,
 								  (Datum) 0);
 	CacheRegisterSyscacheCallback(CASTSOURCETARGET,
+								  InvalidateConstraintCacheCallBack,
+								  (Datum) 0);
+	CacheRegisterSyscacheCallback(PROCOID,
 								  InvalidateConstraintCacheCallBack,
 								  (Datum) 0);
 
@@ -3900,11 +4115,11 @@ ri_FreeDeadPlans(void)
  */
 static bool
 ri_KeysEqual(Relation rel, TupleTableSlot *oldslot, TupleTableSlot *newslot,
-			 const RI_ConstraintInfo *riinfo, bool rel_is_pk)
+			 const RI_ConstraintInfo *riinfo, RI_KeyComparison comparison)
 {
 	const int16 *attnums;
 
-	if (rel_is_pk)
+	if (comparison == RI_KEYS_PK_IMAGE)
 		attnums = riinfo->pk_attnums;
 	else
 		attnums = riinfo->fk_attnums;
@@ -3930,15 +4145,13 @@ ri_KeysEqual(Relation rel, TupleTableSlot *oldslot, TupleTableSlot *newslot,
 		if (isnull)
 			return false;
 
-		if (rel_is_pk)
+		if (comparison != RI_KEYS_FK_EQUAL)
 		{
 			/*
-			 * If we are looking at the PK table, then do a bytewise
-			 * comparison.  We must propagate PK changes if the value is
-			 * changed to one that "looks" different but would compare as
-			 * equal using the equality operator.  This only makes a
-			 * difference for ON UPDATE CASCADE, but for consistency we treat
-			 * all changes to the PK the same.
+			 * Use image equality for PK changes, so that ON UPDATE CASCADE
+			 * can propagate a new representation of an equal value.  For a
+			 * cached FK check it ensures the same value will reach the PK
+			 * comparison, regardless of the FK equality operator.
 			 */
 			CompactAttribute *att = TupleDescCompactAttr(oldslot->tts_tupleDescriptor, attnums[i] - 1);
 
@@ -4179,15 +4392,16 @@ RI_FKey_trigger_type(Oid tgfoid)
  * release is the same on the commit and the abort path; isCommit only
  * decides whether we can assert that the stack of executing plans is empty.
  *
- * There is no AtEOSubXact_RI() counterpart.  Nothing here is scoped to a
- * subtransaction: a detached object stays reachable from its dead list
- * whichever subtransaction detached it, and a check using one may be
- * running at an outer level, so releasing at subtransaction end would be
- * unsafe as well as unnecessary.
+ * The completed check cache is also cleared here.  A subtransaction abort
+ * invalidates that cache in AfterTriggerEndSubXact(), but leaves the dead
+ * lists alone, since a check using those objects may be running at an outer
+ * level.
  */
 void
 AtEOXact_RI(bool isCommit)
 {
+	RI_FKey_invalidate_check_cache();
+
 	while (ri_fpmeta_dead_list != NULL)
 	{
 		FastPathMeta *dead = ri_fpmeta_dead_list;
