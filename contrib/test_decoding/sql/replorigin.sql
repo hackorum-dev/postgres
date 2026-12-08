@@ -152,3 +152,27 @@ SELECT pg_replication_origin_session_reset();
 SELECT pg_drop_replication_slot('regression_slot');
 SELECT pg_replication_origin_drop('regress_test_decoding: regression_slot');
 DROP PUBLICATION pub;
+
+-- A transaction can be streamed before its commit record shows that it has
+-- to be skipped because of its origin.  The streamed changes must then be
+-- followed by exactly one stream abort each for the subtransaction and the
+-- transaction.
+CREATE TABLE origin_stream_tbl(id int);
+SELECT 'init' FROM pg_create_logical_replication_slot('regression_slot_stream', 'test_decoding');
+SELECT pg_replication_origin_create('regress_test_decoding: stream');
+BEGIN;
+INSERT INTO origin_stream_tbl SELECT generate_series(1, 2000);
+SAVEPOINT s1;
+INSERT INTO origin_stream_tbl SELECT generate_series(1, 2000);
+RELEASE SAVEPOINT s1;
+SELECT pg_replication_origin_session_setup('regress_test_decoding: stream');
+INSERT INTO origin_stream_tbl VALUES (0);
+COMMIT;
+SELECT pg_replication_origin_session_reset();
+SELECT count(*) FILTER (WHERE data LIKE 'opening a streamed block%') > 0 AS streamed,
+       count(*) FILTER (WHERE data LIKE 'aborting streamed%') AS stream_aborts,
+       count(*) FILTER (WHERE data LIKE 'committing streamed%') AS stream_commits
+  FROM pg_logical_slot_get_changes('regression_slot_stream', NULL, NULL, 'include-xids', '0', 'skip-empty-xacts', '1', 'stream-changes', '1', 'only-local', '1');
+SELECT pg_drop_replication_slot('regression_slot_stream');
+SELECT pg_replication_origin_drop('regress_test_decoding: stream');
+DROP TABLE origin_stream_tbl;
