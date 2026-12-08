@@ -121,6 +121,9 @@
 #include "nodes/nodeFuncs.h"
 
 static TupleTableSlot *ExecProcNodeFirst(PlanState *node);
+
+/* Hook for plugins to learn that a node released its working memory early */
+ExecNodeMemoryReleased_hook_type ExecNodeMemoryReleased_hook = NULL;
 static bool ExecShutdownNode_walker(PlanState *node, void *context);
 
 
