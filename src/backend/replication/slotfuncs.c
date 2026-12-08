@@ -779,25 +779,23 @@ copy_replication_slot(FunctionCallInfo fcinfo, bool logical_slot)
 		TransactionId copy_catalog_xmin;
 		XLogRecPtr	copy_restart_lsn;
 		XLogRecPtr	copy_confirmed_flush;
-		bool		copy_islogical;
-		char	   *copy_name;
+		bool		in_use;
 
-		/* Copy data of source slot again */
-		SpinLockAcquire(&src->mutex);
-		second_slot_contents = *src;
-		SpinLockRelease(&src->mutex);
-
-		copy_effective_xmin = second_slot_contents.effective_xmin;
-		copy_effective_catalog_xmin = second_slot_contents.effective_catalog_xmin;
-
-		copy_xmin = second_slot_contents.data.xmin;
-		copy_catalog_xmin = second_slot_contents.data.catalog_xmin;
-		copy_restart_lsn = second_slot_contents.data.restart_lsn;
-		copy_confirmed_flush = second_slot_contents.data.confirmed_flush;
-
-		/* for existence check */
-		copy_name = NameStr(second_slot_contents.data.name);
-		copy_islogical = SlotIsLogical(&second_slot_contents);
+		/*
+		 * Copy data of source slot again.  We must hold
+		 * ReplicationSlotControlLock while checking in_use and copying the
+		 * slot, so we don't race with a concurrent drop or reuse of the slot
+		 * entry.
+		 */
+		LWLockAcquire(ReplicationSlotControlLock, LW_SHARED);
+		in_use = src->in_use;
+		if (in_use)
+		{
+			SpinLockAcquire(&src->mutex);
+			second_slot_contents = *src;
+			SpinLockRelease(&src->mutex);
+		}
+		LWLockRelease(ReplicationSlotControlLock);
 
 		/*
 		 * Check if the source slot still exists and is valid. We regard it as
@@ -811,14 +809,22 @@ copy_replication_slot(FunctionCallInfo fcinfo, bool logical_slot)
 		 * unless it is a persistent physical slot), we don't need to release
 		 * it here.
 		 */
-		if (!second_slot_contents.in_use ||
-			copy_restart_lsn < src_restart_lsn ||
-			src_islogical != copy_islogical ||
-			strcmp(copy_name, NameStr(*src_name)) != 0)
+		if (!in_use ||
+			second_slot_contents.data.restart_lsn < src_restart_lsn ||
+			src_islogical != SlotIsLogical(&second_slot_contents) ||
+			strcmp(NameStr(second_slot_contents.data.name), NameStr(*src_name)) != 0)
 			ereport(ERROR,
 					(errmsg("could not copy replication slot \"%s\"",
 							NameStr(*src_name)),
 					 errdetail("The source replication slot was modified incompatibly during the copy operation.")));
+
+		copy_effective_xmin = second_slot_contents.effective_xmin;
+		copy_effective_catalog_xmin = second_slot_contents.effective_catalog_xmin;
+
+		copy_xmin = second_slot_contents.data.xmin;
+		copy_catalog_xmin = second_slot_contents.data.catalog_xmin;
+		copy_restart_lsn = second_slot_contents.data.restart_lsn;
+		copy_confirmed_flush = second_slot_contents.data.confirmed_flush;
 
 		/* The source slot must have a consistent snapshot */
 		if (src_islogical && !XLogRecPtrIsValid(copy_confirmed_flush))
