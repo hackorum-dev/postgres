@@ -735,6 +735,17 @@ ResourceOwnerReleaseInternal(ResourceOwner owner,
 	if (phase == RESOURCE_RELEASE_BEFORE_LOCKS)
 	{
 		/*
+		 * Release AIO handles first.  Releasing other resources can wait for
+		 * in-flight IO, whose result memory may already be freed at abort.
+		 */
+		while (!dlist_is_empty(&owner->aio_handles))
+		{
+			dlist_node *node = dlist_head_node(&owner->aio_handles);
+
+			pgaio_io_release_resowner(node, !isCommit);
+		}
+
+		/*
 		 * Release all resources that need to be released before the locks.
 		 *
 		 * During a commit, there shouldn't be any remaining resources ---
@@ -742,13 +753,6 @@ ResourceOwnerReleaseInternal(ResourceOwner owner,
 		 * so issue warnings.  In the abort case, just clean up quietly.
 		 */
 		ResourceOwnerReleaseAll(owner, phase, isCommit);
-
-		while (!dlist_is_empty(&owner->aio_handles))
-		{
-			dlist_node *node = dlist_head_node(&owner->aio_handles);
-
-			pgaio_io_release_resowner(node, !isCommit);
-		}
 	}
 	else if (phase == RESOURCE_RELEASE_LOCKS)
 	{
