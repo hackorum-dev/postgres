@@ -3060,6 +3060,48 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 	}
 
 	/*
+	 * Likewise for a relation laterally referenced by one whose own target or
+	 * restriction clauses are volatile: grouping would evaluate those once
+	 * per group rather than per row.  The reference may be to any base
+	 * relation in rel; as for join clauses, we don't look inside a
+	 * referencing subquery.
+	 */
+	{
+		int			baserelid = -1;
+
+		while ((baserelid = bms_next_member(rel->relids, baserelid)) >= 0)
+		{
+			RelOptInfo *baserel = find_base_rel_ignore_join(root, baserelid);
+			int			refrelid;
+
+			if (baserel == NULL)
+				continue;		/* ignore outer-join relids */
+
+			refrelid = -1;
+			while ((refrelid = bms_next_member(baserel->lateral_referencers,
+											   refrelid)) >= 0)
+			{
+				RelOptInfo *refrel = find_base_rel_ignore_join(root, refrelid);
+				ListCell   *lc2;
+
+				if (refrel == NULL)
+					continue;
+
+				if (contain_volatile_functions((Node *) refrel->reltarget->exprs))
+					return false;
+
+				foreach(lc2, refrel->baserestrictinfo)
+				{
+					RestrictInfo *rinfo = lfirst_node(RestrictInfo, lc2);
+
+					if (contain_volatile_functions((Node *) rinfo))
+						return false;
+				}
+			}
+		}
+	}
+
+	/*
 	 * For now we don't try to support PlaceHolderVars.
 	 */
 	foreach(lc, rel->reltarget->exprs)
