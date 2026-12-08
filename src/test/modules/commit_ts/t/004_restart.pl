@@ -10,7 +10,11 @@ use Test::More;
 
 my $node_primary = PostgreSQL::Test::Cluster->new('primary');
 $node_primary->init(allows_streaming => 1);
-$node_primary->append_conf('postgresql.conf', 'track_commit_timestamp = on');
+$node_primary->append_conf(
+	'postgresql.conf', qq[
+track_commit_timestamp = on
+max_prepared_transactions = 2
+]);
 $node_primary->start;
 
 my ($ret, $stdout, $stderr);
@@ -57,6 +61,64 @@ my $before_restart_ts = $node_primary->safe_psql('postgres',
 ok($before_restart_ts ne '' && $before_restart_ts ne 'null',
 	'commit timestamp recorded');
 
+# Commits with a replication origin but no origin timestamp. Each one inserts
+# its own value, so the xmin of that row is the transaction to check.
+$node_primary->safe_psql(
+	'postgres', qq[
+	CREATE TABLE committs_origin(x integer);
+	SELECT pg_replication_origin_create('test_origin');
+]);
+
+# Plain commit.
+$node_primary->safe_psql(
+	'postgres', qq[
+	SELECT pg_replication_origin_session_setup('test_origin');
+	BEGIN;
+	INSERT INTO committs_origin VALUES (1);
+	COMMIT;
+]);
+
+# COMMIT PREPARED.
+$node_primary->safe_psql(
+	'postgres', qq[
+	BEGIN;
+	INSERT INTO committs_origin VALUES (2);
+	PREPARE TRANSACTION 'test_2pc';
+]);
+$node_primary->safe_psql(
+	'postgres', qq[
+	SELECT pg_replication_origin_session_setup('test_origin');
+	COMMIT PREPARED 'test_2pc';
+]);
+
+# A commit without an origin, then one with an origin in the same session.
+# The second one must not get the first one's commit time.
+$node_primary->safe_psql(
+	'postgres', qq[
+	INSERT INTO committs_origin VALUES (3);
+	SELECT pg_replication_origin_session_setup('test_origin');
+	INSERT INTO committs_origin VALUES (4);
+]);
+
+is( $node_primary->safe_psql(
+		'postgres', qq[
+	SELECT a.ts < b.ts FROM
+	  (SELECT pg_xact_commit_timestamp(xmin) AS ts
+	   FROM committs_origin WHERE x = 3) a,
+	  (SELECT pg_xact_commit_timestamp(xmin) AS ts
+	   FROM committs_origin WHERE x = 4) b]),
+	't',
+	'commit with origin does not get the timestamp of an earlier commit');
+
+my $origin_query = qq[
+	SELECT c.timestamp IS NOT NULL, c.timestamp, c.roident
+	FROM committs_origin, pg_xact_commit_timestamp_origin(xmin) c
+	WHERE x = %d];
+my %before_origin;
+$before_origin{$_} =
+  $node_primary->safe_psql('postgres', sprintf($origin_query, $_))
+  for (1, 2, 4);
+
 $node_primary->stop('immediate');
 $node_primary->start;
 
@@ -64,6 +126,17 @@ my $after_crash_ts = $node_primary->safe_psql('postgres',
 	qq[SELECT pg_xact_commit_timestamp('$xid');]);
 is($after_crash_ts, $before_restart_ts,
 	'timestamps before and after crash are equal');
+
+is($node_primary->safe_psql('postgres', sprintf($origin_query, 1)),
+	$before_origin{1},
+	'commit with origin keeps its timestamp and origin after crash');
+is( $node_primary->safe_psql('postgres', sprintf($origin_query, 2)),
+	$before_origin{2},
+	'COMMIT PREPARED with origin keeps its timestamp and origin after crash');
+is( $node_primary->safe_psql('postgres', sprintf($origin_query, 4)),
+	$before_origin{4},
+	'commit with origin after a commit without origin keeps its timestamp after crash'
+);
 
 $node_primary->stop('fast');
 $node_primary->start;
