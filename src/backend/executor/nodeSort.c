@@ -21,6 +21,8 @@
 #include "miscadmin.h"
 #include "utils/tuplesort.h"
 
+static void ExecSortReleaseMemory(SortState *node);
+
 
 /* ----------------------------------------------------------------
  *		ExecSort
@@ -63,6 +65,13 @@ ExecSort(PlanState *pstate)
 	estate = node->ss.ps.state;
 	dir = estate->es_direction;
 	tuplesortstate = (Tuplesortstate *) node->tuplesortstate;
+
+	/*
+	 * If the sort's memory was released after its last tuple, there is
+	 * nothing more to return.
+	 */
+	if (node->sort_Released)
+		return ExecClearTuple(node->ss.ps.ps_ResultTupleSlot);
 
 	/*
 	 * If first time through, read all tuples from outer plan and pass them to
@@ -194,7 +203,35 @@ ExecSort(PlanState *pstate)
 									  ScanDirectionIsForward(dir),
 									  false, slot, NULL);
 
+	/*
+	 * Without random access nobody can read this output again: a rescan
+	 * re-sorts from scratch (see ExecReScanSort).  So once the last tuple has
+	 * been returned the sorted data is dead, and we can give its memory back
+	 * now instead of at ExecEndSort().
+	 */
+	if (TupIsNull(slot) && !node->randomAccess)
+		ExecSortReleaseMemory(node);
+
 	return slot;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecSortReleaseMemory
+ *
+ *		Free the tuplesort of a sort that has returned all its tuples,
+ *		keeping its statistics for EXPLAIN.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecSortReleaseMemory(SortState *node)
+{
+	Assert(node->tuplesortstate != NULL);
+
+	tuplesort_get_stats((Tuplesortstate *) node->tuplesortstate,
+						&node->released_stats);
+	tuplesort_end((Tuplesortstate *) node->tuplesortstate);
+	node->tuplesortstate = NULL;
+	node->sort_Released = true;
 }
 
 /* ----------------------------------------------------------------
@@ -229,6 +266,7 @@ ExecInitSort(Sort *node, EState *estate, int eflags)
 
 	sortstate->bounded = false;
 	sortstate->sort_Done = false;
+	sortstate->sort_Released = false;
 	sortstate->tuplesortstate = NULL;
 
 	/*
@@ -366,7 +404,9 @@ ExecReScanSort(SortState *node)
 		!node->randomAccess)
 	{
 		node->sort_Done = false;
-		tuplesort_end((Tuplesortstate *) node->tuplesortstate);
+		node->sort_Released = false;
+		if (node->tuplesortstate != NULL)
+			tuplesort_end((Tuplesortstate *) node->tuplesortstate);
 		node->tuplesortstate = NULL;
 
 		/*

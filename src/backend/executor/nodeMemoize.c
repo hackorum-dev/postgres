@@ -1010,7 +1010,9 @@ ExecInitMemoize(Memoize *node, EState *estate, int eflags)
 	ExecAssignExprContext(estate, &mstate->ss.ps);
 
 	outerNode = outerPlan(node);
-	outerPlanState(mstate) = ExecInitNode(outerNode, estate, eflags);
+	/* rescanned on every cache miss */
+	outerPlanState(mstate) = ExecInitNode(outerNode, estate,
+										  eflags | EXEC_FLAG_RESCAN);
 
 	/*
 	 * Initialize return slot and type. No need to initialize projection info
