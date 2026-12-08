@@ -3226,8 +3226,20 @@ ReorderBufferForget(ReorderBuffer *rb, TransactionId xid, XLogRecPtr lsn)
 	if (txn == NULL)
 		return;
 
-	/* this transaction mustn't be streamed */
-	Assert(!rbtxn_is_streamed(txn));
+	/*
+	 * The transaction may already have been streamed: the origin of its
+	 * commit record, which can make us skip it, is only known now.  For
+	 * streamed transactions notify the remote node about the abort, so that
+	 * it discards what it has received.  We have no abort time to report;
+	 * txn->abort_time stays 0.
+	 *
+	 * Don't do this for a prepared transaction.  If its PREPARE was sent,
+	 * stream prepare already closed the stream and the downstream discarded
+	 * what it had spooled, so a stream abort would make it discard that a
+	 * second time.
+	 */
+	if (rbtxn_is_streamed(txn) && !rbtxn_is_prepared(rbtxn_get_toptxn(txn)))
+		rb->stream_abort(rb, txn, lsn);
 
 	/* cosmetic... */
 	txn->final_lsn = lsn;
