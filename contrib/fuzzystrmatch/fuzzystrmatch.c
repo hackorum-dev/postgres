@@ -167,6 +167,11 @@ levenshtein_with_costs(PG_FUNCTION_ARGS)
 	int			s_bytes,
 				t_bytes;
 
+	if (ins_c < 0 || del_c < 0 || sub_c < 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("costs must not be negative")));
+
 	/* Extract a pointer to the actual character data */
 	s_data = VARDATA_ANY(src);
 	t_data = VARDATA_ANY(dst);
@@ -216,6 +221,11 @@ levenshtein_less_equal_with_costs(PG_FUNCTION_ARGS)
 	const char *t_data;
 	int			s_bytes,
 				t_bytes;
+
+	if (ins_c < 0 || del_c < 0 || sub_c < 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("costs must not be negative")));
 
 	/* Extract a pointer to the actual character data */
 	s_data = VARDATA_ANY(src);
