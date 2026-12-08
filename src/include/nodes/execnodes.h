@@ -2358,6 +2358,7 @@ typedef struct SortState
 	int64		bound_Done;		/* value of bound we did the sort with */
 	void	   *tuplesortstate; /* private state of tuplesort.c */
 	bool		sort_Released;	/* memory released after the last tuple? */
+	bool		sort_RunsOnce;	/* not to be rescanned, rewound or read back */
 	TuplesortInstrumentation released_stats;	/* stats saved at release */
 	bool		am_worker;		/* are we a worker? */
 	bool		datumSort;		/* Datum sort instead of tuple sort? */

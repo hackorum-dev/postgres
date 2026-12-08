@@ -877,6 +877,9 @@ ExecHashJoinReleaseMemory(HashJoinState *node)
 	node->hj_HashTable = NULL;
 	node->hj_JoinState = HJ_BUILD_HASHTABLE;
 	node->hj_Released = true;
+
+	if (ExecNodeMemoryReleased_hook)
+		(*ExecNodeMemoryReleased_hook) (&hashNode->ps);
 }
 
 /* ----------------------------------------------------------------
