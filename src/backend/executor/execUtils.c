@@ -205,10 +205,11 @@ FreeExecutorState(EState *estate)
 	while (estate->es_exprcontexts)
 	{
 		/*
-		 * XXX: seems there ought to be a faster way to implement this than
-		 * repeated list_delete(), no?
+		 * Free the most recently created ExprContext first.  It is the last
+		 * list element, so FreeExprContext can remove it without moving the
+		 * rest of the list.
 		 */
-		FreeExprContext((ExprContext *) linitial(estate->es_exprcontexts),
+		FreeExprContext((ExprContext *) llast(estate->es_exprcontexts),
 						true);
 		/* FreeExprContext removed the list link for us */
 	}
@@ -285,10 +286,12 @@ CreateExprContextInternal(EState *estate, Size minContextSize,
 
 	/*
 	 * Link the ExprContext into the EState to ensure it is shut down when the
-	 * EState is freed.  Because we use lcons(), shutdowns will occur in
-	 * reverse order of creation, which may not be essential but can't hurt.
+	 * EState is freed.  FreeExecutorState() frees them from the end of the
+	 * list, so shutdowns will occur in reverse order of creation, which may
+	 * not be essential but can't hurt.  Using lappend() here, rather than
+	 * lcons(), avoids moving the whole list for each new ExprContext.
 	 */
-	estate->es_exprcontexts = lcons(econtext, estate->es_exprcontexts);
+	estate->es_exprcontexts = lappend(estate->es_exprcontexts, econtext);
 
 	MemoryContextSwitchTo(oldcontext);
 
@@ -429,8 +432,14 @@ FreeExprContext(ExprContext *econtext, bool isCommit)
 	/* Unlink self from owning EState, if any */
 	estate = econtext->ecxt_estate;
 	if (estate)
-		estate->es_exprcontexts = list_delete_ptr(estate->es_exprcontexts,
-												  econtext);
+	{
+		/* The newest ExprContext is usually freed first; remove it cheaply */
+		if (llast(estate->es_exprcontexts) == econtext)
+			estate->es_exprcontexts = list_delete_last(estate->es_exprcontexts);
+		else
+			estate->es_exprcontexts = list_delete_ptr(estate->es_exprcontexts,
+													  econtext);
+	}
 	/* And delete the ExprContext node */
 	pfree(econtext);
 }
