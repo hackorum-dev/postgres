@@ -108,6 +108,14 @@ extern PGDLLIMPORT ExecutorFinish_hook_type ExecutorFinish_hook;
 typedef void (*ExecutorEnd_hook_type) (QueryDesc *queryDesc);
 extern PGDLLIMPORT ExecutorEnd_hook_type ExecutorEnd_hook;
 
+/*
+ * Called when a node that runs only once (initialized without REWIND,
+ * BACKWARD, MARK or RESCAN) has released its working memory before the end
+ * of the query: the memory will not be needed again by that node.
+ */
+typedef void (*ExecNodeMemoryReleased_hook_type) (PlanState *node);
+extern PGDLLIMPORT ExecNodeMemoryReleased_hook_type ExecNodeMemoryReleased_hook;
+
 /* Hook for plugins to get control in ExecCheckPermissions() */
 typedef bool (*ExecutorCheckPerms_hook_type) (List *rangeTable,
 											  List *rtePermInfos,
