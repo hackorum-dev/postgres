@@ -712,7 +712,10 @@ DecodeCommit(LogicalDecodingContext *ctx, XLogRecordBuffer *buf,
 	if (parsed->xinfo & XACT_XINFO_HAS_ORIGIN)
 	{
 		origin_lsn = parsed->origin_lsn;
-		commit_time = parsed->origin_timestamp;
+
+		/* Older servers wrote a zero when no remote time was set */
+		if (parsed->origin_timestamp != 0)
+			commit_time = parsed->origin_timestamp;
 	}
 
 	SnapBuildCommitTxn(ctx->snapshot_builder, buf->origptr, xid,
@@ -883,7 +886,10 @@ DecodeAbort(LogicalDecodingContext *ctx, XLogRecordBuffer *buf,
 	if (parsed->xinfo & XACT_XINFO_HAS_ORIGIN)
 	{
 		origin_lsn = parsed->origin_lsn;
-		abort_time = parsed->origin_timestamp;
+
+		/* Older servers wrote a zero when no remote time was set */
+		if (parsed->origin_timestamp != 0)
+			abort_time = parsed->origin_timestamp;
 	}
 
 	/*
