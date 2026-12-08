@@ -845,6 +845,28 @@ spg_box_quad_leaf_consistent(PG_FUNCTION_ARGS)
 
 		/* Recheck is necessary when computing distance to polygon */
 		out->recheckDistances = distfnoid == F_DIST_POLYP;
+
+		/*
+		 * Without a recheck the leaf key is the indexed box, so its distance
+		 * must be exact.  With a NaN in the box or the point, the distance
+		 * above is 0, which is only a lower bound, so ask the operator.
+		 */
+		if (!out->recheckDistances)
+		{
+			BOX		   *leafbox = DatumGetBoxP(leaf);
+
+			for (i = 0; i < in->norderbys; i++)
+			{
+				Point	   *pt = DatumGetPointP(in->orderbys[i].sk_argument);
+
+				if (isnan(pt->x) || isnan(pt->y) ||
+					isnan(leafbox->low.x) || isnan(leafbox->low.y) ||
+					isnan(leafbox->high.x) || isnan(leafbox->high.y))
+					out->distances[i] =
+						DatumGetFloat8(DirectFunctionCall2(dist_bp, leaf,
+														   PointPGetDatum(pt)));
+			}
+		}
 	}
 
 	PG_RETURN_BOOL(flag);
