@@ -345,7 +345,8 @@ PostgreSQL documentation
        otherwise an error is reported.  The order of the multiple replication
        slot name switches must match the order of database switches.  If this
        option is not specified, the subscription name is assigned to the
-       replication slot name. This option cannot be used together with
+       replication slot name. The replication slot name cannot be
+       <literal>none</literal>. This option cannot be used together with
        <option>--all</option>.
       </para>
      </listitem>

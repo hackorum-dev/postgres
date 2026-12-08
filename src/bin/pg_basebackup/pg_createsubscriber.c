@@ -106,6 +106,7 @@ static char *get_sub_conninfo(const struct CreateSubscriberOptions *opt);
 static char *get_exec_path(const char *argv0, const char *progname);
 static void check_data_directory(const char *datadir);
 static char *concat_conninfo_dbname(const char *conninfo, const char *dbname);
+static void check_replication_slot_name(const char *slotname, bool is_subname);
 static struct LogicalRepInfo *store_pub_sub_info(const struct CreateSubscriberOptions *opt,
 												 const char *pub_base_conninfo,
 												 const char *sub_base_conninfo);
@@ -504,6 +505,51 @@ concat_conninfo_dbname(const char *conninfo, const char *dbname)
 }
 
 /*
+ * Check that the replication slot name can be used for a subscription: the
+ * rules of ReplicationSlotValidateName(), and not "none", since
+ * slot_name = 'none' means no slot in CREATE SUBSCRIPTION.  If is_subname is
+ * true, the name is the subscription name used as the default slot name.
+ */
+static void
+check_replication_slot_name(const char *slotname, bool is_subname)
+{
+	const char *cp;
+	const char *hint;
+
+	for (cp = slotname; *cp; cp++)
+	{
+		if (!((*cp >= 'a' && *cp <= 'z') ||
+			  (*cp >= '0' && *cp <= '9') ||
+			  *cp == '_'))
+			break;
+	}
+
+	hint = _("Specify a different replication slot name with --replication-slot.");
+	if (slotname[0] == '\0')
+		pg_log_error("replication slot name \"%s\" is too short", slotname);
+	else if (strlen(slotname) >= NAMEDATALEN)
+		pg_log_error("replication slot name \"%s\" is too long", slotname);
+	else if (*cp != '\0')
+	{
+		pg_log_error("replication slot name \"%s\" contains invalid character",
+					 slotname);
+		hint = _("Replication slot names may only contain lower case letters, numbers, and the underscore character.");
+	}
+	else if (strcmp(slotname, "pg_conflict_detection") == 0)
+		pg_log_error("replication slot name \"%s\" is reserved", slotname);
+	else if (strcmp(slotname, "none") == 0)
+		pg_log_error("replication slot name \"%s\" cannot be used for a subscription",
+					 slotname);
+	else
+		return;
+
+	if (is_subname)
+		pg_log_error_detail("The subscription name is used as the replication slot name when --replication-slot is not specified.");
+	pg_log_error_hint("%s", hint);
+	exit(1);
+}
+
+/*
  * Store publication and subscription information.
  *
  * If publication, replication slot and subscription names were specified,
@@ -555,6 +601,21 @@ store_pub_sub_info(const struct CreateSubscriberOptions *opt,
 			dbinfo[i].subname = subcell->val;
 		else
 			dbinfo[i].subname = NULL;
+
+		/*
+		 * Check the names now, so that a bad one is reported before any
+		 * changes are made, also with --dry-run.
+		 */
+		if (dbinfo[i].subname && dbinfo[i].subname[0] == '\0')
+		{
+			pg_log_error("subscription name cannot be empty");
+			exit(1);
+		}
+		if (dbinfo[i].replslotname)
+			check_replication_slot_name(dbinfo[i].replslotname, false);
+		else if (dbinfo[i].subname)
+			check_replication_slot_name(dbinfo[i].subname, true);
+
 		/* Other fields will be filled later */
 
 		pg_log_debug("publisher(%d): publication: %s ; replication slot: %s ; connection string: %s", i,
