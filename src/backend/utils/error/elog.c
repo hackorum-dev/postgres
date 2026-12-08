@@ -203,6 +203,8 @@ static void log_line_prefix(StringInfo buf, ErrorData *edata);
 static void send_message_to_server_log(ErrorData *edata);
 static void send_message_to_frontend(ErrorData *edata);
 static void append_with_tabs(StringInfo buf, const char *str);
+static void append_host_port(StringInfo buf, const char *host,
+							 const char *port, int padding);
 
 
 /*
@@ -3277,6 +3279,43 @@ process_log_prefix_padding(const char *p, int *ppadding)
 }
 
 /*
+ * Append a host for the %h, %H, %r and %R escapes, followed by "(port)" when
+ * port is set.  Host and port are padded as a single string.
+ */
+static void
+append_host_port(StringInfo buf, const char *host, const char *port,
+				 int padding)
+{
+	char	   *hostport;
+
+	if (host == NULL)
+	{
+		if (padding != 0)
+			appendStringInfoSpaces(buf, padding > 0 ? padding : -padding);
+		return;
+	}
+
+	if (port == NULL || port[0] == '\0')
+	{
+		if (padding != 0)
+			appendStringInfo(buf, "%*s", padding, host);
+		else
+			appendStringInfoString(buf, host);
+		return;
+	}
+
+	if (padding == 0)
+	{
+		appendStringInfo(buf, "%s(%s)", host, port);
+		return;
+	}
+
+	hostport = psprintf("%s(%s)", host, port);
+	appendStringInfo(buf, "%*s", padding, hostport);
+	pfree(hostport);
+}
+
+/*
  * Format log status information using Log_line_prefix.
  */
 static void
@@ -3568,54 +3607,26 @@ log_status_format(StringInfo buf, const char *format, ErrorData *edata)
 				}
 				break;
 			case 'r':
-				if (MyProcPort && MyProcPort->remote_host)
-				{
-					if (padding != 0)
-					{
-						if (MyProcPort->remote_port && MyProcPort->remote_port[0] != '\0')
-						{
-							/*
-							 * This option is slightly special as the port
-							 * number may be appended onto the end. Here we
-							 * need to build 1 string which contains the
-							 * remote_host and optionally the remote_port (if
-							 * set) so we can properly align the string.
-							 */
-
-							char	   *hostport;
-
-							hostport = psprintf("%s(%s)", MyProcPort->remote_host, MyProcPort->remote_port);
-							appendStringInfo(buf, "%*s", padding, hostport);
-							pfree(hostport);
-						}
-						else
-							appendStringInfo(buf, "%*s", padding, MyProcPort->remote_host);
-					}
-					else
-					{
-						/* padding is 0, so we don't need a temp buffer */
-						appendStringInfoString(buf, MyProcPort->remote_host);
-						if (MyProcPort->remote_port &&
-							MyProcPort->remote_port[0] != '\0')
-							appendStringInfo(buf, "(%s)",
-											 MyProcPort->remote_port);
-					}
-				}
-				else if (padding != 0)
-					appendStringInfoSpaces(buf,
-										   padding > 0 ? padding : -padding);
+				append_host_port(buf,
+								 MyProcPort ? MyProcPort->remote_host : NULL,
+								 MyProcPort ? MyProcPort->remote_port : NULL,
+								 padding);
 				break;
 			case 'h':
-				if (MyProcPort && MyProcPort->remote_host)
-				{
-					if (padding != 0)
-						appendStringInfo(buf, "%*s", padding, MyProcPort->remote_host);
-					else
-						appendStringInfoString(buf, MyProcPort->remote_host);
-				}
-				else if (padding != 0)
-					appendStringInfoSpaces(buf,
-										   padding > 0 ? padding : -padding);
+				append_host_port(buf,
+								 MyProcPort ? MyProcPort->remote_host : NULL,
+								 NULL, padding);
+				break;
+			case 'H':
+				append_host_port(buf,
+								 MyProcPort ? MyProcPort->proxy_host : NULL,
+								 NULL, padding);
+				break;
+			case 'R':
+				append_host_port(buf,
+								 MyProcPort ? MyProcPort->proxy_host : NULL,
+								 MyProcPort ? MyProcPort->proxy_port : NULL,
+								 padding);
 				break;
 			case 'q':
 				/* in postmaster and friends, stop if %q is seen */
