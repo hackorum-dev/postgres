@@ -193,6 +193,7 @@
 /* Returns true if doing null-fill on inner relation */
 #define HJ_FILL_INNER(hjstate)	((hjstate)->hj_NullOuterTupleSlot != NULL)
 
+static void ExecHashJoinReleaseMemory(HashJoinState *node);
 static TupleTableSlot *ExecHashJoinOuterGetTuple(PlanState *outerNode,
 												 HashJoinState *hjstate,
 												 uint32 *hashvalue,
@@ -817,11 +818,65 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 static TupleTableSlot *			/* return: a tuple or NULL */
 ExecHashJoin(PlanState *pstate)
 {
+	HashJoinState *node = castNode(HashJoinState, pstate);
+	TupleTableSlot *slot;
+
+	/* the hash table was released after the last tuple: nothing more */
+	if (node->hj_Released)
+		return NULL;
+
 	/*
 	 * On sufficiently smart compilers this should be inlined with the
 	 * parallel-aware branches removed.
 	 */
-	return ExecHashJoinImpl(pstate, false);
+	slot = ExecHashJoinImpl(pstate, false);
+
+	/*
+	 * Once the join has returned its last tuple, and it runs only once, the
+	 * hash table is dead: give its memory back now instead of at
+	 * ExecEndHashJoin().
+	 */
+	if (TupIsNull(slot) && node->hj_CanRelease && node->hj_HashTable != NULL)
+		ExecHashJoinReleaseMemory(node);
+
+	return slot;
+}
+
+/*
+ * Free the hash table of a join that has returned all its tuples, keeping its
+ * statistics for EXPLAIN (this mirrors the destroy branch of
+ * ExecReScanHashJoin).
+ */
+static void
+ExecHashJoinReleaseMemory(HashJoinState *node)
+{
+	HashState  *hashNode = castNode(HashState, innerPlanState(node));
+
+	Assert(hashNode->hashtable == node->hj_HashTable);
+
+	/* lives in the hash table's memory context */
+	if (node->hj_NullOuterTupleStore)
+	{
+		tuplestore_end(node->hj_NullOuterTupleStore);
+		node->hj_NullOuterTupleStore = NULL;
+	}
+
+	if (hashNode->ps.instrument && !hashNode->hinstrument)
+		hashNode->hinstrument = palloc0_object(HashInstrumentation);
+	if (hashNode->hinstrument)
+		ExecHashAccumInstrumentation(hashNode->hinstrument, hashNode->hashtable);
+
+	if (hashNode->null_tuple_store)
+	{
+		tuplestore_end(hashNode->null_tuple_store);
+		hashNode->null_tuple_store = NULL;
+	}
+
+	hashNode->hashtable = NULL;
+	ExecHashTableDestroy(node->hj_HashTable);
+	node->hj_HashTable = NULL;
+	node->hj_JoinState = HJ_BUILD_HASHTABLE;
+	node->hj_Released = true;
 }
 
 /* ----------------------------------------------------------------
@@ -1053,6 +1108,8 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 	 * initialize hash-specific info
 	 */
 	hjstate->hj_HashTable = NULL;
+	hjstate->hj_CanRelease = ExecNodeRunsOnce(eflags);
+	hjstate->hj_Released = false;
 	hjstate->hj_NullOuterTupleStore = NULL;
 	hjstate->hj_FirstOuterTupleSlot = NULL;
 
@@ -1678,6 +1735,21 @@ ExecReScanHashJoin(HashJoinState *node)
 	{
 		tuplestore_end(node->hj_NullOuterTupleStore);
 		node->hj_NullOuterTupleStore = NULL;
+	}
+
+	/*
+	 * Only a node that runs once (no EXEC_FLAG_RESCAN) releases its hash
+	 * table early, so this should not happen.  But if some caller rescans us
+	 * without having said so, rebuild the table from a fresh scan of the inner
+	 * side, and keep it from now on, rather than return wrong results.
+	 */
+	if (node->hj_Released)
+	{
+		node->hj_Released = false;
+		node->hj_CanRelease = false;
+		node->hj_JoinState = HJ_BUILD_HASHTABLE;
+		if (innerPlan->chgParam == NULL)
+			ExecReScan(innerPlan);
 	}
 
 	/*

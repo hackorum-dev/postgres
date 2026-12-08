@@ -272,7 +272,9 @@ ExecInitNestLoop(NestLoop *node, EState *estate, int eflags)
 		eflags |= EXEC_FLAG_REWIND;
 	else
 		eflags &= ~EXEC_FLAG_REWIND;
-	innerPlanState(nlstate) = ExecInitNode(innerPlan(node), estate, eflags);
+	/* the inner side is rescanned for every outer tuple */
+	innerPlanState(nlstate) = ExecInitNode(innerPlan(node), estate,
+										   eflags | EXEC_FLAG_RESCAN);
 
 	/*
 	 * Initialize result slot, type and projection.

@@ -3104,15 +3104,19 @@ show_sort_info(SortState *sortstate, ExplainState *es)
 	if (!es->analyze)
 		return;
 
-	if (sortstate->sort_Done && sortstate->tuplesortstate != NULL)
+	if (sortstate->sort_Done &&
+		(sortstate->tuplesortstate != NULL || sortstate->sort_Released))
 	{
-		Tuplesortstate *state = (Tuplesortstate *) sortstate->tuplesortstate;
 		TuplesortInstrumentation stats;
 		const char *sortMethod;
 		const char *spaceType;
 		int64		spaceUsed;
 
-		tuplesort_get_stats(state, &stats);
+		if (sortstate->sort_Released)
+			stats = sortstate->released_stats;
+		else
+			tuplesort_get_stats((Tuplesortstate *) sortstate->tuplesortstate,
+								&stats);
 		sortMethod = tuplesort_method_name(stats.sortMethod);
 		spaceType = tuplesort_space_type_name(stats.spaceType);
 		spaceUsed = stats.spaceUsed;

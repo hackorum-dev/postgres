@@ -418,6 +418,7 @@ static void initialize_hash_entry(AggState *aggstate,
 								  TupleHashTable hashtable,
 								  TupleHashEntry entry);
 static void lookup_hash_entries(AggState *aggstate);
+static void agg_release_hash_memory(AggState *aggstate);
 static TupleTableSlot *agg_retrieve_direct(AggState *aggstate);
 static void agg_fill_hash_table(AggState *aggstate);
 static bool agg_refill_hash_table(AggState *aggstate);
@@ -2284,7 +2285,36 @@ ExecAgg(PlanState *pstate)
 			return result;
 	}
 
+	/*
+	 * A hashed aggregate that has returned its last group, and runs only
+	 * once, has dead hash tables: give their memory back now instead of at
+	 * ExecEndAgg().
+	 */
+	if (node->aggstrategy == AGG_HASHED && node->agg_CanRelease &&
+		!node->agg_Released && node->agg_done)
+		agg_release_hash_memory(node);
+
 	return NULL;
+}
+
+/*
+ * Free the hash tables (and spill state) of a hashed aggregate that has
+ * returned all its groups.  The statistics EXPLAIN shows are kept in the
+ * AggState already.  ExecReScanAgg rebuilds the tables if needed.
+ */
+static void
+agg_release_hash_memory(AggState *aggstate)
+{
+	int			setno;
+
+	hashagg_reset_spill_state(aggstate);
+	ReScanExprContext(aggstate->hashcontext);
+	for (setno = 0; setno < aggstate->num_hashes; setno++)
+		aggstate->perhash[setno].hashtable = NULL;
+	MemoryContextReset(aggstate->hash_tuplescxt);
+	MemoryContextReset(aggstate->hash_metacxt);
+	aggstate->table_filled = false;
+	aggstate->agg_Released = true;
 }
 
 /*
@@ -3340,6 +3370,8 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	aggstate->curpertrans = NULL;
 	aggstate->input_done = false;
 	aggstate->agg_done = false;
+	aggstate->agg_CanRelease = ExecNodeRunsOnce(eflags);
+	aggstate->agg_Released = false;
 	aggstate->pergroups = NULL;
 	aggstate->grp_firstTuple = NULL;
 	aggstate->sort_in = NULL;
@@ -4496,6 +4528,14 @@ ExecReScanAgg(AggState *node)
 
 	node->agg_done = false;
 
+	/*
+	 * Only a node that runs once (no EXEC_FLAG_RESCAN) releases its hash
+	 * tables early, so this should not happen; if some caller rescans us
+	 * without having said so, rebuild them below and keep them from now on.
+	 */
+	if (node->agg_Released)
+		node->agg_CanRelease = false;
+
 	if (node->aggstrategy == AGG_HASHED)
 	{
 		/*
@@ -4504,7 +4544,7 @@ ExecReScanAgg(AggState *node)
 		 * chgParam is not NULL then it will be re-scanned by ExecProcNode,
 		 * else no reason to re-scan it at all.
 		 */
-		if (!node->table_filled)
+		if (!node->table_filled && !node->agg_Released)
 			return;
 
 		/*
@@ -4514,7 +4554,8 @@ ExecReScanAgg(AggState *node)
 		 * we can just rescan the existing hash table; no need to build it
 		 * again.
 		 */
-		if (outerPlan->chgParam == NULL && !node->hash_ever_spilled &&
+		if (!node->agg_Released && outerPlan->chgParam == NULL &&
+			!node->hash_ever_spilled &&
 			!bms_overlap(node->ss.ps.chgParam, aggnode->aggParams))
 		{
 			ResetTupleHashIterator(node->perhash[0].hashtable,
@@ -4581,6 +4622,7 @@ ExecReScanAgg(AggState *node)
 		/* Rebuild empty hash table(s) */
 		build_hash_tables(node);
 		node->table_filled = false;
+		node->agg_Released = false;
 		/* iterator will be reset when the table is filled */
 
 		hashagg_recompile_expressions(node, false, false);
