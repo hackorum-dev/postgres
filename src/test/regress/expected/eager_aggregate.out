@@ -486,6 +486,29 @@ GROUP BY t1.a ORDER BY t1.a;
                      ->  Seq Scan on eager_agg_t1 t1
 (10 rows)
 
+-- Ensure eager aggregation is not applied when a laterally-referenced
+-- relation contains volatile functions
+SET enable_memoize TO off;
+EXPLAIN (COSTS OFF)
+SELECT t2.b, count(*)
+  FROM eager_agg_t2 t2,
+       LATERAL (SELECT t2.b + random() AS r OFFSET 0) s
+  WHERE s.r < 0.5
+GROUP BY t2.b ORDER BY t2.b;
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ Sort
+   Sort Key: t2.b
+   ->  HashAggregate
+         Group Key: t2.b
+         ->  Nested Loop
+               ->  Seq Scan on eager_agg_t2 t2
+               ->  Subquery Scan on s
+                     Filter: (s.r < '0.5'::double precision)
+                     ->  Result
+(9 rows)
+
+RESET enable_memoize;
 -- Eager aggregation must not push a partial aggregate onto the inner side of a
 -- SEMI or ANTI join
 EXPLAIN (VERBOSE, COSTS OFF)

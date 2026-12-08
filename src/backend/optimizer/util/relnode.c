@@ -3060,6 +3060,44 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 	}
 
 	/*
+	 * Likewise for a relation laterally referenced by one containing volatile
+	 * functions: grouping reduces the row count, so the lateral relation
+	 * would be evaluated once per group rather than per row.  Such a
+	 * dependency need not appear in rel->joininfo.
+	 */
+	if (!bms_is_empty(rel->lateral_referencers))
+	{
+		int			refrelid = -1;
+
+		while ((refrelid = bms_next_member(rel->lateral_referencers,
+										   refrelid)) >= 0)
+		{
+			RelOptInfo *refrel = find_base_rel_ignore_join(root, refrelid);
+			RangeTblEntry *rte;
+			ListCell   *lc2;
+
+			if (refrel == NULL)
+				continue;		/* ignore join relids */
+
+			if (contain_volatile_functions((Node *) refrel->reltarget->exprs))
+				return false;
+
+			foreach(lc2, refrel->baserestrictinfo)
+			{
+				RestrictInfo *rinfo = lfirst_node(RestrictInfo, lc2);
+
+				if (contain_volatile_functions((Node *) rinfo))
+					return false;
+			}
+
+			rte = root->simple_rte_array[refrelid];
+			if (rte->rtekind == RTE_SUBQUERY &&
+				contain_volatile_functions((Node *) rte->subquery))
+				return false;
+		}
+	}
+
+	/*
 	 * For now we don't try to support PlaceHolderVars.
 	 */
 	foreach(lc, rel->reltarget->exprs)
