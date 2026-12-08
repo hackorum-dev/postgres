@@ -258,7 +258,9 @@ ExecInitRecursiveUnion(RecursiveUnion *node, EState *estate, int eflags)
 	 * initialize child nodes
 	 */
 	outerPlanState(rustate) = ExecInitNode(outerPlan(node), estate, eflags);
-	innerPlanState(rustate) = ExecInitNode(innerPlan(node), estate, eflags);
+	/* the recursive term is rescanned for every iteration */
+	innerPlanState(rustate) = ExecInitNode(innerPlan(node), estate,
+										   eflags | EXEC_FLAG_RESCAN);
 
 	/*
 	 * If hashing, precompute fmgr lookup data for inner loop, and create the

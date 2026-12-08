@@ -2259,6 +2259,8 @@ typedef struct HashJoinState
 	bool		hj_KeepNullTuples;
 	bool		hj_MatchedOuter;
 	bool		hj_OuterNotEmpty;
+	bool		hj_CanRelease;	/* may free the hash table when done? */
+	bool		hj_Released;	/* hash table freed after the last tuple */
 } HashJoinState;
 
 
@@ -2355,6 +2357,8 @@ typedef struct SortState
 	bool		bounded_Done;	/* value of bounded we did the sort with */
 	int64		bound_Done;		/* value of bound we did the sort with */
 	void	   *tuplesortstate; /* private state of tuplesort.c */
+	bool		sort_Released;	/* memory released after the last tuple? */
+	TuplesortInstrumentation released_stats;	/* stats saved at release */
 	bool		am_worker;		/* are we a worker? */
 	bool		datumSort;		/* Datum sort instead of tuple sort? */
 	SharedSortInfo *shared_info;	/* one entry per worker */
@@ -2464,6 +2468,8 @@ typedef struct AggState
 	HeapTuple	grp_firstTuple; /* copy of first tuple of current group */
 	/* these fields are used in AGG_HASHED and AGG_MIXED modes: */
 	bool		table_filled;	/* hash table filled yet? */
+	bool		agg_CanRelease;	/* may free hash tables when done? */
+	bool		agg_Released;	/* hash tables freed after the last group */
 	int			num_hashes;
 	MemoryContext hash_metacxt; /* memory for hash table bucket array */
 	MemoryContext hash_tuplescxt;	/* memory for hash table tuples */
