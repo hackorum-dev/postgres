@@ -176,3 +176,84 @@ SELECT count(*) FILTER (WHERE data LIKE 'opening a streamed block%') > 0 AS stre
 SELECT pg_drop_replication_slot('regression_slot_stream');
 SELECT pg_replication_origin_drop('regress_test_decoding: stream');
 DROP TABLE origin_stream_tbl;
+
+-- COMMIT PREPARED and ROLLBACK PREPARED must follow the origin of the
+-- PREPARE, not their own: they are output if and only if the PREPARE is.
+CREATE TABLE origin_2pc_tbl(id int);
+SELECT 'init' FROM pg_create_logical_replication_slot('regression_slot_2pc', 'test_decoding', false, true);
+SELECT pg_replication_origin_create('regress_test_decoding: 2pc');
+-- PREPARE filtered out, COMMIT PREPARED without origin: nothing is output.
+SELECT pg_replication_origin_session_setup('regress_test_decoding: 2pc');
+BEGIN;
+INSERT INTO origin_2pc_tbl VALUES (1);
+PREPARE TRANSACTION 'origin_2pc_1';
+SELECT pg_replication_origin_session_reset();
+COMMIT PREPARED 'origin_2pc_1';
+-- PREPARE filtered out, ROLLBACK PREPARED without origin: nothing is output.
+SELECT pg_replication_origin_session_setup('regress_test_decoding: 2pc');
+BEGIN;
+INSERT INTO origin_2pc_tbl VALUES (2);
+PREPARE TRANSACTION 'origin_2pc_2';
+SELECT pg_replication_origin_session_reset();
+ROLLBACK PREPARED 'origin_2pc_2';
+-- PREPARE output, COMMIT PREPARED with origin: COMMIT PREPARED is output.
+BEGIN;
+INSERT INTO origin_2pc_tbl VALUES (3);
+PREPARE TRANSACTION 'origin_2pc_3';
+SELECT pg_replication_origin_session_setup('regress_test_decoding: 2pc');
+COMMIT PREPARED 'origin_2pc_3';
+SELECT pg_replication_origin_session_reset();
+-- PREPARE output, ROLLBACK PREPARED with origin: ROLLBACK PREPARED is output.
+BEGIN;
+INSERT INTO origin_2pc_tbl VALUES (4);
+PREPARE TRANSACTION 'origin_2pc_4';
+SELECT pg_replication_origin_session_setup('regress_test_decoding: 2pc');
+ROLLBACK PREPARED 'origin_2pc_4';
+SELECT pg_replication_origin_session_reset();
+SELECT data FROM pg_logical_slot_get_changes('regression_slot_2pc', NULL, NULL, 'include-xids', '0', 'skip-empty-xacts', '1', 'only-local', '1');
+-- A streamed transaction whose PREPARE is filtered out gets a stream abort
+-- when the PREPARE is decoded, and nothing at COMMIT PREPARED.
+BEGIN;
+INSERT INTO origin_2pc_tbl SELECT generate_series(1, 4000);
+SELECT pg_replication_origin_session_setup('regress_test_decoding: 2pc');
+INSERT INTO origin_2pc_tbl VALUES (0);
+PREPARE TRANSACTION 'origin_2pc_5';
+SELECT pg_replication_origin_session_reset();
+SELECT count(*) FILTER (WHERE data LIKE 'opening a streamed block%') > 0 AS streamed,
+       count(*) FILTER (WHERE data LIKE 'aborting streamed%') AS stream_aborts,
+       count(*) FILTER (WHERE data LIKE 'preparing streamed%') AS stream_prepares,
+       count(*) FILTER (WHERE data LIKE 'COMMIT PREPARED%') AS commit_prepared
+  FROM pg_logical_slot_get_changes('regression_slot_2pc', NULL, NULL, 'include-xids', '0', 'skip-empty-xacts', '1', 'stream-changes', '1', 'only-local', '1');
+COMMIT PREPARED 'origin_2pc_5';
+SELECT count(*) FILTER (WHERE data LIKE 'opening a streamed block%') > 0 AS streamed,
+       count(*) FILTER (WHERE data LIKE 'aborting streamed%') AS stream_aborts,
+       count(*) FILTER (WHERE data LIKE 'preparing streamed%') AS stream_prepares,
+       count(*) FILTER (WHERE data LIKE 'COMMIT PREPARED%') AS commit_prepared
+  FROM pg_logical_slot_get_changes('regression_slot_2pc', NULL, NULL, 'include-xids', '0', 'skip-empty-xacts', '1', 'stream-changes', '1', 'only-local', '1');
+-- A streamed transaction whose PREPARE is output gets its COMMIT PREPARED
+-- even with a filtered origin, and no stream abort after its stream prepare.
+BEGIN;
+INSERT INTO origin_2pc_tbl SELECT generate_series(1, 4000);
+PREPARE TRANSACTION 'origin_2pc_7';
+SELECT pg_replication_origin_session_setup('regress_test_decoding: 2pc');
+COMMIT PREPARED 'origin_2pc_7';
+SELECT pg_replication_origin_session_reset();
+SELECT count(*) FILTER (WHERE data LIKE 'opening a streamed block%') > 0 AS streamed,
+       count(*) FILTER (WHERE data LIKE 'aborting streamed%') AS stream_aborts,
+       count(*) FILTER (WHERE data LIKE 'preparing streamed%') AS stream_prepares,
+       count(*) FILTER (WHERE data LIKE 'COMMIT PREPARED%') AS commit_prepared
+  FROM pg_logical_slot_get_changes('regression_slot_2pc', NULL, NULL, 'include-xids', '0', 'skip-empty-xacts', '1', 'stream-changes', '1', 'only-local', '1');
+-- A PREPARE output in an earlier call is skipped as already sent when it is
+-- decoded again, but its COMMIT PREPARED, here with an origin, must still be
+-- output.
+BEGIN;
+INSERT INTO origin_2pc_tbl VALUES (6);
+PREPARE TRANSACTION 'origin_2pc_6';
+SELECT data FROM pg_logical_slot_get_changes('regression_slot_2pc', NULL, NULL, 'include-xids', '0', 'skip-empty-xacts', '1', 'only-local', '1');
+SELECT pg_replication_origin_session_setup('regress_test_decoding: 2pc');
+COMMIT PREPARED 'origin_2pc_6';
+SELECT pg_replication_origin_session_reset();
+SELECT data FROM pg_logical_slot_get_changes('regression_slot_2pc', NULL, NULL, 'include-xids', '0', 'skip-empty-xacts', '1', 'only-local', '1');
+SELECT pg_drop_replication_slot('regression_slot_2pc');
+SELECT pg_replication_origin_drop('regress_test_decoding: 2pc');
+DROP TABLE origin_2pc_tbl;
