@@ -141,3 +141,67 @@ select count(*) from spgist_quad_round_tbl
 
 drop table spgist_quad_round_tbl;
 reset enable_seqscan;
+-- KNN with a NaN in a key or in the query point
+create table spgist_nan_knn_tbl (b box, p polygon);
+insert into spgist_nan_knn_tbl
+  select b, polygon(b)
+  from (select box(point(i, j), point(i + 1, j + 1)) as b
+        from generate_series(0, 29) i, generate_series(0, 29) j) s;
+insert into spgist_nan_knn_tbl values ('(1,NaN),(0,0)', null);
+create index spgist_nan_knn_tbl_b on spgist_nan_knn_tbl using spgist (b);
+create index spgist_nan_knn_tbl_p on spgist_nan_knn_tbl using spgist (p);
+create table spgist_nan_poly_tbl (p polygon);
+insert into spgist_nan_poly_tbl values ('((NaN,NaN))');
+create index spgist_nan_poly_tbl_p on spgist_nan_poly_tbl using spgist (p);
+set enable_seqscan = off;
+set enable_bitmapscan = off;
+-- a box with a NaN is a leaf key, so its distance comes from the operator
+select b <-> point '(0.5,0.5)' from spgist_nan_knn_tbl
+  order by b <-> point '(0.5,0.5)' limit 5;
+      ?column?      
+--------------------
+                  0
+                0.5
+                0.5
+                0.5
+ 0.7071067811865476
+(5 rows)
+
+select b <-> point '(1,NaN)' from spgist_nan_knn_tbl
+  order by b <-> point '(1,NaN)' limit 3;
+ ?column? 
+----------
+      NaN
+      NaN
+      NaN
+(3 rows)
+
+-- a NaN query point gives no bound for the polygons either
+select p <-> point '(1,NaN)' from spgist_nan_knn_tbl
+  order by p <-> point '(1,NaN)' offset 898;
+ ?column? 
+----------
+        0
+        0
+         
+(3 rows)
+
+-- the bounding box of this polygon is all NaN, which is no lower bound
+select q, (select p <-> q from spgist_nan_poly_tbl order by p <-> q)
+  from (values (point '(10,10)'), ('(0.5,0.5)'), ('(1e308,1e308)'),
+               ('(Infinity,0)'), ('(-Infinity,-Infinity)'),
+               ('(Infinity,Infinity)')) v(q);
+           q           | ?column? 
+-----------------------+----------
+ (10,10)               |        0
+ (0.5,0.5)             |        0
+ (1e+308,1e+308)       |        0
+ (Infinity,0)          |        0
+ (-Infinity,-Infinity) |        0
+ (Infinity,Infinity)   |        0
+(6 rows)
+
+reset enable_seqscan;
+reset enable_bitmapscan;
+drop table spgist_nan_knn_tbl;
+drop table spgist_nan_poly_tbl;
