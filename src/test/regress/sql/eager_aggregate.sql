@@ -184,6 +184,17 @@ SELECT t1.a, avg(t2.c)
   JOIN eager_agg_t2 t2 ON t1.b = t2.b AND t1.c > t2.b * random()
 GROUP BY t1.a ORDER BY t1.a;
 
+-- Ensure eager aggregation is not applied when a laterally-referenced
+-- relation has volatile restriction clauses
+SET enable_memoize TO off;
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL (SELECT t2.b + 1 AS y OFFSET 0) s
+  WHERE random() * s.y < 5
+GROUP BY t1.a ORDER BY t1.a;
+RESET enable_memoize;
+
 -- Eager aggregation must not push a partial aggregate onto the inner side of a
 -- SEMI or ANTI join
 EXPLAIN (VERBOSE, COSTS OFF)
