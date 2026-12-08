@@ -297,6 +297,7 @@ HeapTupleGetDatum(const HeapTupleData *tuple)
 #define MAT_SRF_BLESS				0x02	/* "Bless" a tuple descriptor with
 											 * BlessTupleDesc(). */
 extern void InitMaterializedSRF(FunctionCallInfo fcinfo, uint32 flags);
+extern int	SRFGetWorkMem(ReturnSetInfo *rsinfo);
 
 extern FuncCallContext *init_MultiFuncCall(PG_FUNCTION_ARGS);
 extern FuncCallContext *per_MultiFuncCall(PG_FUNCTION_ARGS);
