@@ -3905,6 +3905,56 @@ ERROR:  permission denied for function fkenum_to_int4
 CONTEXT:  SQL statement "SELECT 1 FROM "public"."pktable_acl_cast_part" x WHERE "a" OPERATOR(pg_catalog.=) $1::pg_catalog.int4 FOR KEY SHARE OF x"
 ROLLBACK TO SAVEPOINT s;
 RESET ROLE;
+-- Revoking EXECUTE after a completed check forces the next UPDATE to
+-- perform a new check, even if the key is unchanged.
+GRANT EXECUTE ON FUNCTION regress_ri_int4eq(int4, int4) TO regress_ri_pkowner;
+INSERT INTO pktable_acl_op VALUES (2);
+ALTER TABLE fktable_acl_op ADD FOREIGN KEY (a) REFERENCES pktable_acl_op (a);
+-- Replacing the equality function can change its volatility.
+SAVEPOINT volatility;
+CREATE OR REPLACE FUNCTION regress_ri_int4eq(int4, int4) RETURNS bool
+  LANGUAGE sql STABLE STRICT
+  AS $$ SELECT $1 = $2 AND current_setting('regress.allow_match')::bool $$;
+SET LOCAL regress.allow_match = on;
+UPDATE fktable_acl_op SET a = 2;
+SET LOCAL regress.allow_match = off;
+UPDATE fktable_acl_op SET a = a;	-- fails
+ERROR:  insert or update on table "fktable_acl_op" violates foreign key constraint "fktable_acl_op_a_fkey"
+DETAIL:  Key (a)=(2) is not present in table "pktable_acl_op".
+ROLLBACK TO SAVEPOINT volatility;
+SET LOCAL track_counts = on;
+UPDATE fktable_acl_op SET a = 2;
+-- Database ownership changes implicit membership in pg_database_owner.
+SELECT seq_scan + idx_scan AS prior_scans FROM pg_stat_xact_all_tables
+  WHERE relid = 'pktable_acl_op'::regclass \gset
+DO $$BEGIN EXECUTE format(
+  'ALTER DATABASE %I OWNER TO regress_ri_pkowner', current_catalog); END$$;
+UPDATE fktable_acl_op SET a = a;
+SELECT seq_scan + idx_scan > :prior_scans AS rechecked
+  FROM pg_stat_xact_all_tables
+  WHERE relid = 'pktable_acl_op'::regclass;
+ rechecked 
+-----------
+ t
+(1 row)
+
+SAVEPOINT s;
+REVOKE EXECUTE ON FUNCTION regress_ri_int4eq(int4, int4) FROM regress_ri_pkowner;
+UPDATE fktable_acl_op SET a = a;	-- fails
+ERROR:  permission denied for function regress_ri_int4eq
+ROLLBACK TO SAVEPOINT s;
+-- Moving the operator changes the qualified name used by the SPI plan.
+CREATE SCHEMA regress_ri_hidden;
+CREATE TABLE fktable_acl_move (a int4 REFERENCES pktable_acl_op_part (a));
+INSERT INTO pktable_acl_op_part VALUES (1), (2);
+INSERT INTO fktable_acl_move VALUES (1);
+UPDATE fktable_acl_move SET a = 2;
+ALTER OPERATOR === (int4, int4) SET SCHEMA regress_ri_hidden;
+UPDATE fktable_acl_move SET a = a;	-- fails
+ERROR:  permission denied for schema regress_ri_hidden
+LINE 1: ...1 FROM "public"."pktable_acl_op_part" x WHERE "a" OPERATOR(r...
+                                                             ^
+QUERY:  SELECT 1 FROM "public"."pktable_acl_op_part" x WHERE "a" OPERATOR(regress_ri_hidden.===) $1 FOR KEY SHARE OF x
 ROLLBACK;
 -- A STABLE equality function used by an FK check must see changes made by
 -- earlier AFTER triggers, using the check's snapshot rather than the outer
@@ -4292,6 +4342,17 @@ INSERT INTO fp_fk_ro VALUES (1);
 SET TRANSACTION READ ONLY;
 COMMIT;	-- fails
 ERROR:  cannot execute SELECT FOR KEY SHARE in a read-only transaction
+-- An earlier check cannot authorize a lock after switching to read-only.
+BEGIN;
+INSERT INTO fp_pk_ro VALUES (2);
+INSERT INTO fp_fk_ro VALUES (1);
+UPDATE fp_fk_ro SET a = 2;
+SET CONSTRAINTS ALL IMMEDIATE;
+SET CONSTRAINTS ALL DEFERRED;
+UPDATE fp_fk_ro SET a = a;
+SET TRANSACTION READ ONLY;
+COMMIT;	-- fails
+ERROR:  cannot execute SELECT FOR KEY SHARE in a read-only transaction
 CREATE TEMP TABLE fp_pk_ro_tmp (a int PRIMARY KEY);
 INSERT INTO fp_pk_ro_tmp VALUES (1);
 CREATE TEMP TABLE fp_fk_ro_tmp (a int REFERENCES fp_pk_ro_tmp
@@ -4446,4 +4507,143 @@ INSERT INTO ri_fk_io VALUES ('2');	-- fails
 ERROR:  insert or update on table "ri_fk_io" violates foreign key constraint "ri_fk_io_a_fkey"
 DETAIL:  Key (a)=(2) is not present in table "ri_pk".
 ROLLBACK TO SAVEPOINT s;
+ROLLBACK;
+-- Repeated updates can reuse completed checks on an unchanged key, both
+-- for direct index probes and for deferred checks through SPI.
+CREATE TABLE fk_reuse_pk (id int PRIMARY KEY);
+CREATE TABLE fk_reuse_part_pk (id int PRIMARY KEY) PARTITION BY RANGE (id);
+CREATE TABLE fk_reuse_part PARTITION OF fk_reuse_part_pk DEFAULT;
+INSERT INTO fk_reuse_pk VALUES (1), (2);
+INSERT INTO fk_reuse_part_pk SELECT * FROM fk_reuse_pk;
+CREATE TABLE fk_reuse (
+    a int REFERENCES fk_reuse_pk,
+    b int REFERENCES fk_reuse_part_pk DEFERRABLE INITIALLY DEFERRED,
+    payload int
+);
+INSERT INTO fk_reuse VALUES (1, 1, 0);
+BEGIN;
+UPDATE fk_reuse SET a = 2, b = 2;
+SET CONSTRAINTS ALL IMMEDIATE;
+UPDATE fk_reuse SET payload = 1;
+UPDATE fk_reuse SET b = 1;
+UPDATE fk_reuse SET payload = 2;
+UPDATE fk_reuse SET a = 3;	-- fails
+ERROR:  insert or update on table "fk_reuse" violates foreign key constraint "fk_reuse_a_fkey"
+DETAIL:  Key (a)=(3) is not present in table "fk_reuse_pk".
+ROLLBACK;
+-- A referenced row may be removed while its action trigger is disabled.
+BEGIN;
+ALTER TABLE fk_reuse_pk DISABLE TRIGGER ALL;
+UPDATE fk_reuse SET a = 2;
+DELETE FROM fk_reuse_pk WHERE id = 2;
+UPDATE fk_reuse SET payload = 1;	-- fails
+ERROR:  insert or update on table "fk_reuse" violates foreign key constraint "fk_reuse_a_fkey"
+DETAIL:  Key (a)=(2) is not present in table "fk_reuse_pk".
+ROLLBACK;
+-- An earlier AFTER trigger can replace a row before its check runs.
+CREATE FUNCTION fk_reuse_touch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE fk_reuse SET payload = payload + 1;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER "00_touch" AFTER UPDATE OF a ON fk_reuse
+  FOR EACH ROW EXECUTE FUNCTION fk_reuse_touch();
+UPDATE fk_reuse SET a = 3;	-- fails
+ERROR:  insert or update on table "fk_reuse" violates foreign key constraint "fk_reuse_a_fkey"
+DETAIL:  Key (a)=(3) is not present in table "fk_reuse_pk".
+CONTEXT:  SQL statement "UPDATE fk_reuse SET payload = payload + 1"
+PL/pgSQL function fk_reuse_touch() line 3 at SQL statement
+DROP TABLE fk_reuse, fk_reuse_part_pk, fk_reuse_pk;
+DROP FUNCTION fk_reuse_touch();
+-- A row written before a NOT VALID constraint was added has no prior check.
+BEGIN;
+CREATE TABLE fk_reuse_pk (id int PRIMARY KEY);
+CREATE TABLE fk_reuse (a int, payload int);
+INSERT INTO fk_reuse VALUES (1, 0);
+ALTER TABLE fk_reuse ADD FOREIGN KEY (a) REFERENCES fk_reuse_pk NOT VALID;
+UPDATE fk_reuse SET payload = 1;	-- fails
+ERROR:  insert or update on table "fk_reuse" violates foreign key constraint "fk_reuse_a_fkey"
+DETAIL:  Key (a)=(1) is not present in table "fk_reuse_pk".
+ROLLBACK;
+-- A user trigger can prevent the action of ON DELETE CASCADE.  A later
+-- UPDATE of the surviving row still has to check its FK.
+BEGIN;
+CREATE TABLE fk_cascade_pk (id int PRIMARY KEY);
+INSERT INTO fk_cascade_pk VALUES (1), (2);
+CREATE TABLE fk_cascade_fk (
+    id int REFERENCES fk_cascade_pk ON DELETE CASCADE DEFERRABLE,
+    payload int
+);
+INSERT INTO fk_cascade_fk VALUES (1, 0);
+CREATE FUNCTION fk_cascade_keep() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER fk_cascade_keep BEFORE DELETE ON fk_cascade_fk
+  FOR EACH ROW EXECUTE FUNCTION fk_cascade_keep();
+SAVEPOINT s;
+UPDATE fk_cascade_fk SET id = 2;
+DELETE FROM fk_cascade_pk WHERE id = 2;
+UPDATE fk_cascade_fk SET payload = 1;	-- fails
+ERROR:  insert or update on table "fk_cascade_fk" violates foreign key constraint "fk_cascade_fk_id_fkey"
+DETAIL:  Key (id)=(2) is not present in table "fk_cascade_pk".
+ROLLBACK TO SAVEPOINT s;
+-- The key can disappear after the event is queued but before it fires.
+UPDATE fk_cascade_fk SET id = 2;
+SET CONSTRAINTS ALL DEFERRED;
+UPDATE fk_cascade_fk SET payload = 1;
+DELETE FROM fk_cascade_pk WHERE id = 2;
+SET CONSTRAINTS ALL IMMEDIATE;	-- fails
+ERROR:  insert or update on table "fk_cascade_fk" violates foreign key constraint "fk_cascade_fk_id_fkey"
+DETAIL:  Key (id)=(2) is not present in table "fk_cascade_pk".
+ROLLBACK TO SAVEPOINT s;
+CREATE FUNCTION fk_cascade_delete_parent() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM fk_cascade_pk WHERE id = NEW.id;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER "00_delete_parent" AFTER UPDATE OF payload ON fk_cascade_fk
+  FOR EACH ROW EXECUTE FUNCTION fk_cascade_delete_parent();
+UPDATE fk_cascade_fk SET id = 2;
+UPDATE fk_cascade_fk SET payload = 1;	-- fails after 00_delete_parent
+ERROR:  insert or update on table "fk_cascade_fk" violates foreign key constraint "fk_cascade_fk_id_fkey"
+DETAIL:  Key (id)=(2) is not present in table "fk_cascade_pk".
+ROLLBACK TO SAVEPOINT s;
+-- A trigger's WHEN clause can update the child before the action is queued.
+CREATE FUNCTION fk_cascade_retouch() RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE fk_cascade_fk SET payload = payload + 1;
+  RETURN false;
+END;
+$$;
+CREATE TRIGGER "00_retouch" AFTER DELETE ON fk_cascade_pk
+  FOR EACH ROW WHEN (fk_cascade_retouch())
+  EXECUTE FUNCTION fk_cascade_keep();
+UPDATE fk_cascade_fk SET id = 2;
+DELETE FROM fk_cascade_pk WHERE id = 2;	-- fails in the WHEN clause
+ERROR:  insert or update on table "fk_cascade_fk" violates foreign key constraint "fk_cascade_fk_id_fkey"
+DETAIL:  Key (id)=(2) is not present in table "fk_cascade_pk".
+CONTEXT:  SQL statement "UPDATE fk_cascade_fk SET payload = payload + 1"
+PL/pgSQL function fk_cascade_retouch() line 3 at SQL statement
+ROLLBACK;
+-- The same FK value can produce a different result after a cast.
+BEGIN;
+CREATE TYPE fk_cast_key AS ENUM ('one');
+CREATE TABLE fk_cast_map (id int);
+INSERT INTO fk_cast_map VALUES (1);
+CREATE FUNCTION fk_cast_to_int(fk_cast_key) RETURNS int
+  LANGUAGE sql STABLE AS $$ SELECT id FROM fk_cast_map $$;
+CREATE CAST (fk_cast_key AS int) WITH FUNCTION fk_cast_to_int(fk_cast_key) AS IMPLICIT;
+CREATE TABLE fk_cast_pk (id int PRIMARY KEY);
+INSERT INTO fk_cast_pk VALUES (1);
+CREATE TABLE fk_cast_fk (id fk_cast_key REFERENCES fk_cast_pk, payload int);
+INSERT INTO fk_cast_fk VALUES (NULL, 0);
+UPDATE fk_cast_fk SET id = 'one';
+UPDATE fk_cast_map SET id = 2;
+UPDATE fk_cast_fk SET payload = 1;	-- fails
+ERROR:  insert or update on table "fk_cast_fk" violates foreign key constraint "fk_cast_fk_id_fkey"
+DETAIL:  Key (id)=(one) is not present in table "fk_cast_pk".
 ROLLBACK;

@@ -4750,6 +4750,15 @@ afterTriggerInvokeEvents(AfterTriggerEventList *events,
 	TupleTableSlot *slot1 = NULL,
 			   *slot2 = NULL;
 
+	/*
+	 * Nested SQL can fire checks while an outer modification is still queuing
+	 * its referential actions.  SET CONSTRAINTS can do the same without
+	 * starting another query.  Discard earlier lookup results.
+	 */
+	if (afterTriggers.query_depth > 0 ||
+		(estate == NULL && afterTriggers.query_depth >= 0))
+		RI_FKey_invalidate_check_cache();
+
 	/* Make a local EState if need be */
 	if (estate == NULL)
 	{
@@ -5498,6 +5507,11 @@ AfterTriggerEndSubXact(bool isCommit)
 	}
 	else
 	{
+		/*
+		 * Aborting can release locks taken by completed FK checks.
+		 */
+		RI_FKey_invalidate_check_cache();
+
 		/*
 		 * Aborting.  It is possible subxact start failed before calling
 		 * AfterTriggerBeginSubXact, in which case we mustn't risk touching
@@ -6461,7 +6475,15 @@ AfterTriggerSaveEvent(EState *estate, ResultRelInfo *relinfo,
 			continue;
 		if (!TriggerEnabled(estate, relinfo, trigger, event,
 							modifiedCols, oldslot, newslot))
+		{
+			/*
+			 * A disabled action trigger may allow a change to a referenced
+			 * key while this transaction still has a cached FK check.
+			 */
+			if (RI_FKey_trigger_type(trigger->tgfoid) == RI_TRIGGER_PK)
+				RI_FKey_invalidate_check_cache();
 			continue;
+		}
 
 		if (relkind == RELKIND_FOREIGN_TABLE && row_trigger)
 		{
@@ -6509,6 +6531,12 @@ AfterTriggerSaveEvent(EState *estate, ResultRelInfo *relinfo,
 						/* skip queuing this event */
 						continue;
 					}
+
+					/*
+					 * This referenced key can disappear even if a user
+					 * trigger prevents the referential action.
+					 */
+					RI_FKey_invalidate_check_cache();
 					break;
 
 				case RI_TRIGGER_FK:
@@ -6750,7 +6778,10 @@ assign_session_replication_role(int newval, void *extra)
 	 * flush unnecessarily.
 	 */
 	if (SessionReplicationRole != newval)
+	{
+		RI_FKey_invalidate_check_cache();
 		ResetPlanCache();
+	}
 }
 
 /*

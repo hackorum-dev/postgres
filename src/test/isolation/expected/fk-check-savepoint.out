@@ -1,0 +1,12 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1b s1upd s1save s1check s1rollback s2del s1retouch s1c
+step s1b: BEGIN;
+step s1upd: UPDATE fktable SET a = 2;
+step s1save: SAVEPOINT s;
+step s1check: SET CONSTRAINTS ALL IMMEDIATE;
+step s1rollback: ROLLBACK TO SAVEPOINT s;
+step s2del: DELETE FROM pktable WHERE id = 2;
+step s1retouch: UPDATE fktable SET a = a;
+step s1c: COMMIT;
+ERROR:  insert or update on table "fktable" violates foreign key constraint "fktable_a_fkey"
