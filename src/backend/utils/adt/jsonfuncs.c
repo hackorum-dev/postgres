@@ -180,6 +180,8 @@ typedef struct CompositeIOData
 	 */
 	RecordIOData *record_io;	/* metadata cache for populate_record() */
 	TupleDesc	tupdesc;		/* cached tuple descriptor */
+	TypeCacheEntry *typentry;	/* typcache entry of named base type, or NULL */
+	uint64		tupdesc_id;		/* typentry's tupDesc_identifier for tupdesc */
 	/* these fields differ from target type only if domain over composite: */
 	Oid			base_typid;		/* base type id */
 	int32		base_typmod;	/* base type modifier */
@@ -3025,9 +3027,28 @@ JsValueToJsObject(JsValue *jsv, JsObject *jso, Node *escontext)
 static void
 update_cached_tupdesc(CompositeIOData *io, MemoryContext mcxt)
 {
+	TypeCacheEntry *typentry = NULL;
+
+	/*
+	 * A named composite type can be changed by ALTER TYPE without changing
+	 * its OID, and this cache can outlive that.  As in get_cached_rowtype(),
+	 * watch the typcache's identifier for the type's tupdesc, which is reset
+	 * to zero when the type is invalidated.  A RECORD type never changes once
+	 * registered.
+	 */
+	if (io->base_typid != RECORDOID)
+	{
+		typentry = io->typentry;
+		if (typentry == NULL ||
+			typentry->type_id != io->base_typid ||
+			typentry->tupDesc_identifier == 0)
+			typentry = lookup_type_cache(io->base_typid, TYPECACHE_TUPDESC);
+	}
+
 	if (!io->tupdesc ||
 		io->tupdesc->tdtypeid != io->base_typid ||
-		io->tupdesc->tdtypmod != io->base_typmod)
+		io->tupdesc->tdtypmod != io->base_typmod ||
+		(typentry && typentry->tupDesc_identifier != io->tupdesc_id))
 	{
 		TupleDesc	tupdesc = lookup_rowtype_tupdesc(io->base_typid,
 													 io->base_typmod);
@@ -3042,6 +3063,9 @@ update_cached_tupdesc(CompositeIOData *io, MemoryContext mcxt)
 		MemoryContextSwitchTo(oldcxt);
 
 		ReleaseTupleDesc(tupdesc);
+
+		io->typentry = typentry;
+		io->tupdesc_id = typentry ? typentry->tupDesc_identifier : 0;
 	}
 }
 
@@ -3290,6 +3314,7 @@ prepare_column_cache(ColumnIOData *column,
 			column->typcat = TYPECAT_COMPOSITE_DOMAIN;
 			column->io.composite.record_io = NULL;
 			column->io.composite.tupdesc = NULL;
+			column->io.composite.typentry = NULL;
 			column->io.composite.base_typid = base_typid;
 			column->io.composite.base_typmod = base_typmod;
 			column->io.composite.domain_info = NULL;
@@ -3310,6 +3335,7 @@ prepare_column_cache(ColumnIOData *column,
 		column->typcat = TYPECAT_COMPOSITE;
 		column->io.composite.record_io = NULL;
 		column->io.composite.tupdesc = NULL;
+		column->io.composite.typentry = NULL;
 		column->io.composite.base_typid = typid;
 		column->io.composite.base_typmod = typmod;
 		column->io.composite.domain_info = NULL;
