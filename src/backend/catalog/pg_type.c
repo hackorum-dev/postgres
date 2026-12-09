@@ -582,7 +582,7 @@ GenerateTypeDependencies(HeapTuple typeTuple,
 		datum = heap_getattr(typeTuple, Anum_pg_type_typdefaultbin,
 							 RelationGetDescr(typeCatalog), &isNull);
 		if (!isNull)
-			defaultExpr = stringToNode(TextDatumGetCString(datum));
+			defaultExpr = DatumGetNodeTree(datum);
 	}
 	/* Extract typacl if caller didn't pass it */
 	if (typacl == NULL)

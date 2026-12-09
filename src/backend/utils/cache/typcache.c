@@ -1137,7 +1137,6 @@ load_domaintype_info(TypeCacheEntry *typentry)
 			Form_pg_constraint c = (Form_pg_constraint) GETSTRUCT(conTup);
 			Datum		val;
 			bool		isNull;
-			char	   *constring;
 			Expr	   *check_expr;
 			DomainConstraintState *r;
 
@@ -1168,8 +1167,7 @@ load_domaintype_info(TypeCacheEntry *typentry)
 			}
 
 			/* Convert conbin to a node tree, still in caller's context */
-			constring = TextDatumGetCString(val);
-			check_expr = (Expr *) stringToNode(constring);
+			check_expr = (Expr *) DatumGetNodeTree(val);
 
 			/*
 			 * Plan the expression, since ExecInitExpr will expect that.

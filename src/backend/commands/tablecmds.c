@@ -7566,7 +7566,7 @@ get_node_tree_attr(SysCacheIdentifier cacheId, HeapTuple tup, AttrNumber attnum)
 	if (isnull)
 		return NULL;
 
-	return stringToNode(TextDatumGetCString(val));
+	return DatumGetNodeTree(val);
 }
 
 /*
@@ -13423,7 +13423,6 @@ ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 		AlteredTableInfo *tab;
 		NewConstraint *newcon;
 		Datum		val;
-		char	   *conbin;
 
 		newcon = palloc0_object(NewConstraint);
 		newcon->name = pstrdup(NameStr(currcon->conname));
@@ -13431,8 +13430,7 @@ ATExecAlterCheckConstrEnforceability(List **wqueue, ATAlterConstraint *cmdcon,
 
 		val = SysCacheGetAttrNotNull(CONSTROID, contuple,
 									 Anum_pg_constraint_conbin);
-		conbin = TextDatumGetCString(val);
-		newcon->qual = expand_generated_columns_in_expr(stringToNode(conbin), rel, 1);
+		newcon->qual = expand_generated_columns_in_expr(DatumGetNodeTree(val), rel, 1);
 
 		/* Find or create work queue entry for this table */
 		tab = ATGetQueueEntry(wqueue, rel);
@@ -14206,7 +14204,6 @@ QueueCheckConstraintValidation(List **wqueue, Relation conrel, Relation rel,
 	ListCell   *child;
 	NewConstraint *newcon;
 	Datum		val;
-	char	   *conbin;
 
 	con = (Form_pg_constraint) GETSTRUCT(contuple);
 	Assert(con->contype == CONSTRAINT_CHECK);
@@ -14263,8 +14260,7 @@ QueueCheckConstraintValidation(List **wqueue, Relation conrel, Relation rel,
 
 	val = SysCacheGetAttrNotNull(CONSTROID, contuple,
 								 Anum_pg_constraint_conbin);
-	conbin = TextDatumGetCString(val);
-	newcon->qual = expand_generated_columns_in_expr(stringToNode(conbin), rel, 1);
+	newcon->qual = expand_generated_columns_in_expr(DatumGetNodeTree(val), rel, 1);
 
 	/* Find or create work queue entry for this table */
 	tab = ATGetQueueEntry(wqueue, rel);
@@ -16463,13 +16459,10 @@ RememberWholeRowDependentForRebuilding(AlteredTableInfo *tab, AlterTableType sub
 					 RelationGetRelationName(rel));
 			else
 			{
-				char	   *exprString;
 				Node	   *expr;
 				Bitmapset  *expr_attrs = NULL;
 
-				exprString = TextDatumGetCString(exprDatum);
-				expr = stringToNode(exprString);
-				pfree(exprString);
+				expr = DatumGetNodeTree(exprDatum);
 
 				/* Find all attributes referenced */
 				pull_varattnos(expr, 1, &expr_attrs);
@@ -16517,13 +16510,10 @@ RememberWholeRowDependentForRebuilding(AlteredTableInfo *tab, AlterTableType sub
 								 &isnull);
 		if (!isnull)
 		{
-			char	   *exprString;
 			Node	   *expr;
 			Bitmapset  *expr_attrs = NULL;
 
-			exprString = TextDatumGetCString(exprDatum);
-			expr = stringToNode(exprString);
-			pfree(exprString);
+			expr = DatumGetNodeTree(exprDatum);
 
 			/* Find all attributes referenced */
 			pull_varattnos(expr, 1, &expr_attrs);
@@ -16545,13 +16535,10 @@ RememberWholeRowDependentForRebuilding(AlteredTableInfo *tab, AlterTableType sub
 								 &isnull);
 		if (!isnull)
 		{
-			char	   *exprString;
 			Node	   *expr;
 			Bitmapset  *expr_attrs = NULL;
 
-			exprString = TextDatumGetCString(exprDatum);
-			expr = stringToNode(exprString);
-			pfree(exprString);
+			expr = DatumGetNodeTree(exprDatum);
 
 			/* Find all attributes referenced */
 			pull_varattnos(expr, 1, &expr_attrs);
@@ -22259,7 +22246,7 @@ CloneRowTriggersToPartition(Relation parent, Relation partition)
 							 RelationGetDescr(pg_trigger), &isnull);
 		if (!isnull)
 		{
-			qual = stringToNode(TextDatumGetCString(value));
+			qual = DatumGetNodeTree(value);
 			qual = (Node *) map_partition_varattnos((List *) qual, PRS2_OLD_VARNO,
 													partition, parent);
 			qual = (Node *) map_partition_varattnos((List *) qual, PRS2_NEW_VARNO,

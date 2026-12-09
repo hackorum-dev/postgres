@@ -1154,7 +1154,7 @@ sql_compile_callback(FunctionCallInfo fcinfo,
 		/* Source queries are already parse-analyzed */
 		Node	   *n;
 
-		n = stringToNode(TextDatumGetCString(tmp));
+		n = DatumGetNodeTree(tmp);
 		if (IsA(n, List))
 			source_list = linitial_node(List, castNode(List, n));
 		else

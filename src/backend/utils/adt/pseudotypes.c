@@ -23,6 +23,8 @@
 #include "postgres.h"
 
 #include "libpq/pqformat.h"
+#include "nodes/nodes.h"
+#include "utils/builtins.h"
 #include "utils/fmgrprotos.h"
 
 
@@ -344,6 +346,38 @@ Datum
 pg_node_tree_send(PG_FUNCTION_ARGS)
 {
 	return textsend(fcinfo);
+}
+
+/*
+ * NodeTreeGetDatum
+ *		Convert a node tree to a datum of type pg_node_tree.
+ */
+Datum
+NodeTreeGetDatum(const void *obj)
+{
+	char	   *str = nodeToString(obj);
+	Datum		result = CStringGetTextDatum(str);
+
+	pfree(str);
+
+	return result;
+}
+
+/*
+ * DatumGetNodeTree
+ *		Convert a datum of type pg_node_tree to a node tree.
+ *
+ * The result is allocated in the current memory context.
+ */
+void *
+DatumGetNodeTree(Datum d)
+{
+	char	   *str = TextDatumGetCString(d);
+	void	   *result = stringToNode(str);
+
+	pfree(str);
+
+	return result;
 }
 
 /*

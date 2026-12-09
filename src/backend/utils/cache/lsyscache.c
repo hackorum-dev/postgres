@@ -2785,7 +2785,7 @@ get_typdefault(Oid typid)
 	if (!isNull)
 	{
 		/* We have an expression default */
-		expr = stringToNode(TextDatumGetCString(datum));
+		expr = DatumGetNodeTree(datum);
 	}
 	else
 	{

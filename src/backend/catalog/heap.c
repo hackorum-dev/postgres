@@ -3088,7 +3088,7 @@ MergeWithExistingConstraint(Relation rel, const char *ccname, Node *expr,
 			if (isnull)
 				elog(ERROR, "null conbin for rel %s",
 					 RelationGetRelationName(rel));
-			if (equal(expr, stringToNode(TextDatumGetCString(val))))
+			if (equal(expr, DatumGetNodeTree(val)))
 				found = true;
 		}
 
@@ -4257,15 +4257,9 @@ StorePartitionKey(Relation rel,
 	partopclass_vec = buildoidvector(partopclass, partnatts);
 	partcollation_vec = buildoidvector(partcollation, partnatts);
 
-	/* Convert the expressions (if any) to a text datum */
+	/* Convert the expressions (if any) to a pg_node_tree datum */
 	if (partexprs)
-	{
-		char	   *exprString;
-
-		exprString = nodeToString(partexprs);
-		partexprDatum = CStringGetTextDatum(exprString);
-		pfree(exprString);
-	}
+		partexprDatum = NodeTreeGetDatum(partexprs);
 	else
 		partexprDatum = (Datum) 0;
 
@@ -4424,7 +4418,7 @@ StorePartitionBound(Relation rel, Relation parent, PartitionBoundSpec *bound)
 	memset(new_val, 0, sizeof(new_val));
 	memset(new_null, false, sizeof(new_null));
 	memset(new_repl, false, sizeof(new_repl));
-	new_val[Anum_pg_class_relpartbound - 1] = CStringGetTextDatum(nodeToString(bound));
+	new_val[Anum_pg_class_relpartbound - 1] = NodeTreeGetDatum(bound);
 	new_null[Anum_pg_class_relpartbound - 1] = false;
 	new_repl[Anum_pg_class_relpartbound - 1] = true;
 	newtuple = heap_modify_tuple(tuple, RelationGetDescr(classRel),

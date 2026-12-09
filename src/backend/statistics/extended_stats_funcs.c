@@ -460,11 +460,7 @@ extended_statistics_update(FunctionCallInfo fcinfo)
 								&isnull);
 	if (!isnull)
 	{
-		char	   *s;
-
-		s = TextDatumGetCString(exprdatum);
-		exprs = (List *) stringToNode(s);
-		pfree(s);
+		exprs = (List *) DatumGetNodeTree(exprdatum);
 
 		/*
 		 * Run the expressions through eval_const_expressions().  This is not

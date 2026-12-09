@@ -5181,7 +5181,6 @@ RelationGetIndexExpressions(Relation relation)
 	List	   *result;
 	Datum		exprsDatum;
 	bool		isnull;
-	char	   *exprsString;
 	MemoryContext oldcxt;
 
 	/* Quick exit if we already computed the result. */
@@ -5203,9 +5202,7 @@ RelationGetIndexExpressions(Relation relation)
 							  GetPgIndexDescriptor(),
 							  &isnull);
 	Assert(!isnull);
-	exprsString = TextDatumGetCString(exprsDatum);
-	result = (List *) stringToNode(exprsString);
-	pfree(exprsString);
+	result = (List *) DatumGetNodeTree(exprsDatum);
 
 	/*
 	 * Run the expressions through eval_const_expressions. This is not just an
@@ -5240,7 +5237,6 @@ RelationGetDummyIndexExpressions(Relation relation)
 	List	   *result;
 	Datum		exprsDatum;
 	bool		isnull;
-	char	   *exprsString;
 	List	   *rawExprs;
 	ListCell   *lc;
 
@@ -5255,9 +5251,7 @@ RelationGetDummyIndexExpressions(Relation relation)
 							  GetPgIndexDescriptor(),
 							  &isnull);
 	Assert(!isnull);
-	exprsString = TextDatumGetCString(exprsDatum);
-	rawExprs = (List *) stringToNode(exprsString);
-	pfree(exprsString);
+	rawExprs = (List *) DatumGetNodeTree(exprsDatum);
 
 	/* Construct null Consts; the typlen and typbyval are arbitrary. */
 	result = NIL;
@@ -5294,7 +5288,6 @@ RelationGetIndexPredicate(Relation relation)
 	List	   *result;
 	Datum		predDatum;
 	bool		isnull;
-	char	   *predString;
 	MemoryContext oldcxt;
 
 	/* Quick exit if we already computed the result. */
@@ -5316,9 +5309,7 @@ RelationGetIndexPredicate(Relation relation)
 							 GetPgIndexDescriptor(),
 							 &isnull);
 	Assert(!isnull);
-	predString = TextDatumGetCString(predDatum);
-	result = (List *) stringToNode(predString);
-	pfree(predString);
+	result = (List *) DatumGetNodeTree(predDatum);
 
 	/*
 	 * Run the expression through const-simplification and canonicalization.
@@ -5483,14 +5474,14 @@ restart:
 		datum = heap_getattr(indexDesc->rd_indextuple, Anum_pg_index_indexprs,
 							 GetPgIndexDescriptor(), &isnull);
 		if (!isnull)
-			indexExpressions = stringToNode(TextDatumGetCString(datum));
+			indexExpressions = DatumGetNodeTree(datum);
 		else
 			indexExpressions = NULL;
 
 		datum = heap_getattr(indexDesc->rd_indextuple, Anum_pg_index_indpred,
 							 GetPgIndexDescriptor(), &isnull);
 		if (!isnull)
-			indexPredicate = stringToNode(TextDatumGetCString(datum));
+			indexPredicate = DatumGetNodeTree(datum);
 		else
 			indexPredicate = NULL;
 

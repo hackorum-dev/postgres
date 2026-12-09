@@ -544,15 +544,9 @@ CreateStatistics(List *relids, CreateStatsStmt *stmt, bool check_rights)
 	Assert(ntypes > 0 && ntypes <= lengthof(types));
 	stxkind = construct_array_builtin(types, ntypes, CHAROID);
 
-	/* convert the expressions (if any) to a text datum */
+	/* convert the expressions (if any) to a pg_node_tree datum */
 	if (stxexprs != NIL)
-	{
-		char	   *exprsString;
-
-		exprsString = nodeToString(stxexprs);
-		exprsDatum = CStringGetTextDatum(exprsString);
-		pfree(exprsString);
-	}
+		exprsDatum = NodeTreeGetDatum(stxexprs);
 	else
 		exprsDatum = (Datum) 0;
 

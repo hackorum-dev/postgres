@@ -5519,13 +5519,10 @@ fetch_function_defaults(HeapTuple func_tuple)
 {
 	List	   *defaults;
 	Datum		proargdefaults;
-	char	   *str;
 
 	proargdefaults = SysCacheGetAttrNotNull(PROCOID, func_tuple,
 											Anum_pg_proc_proargdefaults);
-	str = TextDatumGetCString(proargdefaults);
-	defaults = castNode(List, stringToNode(str));
-	pfree(str);
+	defaults = castNode(List, DatumGetNodeTree(proargdefaults));
 	return defaults;
 }
 
@@ -5818,7 +5815,7 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 		Node	   *n;
 		List	   *query_list;
 
-		n = stringToNode(TextDatumGetCString(tmp));
+		n = DatumGetNodeTree(tmp);
 		if (IsA(n, List))
 			query_list = linitial_node(List, castNode(List, n));
 		else
@@ -6484,7 +6481,7 @@ inline_sql_function_in_from(PlannerInfo *root,
 	{
 		Node	   *n;
 
-		n = stringToNode(TextDatumGetCString(sqlbody));
+		n = DatumGetNodeTree(sqlbody);
 		if (IsA(n, List))
 			querytree_list = linitial_node(List, castNode(List, n));
 		else

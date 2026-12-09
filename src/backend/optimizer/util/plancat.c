@@ -1787,11 +1787,7 @@ get_relation_statistics(PlannerInfo *root, RelOptInfo *rel,
 
 			if (!isnull)
 			{
-				char	   *exprsString;
-
-				exprsString = TextDatumGetCString(datum);
-				exprs = (List *) stringToNode(exprsString);
-				pfree(exprsString);
+				exprs = (List *) DatumGetNodeTree(datum);
 
 				/* Expand virtual generated columns in the expressions */
 				exprs = (List *) expand_generated_columns_in_expr((Node *) exprs, relation, 1);

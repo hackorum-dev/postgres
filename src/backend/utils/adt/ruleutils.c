@@ -367,7 +367,7 @@ static char *pg_get_partkeydef_worker(Oid relid, int prettyFlags,
 									  bool attrsOnly, bool missing_ok);
 static char *pg_get_constraintdef_worker(Oid constraintId, bool fullCommand,
 										 int prettyFlags, bool missing_ok);
-static text *pg_get_expr_worker(text *expr, Oid relid, int prettyFlags);
+static text *pg_get_expr_worker(Datum expr, Oid relid, int prettyFlags);
 static int	print_function_arguments(StringInfo buf, HeapTuple proctup,
 									 bool print_table_args, bool print_defaults);
 static void print_function_rettype(StringInfo buf, HeapTuple proctup);
@@ -1071,7 +1071,7 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 
 		appendStringInfoString(&buf, "WHEN (");
 
-		qual = stringToNode(TextDatumGetCString(value));
+		qual = DatumGetNodeTree(value);
 
 		relkind = get_rel_relkind(trigrec->tgrelid);
 
@@ -1356,13 +1356,10 @@ pg_get_indexdef_worker(Oid indexrelid, int colno,
 	if (!heap_attisnull(ht_idx, Anum_pg_index_indexprs, NULL))
 	{
 		Datum		exprsDatum;
-		char	   *exprsString;
 
 		exprsDatum = SysCacheGetAttrNotNull(INDEXRELID, ht_idx,
 											Anum_pg_index_indexprs);
-		exprsString = TextDatumGetCString(exprsDatum);
-		indexprs = (List *) stringToNode(exprsString);
-		pfree(exprsString);
+		indexprs = (List *) DatumGetNodeTree(exprsDatum);
 	}
 	else
 		indexprs = NIL;
@@ -1551,14 +1548,11 @@ pg_get_indexdef_worker(Oid indexrelid, int colno,
 		{
 			Node	   *node;
 			Datum		predDatum;
-			char	   *predString;
 
-			/* Convert text string to node tree */
+			/* Convert to node tree */
 			predDatum = SysCacheGetAttrNotNull(INDEXRELID, ht_idx,
 											   Anum_pg_index_indpred);
-			predString = TextDatumGetCString(predDatum);
-			node = (Node *) stringToNode(predString);
-			pfree(predString);
+			node = (Node *) DatumGetNodeTree(predDatum);
 
 			/* Deparse */
 			str = deparse_expression_pretty(node, context, false, false,
@@ -1695,13 +1689,10 @@ pg_get_statisticsobj_worker(Oid statextid, bool columns_only, bool missing_ok)
 	if (has_exprs)
 	{
 		Datum		exprsDatum;
-		char	   *exprsString;
 
 		exprsDatum = SysCacheGetAttrNotNull(STATEXTOID, statexttup,
 											Anum_pg_statistic_ext_stxexprs);
-		exprsString = TextDatumGetCString(exprsDatum);
-		exprs = (List *) stringToNode(exprsString);
-		pfree(exprsString);
+		exprs = (List *) DatumGetNodeTree(exprsDatum);
 	}
 	else
 		exprs = NIL;
@@ -1847,7 +1838,6 @@ pg_get_statisticsobjdef_expressions(PG_FUNCTION_ARGS)
 	ListCell   *lc;
 	List	   *exprs = NIL;
 	bool		has_exprs;
-	char	   *tmp;
 	ArrayBuildState *astate = NULL;
 
 	statexttup = SearchSysCache1(STATEXTOID, ObjectIdGetDatum(statextid));
@@ -1872,9 +1862,7 @@ pg_get_statisticsobjdef_expressions(PG_FUNCTION_ARGS)
 	 */
 	datum = SysCacheGetAttrNotNull(STATEXTOID, statexttup,
 								   Anum_pg_statistic_ext_stxexprs);
-	tmp = TextDatumGetCString(datum);
-	exprs = (List *) stringToNode(tmp);
-	pfree(tmp);
+	exprs = (List *) DatumGetNodeTree(datum);
 
 	context = deparse_context_for(get_relation_name(statextrec->stxrelid),
 								  statextrec->stxrelid);
@@ -1982,18 +1970,14 @@ pg_get_partkeydef_worker(Oid relid, int prettyFlags,
 	if (!heap_attisnull(tuple, Anum_pg_partitioned_table_partexprs, NULL))
 	{
 		Datum		exprsDatum;
-		char	   *exprsString;
 
 		exprsDatum = SysCacheGetAttrNotNull(PARTRELID, tuple,
 											Anum_pg_partitioned_table_partexprs);
-		exprsString = TextDatumGetCString(exprsDatum);
-		partexprs = (List *) stringToNode(exprsString);
+		partexprs = (List *) DatumGetNodeTree(exprsDatum);
 
 		if (!IsA(partexprs, List))
 			elog(ERROR, "unexpected node type found in partexprs: %d",
 				 (int) nodeTag(partexprs));
-
-		pfree(exprsString);
 	}
 	else
 		partexprs = NIL;
@@ -2479,7 +2463,6 @@ pg_get_constraintdef_worker(Oid constraintId, bool fullCommand,
 		case CONSTRAINT_CHECK:
 			{
 				Datum		val;
-				char	   *conbin;
 				char	   *consrc;
 				Node	   *expr;
 				List	   *context;
@@ -2488,8 +2471,7 @@ pg_get_constraintdef_worker(Oid constraintId, bool fullCommand,
 				val = SysCacheGetAttrNotNull(CONSTROID, tup,
 											 Anum_pg_constraint_conbin);
 
-				conbin = TextDatumGetCString(val);
-				expr = stringToNode(conbin);
+				expr = DatumGetNodeTree(val);
 
 				/* Set up deparsing context for Var nodes in constraint */
 				if (conForm->conrelid != InvalidOid)
@@ -2652,7 +2634,7 @@ decompile_column_index_array(Datum column_index_array, Oid relId,
 /* ----------
  * pg_get_expr			- Decompile an expression tree
  *
- * Input: an expression tree in nodeToString form, and a relation OID
+ * Input: an expression tree as a pg_node_tree datum, and a relation OID
  *
  * Output: reverse-listed expression
  *
@@ -2676,7 +2658,7 @@ decompile_column_index_array(Datum column_index_array, Oid relId,
 Datum
 pg_get_expr(PG_FUNCTION_ARGS)
 {
-	text	   *expr = PG_GETARG_TEXT_PP(0);
+	Datum		expr = PG_GETARG_DATUM(0);
 	Oid			relid = PG_GETARG_OID(1);
 	text	   *result;
 	int			prettyFlags;
@@ -2693,7 +2675,7 @@ pg_get_expr(PG_FUNCTION_ARGS)
 Datum
 pg_get_expr_ext(PG_FUNCTION_ARGS)
 {
-	text	   *expr = PG_GETARG_TEXT_PP(0);
+	Datum		expr = PG_GETARG_DATUM(0);
 	Oid			relid = PG_GETARG_OID(1);
 	bool		pretty = PG_GETARG_BOOL(2);
 	text	   *result;
@@ -2709,23 +2691,17 @@ pg_get_expr_ext(PG_FUNCTION_ARGS)
 }
 
 static text *
-pg_get_expr_worker(text *expr, Oid relid, int prettyFlags)
+pg_get_expr_worker(Datum expr, Oid relid, int prettyFlags)
 {
 	Node	   *node;
 	Node	   *tst;
 	Relids		relids;
 	List	   *context;
-	char	   *exprstr;
 	Relation	rel = NULL;
 	char	   *str;
 
-	/* Convert input pg_node_tree (really TEXT) object to C string */
-	exprstr = text_to_cstring(expr);
-
 	/* Convert expression to node tree */
-	node = (Node *) stringToNode(exprstr);
-
-	pfree(exprstr);
+	node = (Node *) DatumGetNodeTree(expr);
 
 	/*
 	 * Throw error if the input is a querytree rather than an expression tree.
@@ -3335,11 +3311,7 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 										 &isnull);
 		if (!isnull)
 		{
-			char	   *str;
-
-			str = TextDatumGetCString(proargdefaults);
-			argdefaults = castNode(List, stringToNode(str));
-			pfree(str);
+			argdefaults = castNode(List, DatumGetNodeTree(proargdefaults));
 			nextargdefault = list_head(argdefaults);
 			/* nlackdefaults counts only *input* arguments lacking defaults */
 			nlackdefaults = proc->pronargs - list_length(argdefaults);
@@ -3537,9 +3509,7 @@ pg_get_function_arg_default(PG_FUNCTION_ARGS)
 		PG_RETURN_NULL();
 	}
 
-	str = TextDatumGetCString(proargdefaults);
-	argdefaults = castNode(List, stringToNode(str));
-	pfree(str);
+	argdefaults = castNode(List, DatumGetNodeTree(proargdefaults));
 
 	proc = (Form_pg_proc) GETSTRUCT(proctup);
 
@@ -3590,7 +3560,7 @@ print_function_sqlbody(StringInfo buf, HeapTuple proctup)
 											&dpns.argnames);
 
 	tmp = SysCacheGetAttrNotNull(PROCOID, proctup, Anum_pg_proc_prosqlbody);
-	n = stringToNode(TextDatumGetCString(tmp));
+	n = DatumGetNodeTree(tmp);
 
 	if (IsA(n, List))
 	{
@@ -5372,8 +5342,7 @@ make_ruledef(StringInfo buf, HeapTuple ruletup, TupleDesc rulettc,
 	char		ev_type;
 	Oid			ev_class;
 	bool		is_instead;
-	char	   *ev_qual;
-	char	   *ev_action;
+	Node	   *ev_qual;
 	List	   *actions;
 	Relation	ev_relation;
 	TupleDesc	viewResultDesc = NULL;
@@ -5405,13 +5374,14 @@ make_ruledef(StringInfo buf, HeapTuple ruletup, TupleDesc rulettc,
 	is_instead = DatumGetBool(dat);
 
 	fno = SPI_fnumber(rulettc, "ev_qual");
-	ev_qual = SPI_getvalue(ruletup, rulettc, fno);
-	Assert(ev_qual != NULL);
+	dat = SPI_getbinval(ruletup, rulettc, fno, &isnull);
+	Assert(!isnull);
+	ev_qual = DatumGetNodeTree(dat);
 
 	fno = SPI_fnumber(rulettc, "ev_action");
-	ev_action = SPI_getvalue(ruletup, rulettc, fno);
-	Assert(ev_action != NULL);
-	actions = (List *) stringToNode(ev_action);
+	dat = SPI_getbinval(ruletup, rulettc, fno, &isnull);
+	Assert(!isnull);
+	actions = (List *) DatumGetNodeTree(dat);
 	if (actions == NIL)
 		elog(ERROR, "invalid empty ev_action list");
 
@@ -5463,9 +5433,8 @@ make_ruledef(StringInfo buf, HeapTuple ruletup, TupleDesc rulettc,
 					 generate_qualified_relation_name(ev_class));
 
 	/* If the rule has an event qualification, add it */
-	if (strcmp(ev_qual, "<>") != 0)
+	if (ev_qual != NULL)
 	{
-		Node	   *qual;
 		Query	   *query;
 		deparse_context context;
 		deparse_namespace dpns;
@@ -5473,8 +5442,6 @@ make_ruledef(StringInfo buf, HeapTuple ruletup, TupleDesc rulettc,
 		if (prettyFlags & PRETTYFLAG_INDENT)
 			appendStringInfoString(buf, "\n  ");
 		appendStringInfoString(buf, " WHERE ");
-
-		qual = stringToNode(ev_qual);
 
 		/*
 		 * We need to make a context for recognizing any Vars in the qual
@@ -5509,7 +5476,7 @@ make_ruledef(StringInfo buf, HeapTuple ruletup, TupleDesc rulettc,
 
 		set_deparse_for_query(&dpns, query, NIL);
 
-		get_rule_expr(qual, &context, false);
+		get_rule_expr(ev_qual, &context, false);
 	}
 
 	appendStringInfoString(buf, " DO ");
@@ -5564,8 +5531,7 @@ make_viewdef(StringInfo buf, HeapTuple ruletup, TupleDesc rulettc,
 	char		ev_type;
 	Oid			ev_class;
 	bool		is_instead;
-	char	   *ev_qual;
-	char	   *ev_action;
+	Node	   *ev_qual;
 	List	   *actions;
 	Relation	ev_relation;
 	int			fno;
@@ -5591,13 +5557,14 @@ make_viewdef(StringInfo buf, HeapTuple ruletup, TupleDesc rulettc,
 	is_instead = DatumGetBool(dat);
 
 	fno = SPI_fnumber(rulettc, "ev_qual");
-	ev_qual = SPI_getvalue(ruletup, rulettc, fno);
-	Assert(ev_qual != NULL);
+	dat = SPI_getbinval(ruletup, rulettc, fno, &isnull);
+	Assert(!isnull);
+	ev_qual = DatumGetNodeTree(dat);
 
 	fno = SPI_fnumber(rulettc, "ev_action");
-	ev_action = SPI_getvalue(ruletup, rulettc, fno);
-	Assert(ev_action != NULL);
-	actions = (List *) stringToNode(ev_action);
+	dat = SPI_getbinval(ruletup, rulettc, fno, &isnull);
+	Assert(!isnull);
+	actions = (List *) DatumGetNodeTree(dat);
 
 	if (list_length(actions) != 1)
 	{
@@ -5608,7 +5575,7 @@ make_viewdef(StringInfo buf, HeapTuple ruletup, TupleDesc rulettc,
 	query = (Query *) linitial(actions);
 
 	if (ev_type != '1' || !is_instead ||
-		strcmp(ev_qual, "<>") != 0 || query->commandType != CMD_SELECT)
+		ev_qual != NULL || query->commandType != CMD_SELECT)
 	{
 		/* keep output buffer empty and leave */
 		return;

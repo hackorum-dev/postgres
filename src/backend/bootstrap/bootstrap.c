@@ -776,7 +776,6 @@ InsertOneProargdefaultsValue(const char *value)
 	bool	   *array_nulls;
 	int			array_count;
 	List	   *proargdefaults;
-	char	   *nodestring;
 
 	/* The pg_proc columns we need to use must have been filled already */
 	StaticAssertDecl(Anum_pg_proc_pronargs < Anum_pg_proc_proargdefaults,
@@ -846,12 +845,8 @@ InsertOneProargdefaultsValue(const char *value)
 		proargdefaults = lappend(proargdefaults, defConst);
 	}
 
-	/*
-	 * Flatten the List to a node-tree string, then convert to a text datum,
-	 * which is the storage representation of pg_node_tree.
-	 */
-	nodestring = nodeToString(proargdefaults);
-	values[Anum_pg_proc_proargdefaults - 1] = CStringGetTextDatum(nodestring);
+	/* Flatten the List to a pg_node_tree datum */
+	values[Anum_pg_proc_proargdefaults - 1] = NodeTreeGetDatum(proargdefaults);
 	Nulls[Anum_pg_proc_proargdefaults - 1] = false;
 
 	/*

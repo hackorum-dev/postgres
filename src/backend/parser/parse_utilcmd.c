@@ -1875,12 +1875,7 @@ generateClonedIndexStmt(RangeVar *heapRel, Relation source_idx,
 	datum = SysCacheGetAttr(INDEXRELID, ht_idx,
 							Anum_pg_index_indexprs, &isnull);
 	if (!isnull)
-	{
-		char	   *exprsString;
-
-		exprsString = TextDatumGetCString(datum);
-		indexprs = (List *) stringToNode(exprsString);
-	}
+		indexprs = (List *) DatumGetNodeTree(datum);
 	else
 		indexprs = NIL;
 
@@ -2025,13 +2020,11 @@ generateClonedIndexStmt(RangeVar *heapRel, Relation source_idx,
 							Anum_pg_index_indpred, &isnull);
 	if (!isnull)
 	{
-		char	   *pred_str;
 		Node	   *pred_tree;
 		bool		found_whole_row;
 
-		/* Convert text string to node tree */
-		pred_str = TextDatumGetCString(datum);
-		pred_tree = (Node *) stringToNode(pred_str);
+		/* Convert to node tree */
+		pred_tree = (Node *) DatumGetNodeTree(datum);
 
 		/* Adjust Vars to match new table's column numbering */
 		pred_tree = map_variable_attnos(pred_tree,
@@ -2146,10 +2139,8 @@ generateClonedExtStatsStmt(RangeVar *heapRel, Oid heapRelid,
 	{
 		ListCell   *lc;
 		List	   *exprs = NIL;
-		char	   *exprsString;
 
-		exprsString = TextDatumGetCString(datum);
-		exprs = (List *) stringToNode(exprsString);
+		exprs = (List *) DatumGetNodeTree(datum);
 
 		foreach(lc, exprs)
 		{
@@ -2169,8 +2160,6 @@ generateClonedExtStatsStmt(RangeVar *heapRel, Oid heapRelid,
 
 			def_names = lappend(def_names, selem);
 		}
-
-		pfree(exprsString);
 	}
 
 	/* finally, build the output node */

@@ -598,31 +598,19 @@ UpdateIndexRelation(Oid indexoid,
 	indoption = buildint2vector(coloptions, indexInfo->ii_NumIndexKeyAttrs);
 
 	/*
-	 * Convert the index expressions (if any) to a text datum
+	 * Convert the index expressions (if any) to a pg_node_tree datum
 	 */
 	if (indexInfo->ii_Expressions != NIL)
-	{
-		char	   *exprsString;
-
-		exprsString = nodeToString(indexInfo->ii_Expressions);
-		exprsDatum = CStringGetTextDatum(exprsString);
-		pfree(exprsString);
-	}
+		exprsDatum = NodeTreeGetDatum(indexInfo->ii_Expressions);
 	else
 		exprsDatum = (Datum) 0;
 
 	/*
-	 * Convert the index predicate (if any) to a text datum.  Note we convert
-	 * implicit-AND format to normal explicit-AND for storage.
+	 * Convert the index predicate (if any) to a pg_node_tree datum.  Note we
+	 * convert implicit-AND format to normal explicit-AND for storage.
 	 */
 	if (indexInfo->ii_Predicate != NIL)
-	{
-		char	   *predString;
-
-		predString = nodeToString(make_ands_explicit(indexInfo->ii_Predicate));
-		predDatum = CStringGetTextDatum(predString);
-		pfree(predString);
-	}
+		predDatum = NodeTreeGetDatum(make_ands_explicit(indexInfo->ii_Predicate));
 	else
 		predDatum = (Datum) 0;
 
@@ -1381,27 +1369,21 @@ index_create_copy(Relation heapRelation, uint16 flags,
 	if (oldInfo->ii_Expressions != NIL)
 	{
 		Datum		exprDatum;
-		char	   *exprString;
 
 		exprDatum = SysCacheGetAttrNotNull(INDEXRELID, indexTuple,
 										   Anum_pg_index_indexprs);
-		exprString = TextDatumGetCString(exprDatum);
-		indexExprs = (List *) stringToNode(exprString);
-		pfree(exprString);
+		indexExprs = (List *) DatumGetNodeTree(exprDatum);
 	}
 	if (oldInfo->ii_Predicate != NIL)
 	{
 		Datum		predDatum;
-		char	   *predString;
 
 		predDatum = SysCacheGetAttrNotNull(INDEXRELID, indexTuple,
 										   Anum_pg_index_indpred);
-		predString = TextDatumGetCString(predDatum);
-		indexPreds = (List *) stringToNode(predString);
+		indexPreds = (List *) DatumGetNodeTree(predDatum);
 
 		/* Also convert to implicit-AND format */
 		indexPreds = make_ands_implicit((Expr *) indexPreds);
-		pfree(predString);
 	}
 
 	/*

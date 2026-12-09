@@ -40,7 +40,6 @@ Oid
 StoreAttrDefault(Relation rel, AttrNumber attnum,
 				 Node *expr, bool is_internal)
 {
-	char	   *adbin;
 	Relation	adrel;
 	HeapTuple	tuple;
 	Datum		values[Natts_pg_attrdef];
@@ -59,11 +58,6 @@ StoreAttrDefault(Relation rel, AttrNumber attnum,
 	adrel = table_open(AttrDefaultRelationId, RowExclusiveLock);
 
 	/*
-	 * Flatten expression to string form for storage.
-	 */
-	adbin = nodeToString(expr);
-
-	/*
 	 * Make the pg_attrdef entry.
 	 */
 	attrdefOid = GetNewOidWithIndex(adrel, AttrDefaultOidIndexId,
@@ -71,7 +65,7 @@ StoreAttrDefault(Relation rel, AttrNumber attnum,
 	values[Anum_pg_attrdef_oid - 1] = ObjectIdGetDatum(attrdefOid);
 	values[Anum_pg_attrdef_adrelid - 1] = ObjectIdGetDatum(RelationGetRelid(rel));
 	values[Anum_pg_attrdef_adnum - 1] = Int16GetDatum(attnum);
-	values[Anum_pg_attrdef_adbin - 1] = CStringGetTextDatum(adbin);
+	values[Anum_pg_attrdef_adbin - 1] = NodeTreeGetDatum(expr);
 
 	tuple = heap_form_tuple(adrel->rd_att, values, nulls);
 	CatalogTupleInsert(adrel, tuple);
@@ -85,7 +79,6 @@ StoreAttrDefault(Relation rel, AttrNumber attnum,
 	/* now can free some of the stuff allocated above */
 	pfree(DatumGetPointer(values[Anum_pg_attrdef_adbin - 1]));
 	heap_freetuple(tuple);
-	pfree(adbin);
 
 	/*
 	 * Update the pg_attribute entry for the column to show that a default
