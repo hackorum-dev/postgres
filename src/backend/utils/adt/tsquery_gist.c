@@ -69,16 +69,28 @@ gtsquery_consistent(PG_FUNCTION_ARGS)
 	switch (strategy)
 	{
 		case RTContainsStrategyNumber:
-			if (GIST_LEAF(entry))
-				retval = (key & sq) == sq;
-			else
-				retval = (key & sq) != 0;
+
+			/*
+			 * The key must have all the bits of the query.  This works on
+			 * internal pages too, since their keys are the union of the keys
+			 * below.  Note that an empty query has an empty signature, and
+			 * every tsquery contains it.
+			 */
+			retval = (key & sq) == sq;
 			break;
 		case RTContainedByStrategyNumber:
 			if (GIST_LEAF(entry))
 				retval = (key & sq) == key;
 			else
-				retval = (key & sq) != 0;
+			{
+				/*
+				 * An empty tsquery has an empty signature, and it is
+				 * contained by anything.  Unfortunately, because such entries
+				 * could be anywhere in the index, we must search the whole
+				 * tree.
+				 */
+				retval = true;
+			}
 			break;
 		default:
 			retval = false;
