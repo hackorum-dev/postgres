@@ -142,4 +142,55 @@ while ($max_attempts-- >= 0)
 }
 ok($max_attempts > 0, "invalid directory creation is detected");
 
+# Move a database to another tablespace and back, with a restartpoint on
+# the standby inside the first move.  movedb() writes a checkpoint between
+# its copy record and its drop record, so after a standby crash, recovery
+# replays the drop record of the first move.  The directory it names holds
+# the database again by then, and must survive replay.
+$node_primary = PostgreSQL::Test::Cluster->new('primary_move_back');
+$node_primary->init(allows_streaming => 1);
+$node_primary->append_conf('postgresql.conf',
+	"allow_in_place_tablespaces = on");
+$node_primary->start;
+$node_primary->safe_psql(
+	'postgres', q[
+		CREATE TABLESPACE move_ts LOCATION '';
+		CREATE DATABASE move_db;
+	]);
+$node_primary->safe_psql('move_db',
+	'CREATE TABLE t AS SELECT generate_series(1, 10) AS a');
+$node_primary->backup($backup_name);
+
+$node_standby = PostgreSQL::Test::Cluster->new('standby_move_back');
+$node_standby->init_from_backup($node_primary, $backup_name,
+	has_streaming => 1);
+$node_standby->append_conf(
+	'postgresql.conf', q[
+allow_in_place_tablespaces = on
+checkpoint_timeout = 1h
+]);
+$node_standby->start;
+
+# The last checkpoint record replayed by the standby is the one between the
+# copy and the drop of this move.  Use it for a restartpoint.
+$node_primary->safe_psql('postgres',
+	'ALTER DATABASE move_db SET TABLESPACE move_ts');
+$node_primary->wait_for_replay_catchup($node_standby);
+$node_standby->safe_psql('postgres', 'CHECKPOINT');
+
+$node_primary->safe_psql('postgres',
+	'ALTER DATABASE move_db SET TABLESPACE pg_default');
+# The drop record of the move is not flushed by itself.
+$node_primary->safe_psql('postgres', 'CREATE TABLE flush_wal ()');
+$node_primary->wait_for_replay_catchup($node_standby);
+is($node_standby->safe_psql('move_db', 'SELECT count(*) FROM t'),
+	'10', 'moved database readable on standby before crash');
+
+$node_standby->stop('immediate');
+$node_standby->start;
+my ($ret, $stdout, $stderr) =
+  $node_standby->psql('move_db', 'SELECT count(*) FROM t');
+is($stdout, '10', 'moved database readable on standby after crash');
+note "psql error: $stderr" if $ret != 0;
+
 done_testing();
