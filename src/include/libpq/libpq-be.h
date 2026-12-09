@@ -138,6 +138,11 @@ typedef struct Port
 	int			remote_hostname_resolv; /* see above */
 	int			remote_hostname_errcode;	/* see above */
 	char	   *remote_port;	/* text rep of remote port */
+	bool		proxy_protocol; /* accepted on proxy_port */
+	SockAddr	proxy_addr;		/* real TCP peer (the proxy itself) */
+	char	   *proxy_host;		/* name (or ip addr) of the proxy */
+	char	   *proxy_hostname; /* name (not ip addr) of the proxy */
+	char	   *proxy_port;		/* text rep of the proxy's port */
 
 	/* local_host is filled only if needed (see log_status_format) */
 	char		local_host[64]; /* ip addr of local socket for client conn */
@@ -249,6 +254,7 @@ typedef struct ClientSocket
 {
 	pgsocket	sock;			/* File descriptor */
 	SockAddr	raddr;			/* remote addr (client) */
+	bool		proxy;			/* accepted on proxy_port */
 } ClientSocket;
 
 #ifdef USE_SSL

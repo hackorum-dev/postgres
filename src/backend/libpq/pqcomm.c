@@ -180,6 +180,7 @@ pq_init(ClientSocket *client_sock)
 	port->sock = client_sock->sock;
 	memcpy(&port->raddr.addr, &client_sock->raddr.addr, client_sock->raddr.salen);
 	port->raddr.salen = client_sock->raddr.salen;
+	port->proxy_protocol = client_sock->proxy;
 
 	/* fill in the server (local) address */
 	port->laddr.salen = sizeof(port->laddr.addr);
@@ -1091,7 +1092,7 @@ pq_getbytes(void *b, size_t len)
  *		returns 0 if OK, EOF if trouble
  * --------------------------------
  */
-static int
+int
 pq_discardbytes(size_t len)
 {
 	size_t		amount;
