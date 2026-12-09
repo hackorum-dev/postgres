@@ -758,6 +758,20 @@ SELECT to_tsvector('foo bar') @@
 SELECT to_tsvector('bar baz') @@
   ts_rewrite(tsquery_phrase('foo', 'foo'), 'foo', 'bar | baz');
 
+-- GiST searches must find empty tsqueries, which have an empty signature.
+-- Use enough rows that the index has more than one level.
+CREATE TEMP TABLE test_tsquery_empty (q tsquery);
+INSERT INTO test_tsquery_empty
+  SELECT (ARRAY['', 'a', 'a & b', 'b:*']::tsquery[])[1 + i % 4]
+  FROM generate_series(1, 1000) i;
+CREATE INDEX ON test_tsquery_empty USING gist (q);
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM test_tsquery_empty WHERE q <@ 'zz';
+SELECT count(*) FROM test_tsquery_empty WHERE q <@ 'zz';
+SELECT count(*) FROM test_tsquery_empty WHERE q @> '';
+SELECT count(*) FROM test_tsquery_empty WHERE q @> 'a & b';
+DROP TABLE test_tsquery_empty;
+
 RESET enable_seqscan;
 
 --test GUC
