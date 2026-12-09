@@ -209,6 +209,12 @@ replace MarkBufferDirtyHint() with MarkBufferDirty() here on the grounds that
 the FSM survives torn pages; it does, but the rest of the system is not
 promised the same.
 
+One exception is the redo of XLOG2_CHECKSUMS_REWRITE_FORK, which dirties
+with MarkBufferDirty() the FSM pages a standby has but the primary never
+logged, so that they get a checksum when data checksums are enabled online.
+Unlike the FSM updates in heap redo, it is done every time the record is
+replayed, so a torn page is fixed by replaying it again after a crash.
+
 Relation extension is not WAL-logged.  Hence, after WAL replay, an on-disk FSM
 slot may indicate free space in PageIsNew() blocks that never reached disk.
 We detect this case by comparing against the actual relation size, and we mark

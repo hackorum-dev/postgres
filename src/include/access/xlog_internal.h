@@ -294,6 +294,14 @@ typedef struct xl_checksum_state
 	ChecksumStateType new_checksum_state;
 } xl_checksum_state;
 
+/* Information logged to have replay rewrite the tail of a relation fork */
+typedef struct xl_checksum_rewrite_fork
+{
+	RelFileLocator rlocator;
+	ForkNumber	forknum;
+	BlockNumber firstblk;
+} xl_checksum_rewrite_fork;
+
 /* Overwrite of prior contrecord */
 typedef struct xl_overwrite_contrecord
 {
