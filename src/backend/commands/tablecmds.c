@@ -9208,6 +9208,22 @@ ATExecDropIdentity(Relation rel, const char *colName, bool missing_ok, LOCKMODE 
 
 	if (!attTup->attidentity)
 	{
+		/*
+		 * A partition reached by recursion may lack the identity property,
+		 * because older versions of ATTACH PARTITION did not set it in the
+		 * partitions of the attached table.  Warn and skip, as an error here
+		 * would leave a concurrent detach unable to finish.
+		 */
+		if (recursing)
+		{
+			ereport(WARNING,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("column \"%s\" of relation \"%s\" is not an identity column, skipping",
+							colName, RelationGetRelationName(rel))));
+			heap_freetuple(tuple);
+			table_close(attrelation, RowExclusiveLock);
+			return InvalidObjectAddress;
+		}
 		if (!missing_ok)
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
