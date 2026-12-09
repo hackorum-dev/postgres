@@ -157,20 +157,21 @@ typedef struct BTMetaPageData
  *
  * We actually need to be able to fit three items on every page,
  * so restrict any one item to 1/3 the per-page available space.
+ * With 32kB pages, 1/3 of a page is more than the tuple length field
+ * in IndexTupleData can represent, so also restrict any one item to
+ * INDEX_SIZE_MASK.
  *
  * There are rare cases where _bt_truncate() will need to enlarge
  * a heap index tuple to make space for a tiebreaker heap TID
  * attribute, which we account for here.
  */
 #define BTMaxItemSize \
-	(MAXALIGN_DOWN((BLCKSZ - \
-					MAXALIGN(SizeOfPageHeaderData + 3*sizeof(ItemIdData)) - \
-					MAXALIGN(sizeof(BTPageOpaqueData))) / 3) - \
-					MAXALIGN(sizeof(ItemPointerData)))
+	(BTMaxItemSizeNoHeapTid - MAXALIGN(sizeof(ItemPointerData)))
 #define BTMaxItemSizeNoHeapTid \
-	MAXALIGN_DOWN((BLCKSZ - \
-				   MAXALIGN(SizeOfPageHeaderData + 3*sizeof(ItemIdData)) - \
-				   MAXALIGN(sizeof(BTPageOpaqueData))) / 3)
+	Min(MAXALIGN_DOWN(INDEX_SIZE_MASK), \
+		MAXALIGN_DOWN((BLCKSZ - \
+					   MAXALIGN(SizeOfPageHeaderData + 3*sizeof(ItemIdData)) - \
+					   MAXALIGN(sizeof(BTPageOpaqueData))) / 3))
 
 /*
  * MaxTIDsPerBTreePage is an upper bound on the number of heap TIDs tuples
