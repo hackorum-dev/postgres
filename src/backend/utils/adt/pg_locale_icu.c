@@ -451,10 +451,25 @@ pg_ucasemap_open(const char *loc_str)
 	UErrorCode	status = U_ZERO_ERROR;
 	UCaseMap   *casemap;
 	char	   *fixed_str;
+	char		lang[ULOC_FULLNAME_CAPACITY];
 
 	fixed_str = fix_icu_locale_str(loc_str);
 
-	casemap = ucasemap_open(fixed_str, foldcase_options(fixed_str), &status);
+	/*
+	 * Strip away keywrods as a workaround for a bug in ICU4C where
+	 * ucase_getCaseLocale() does not parse locales with keywords, e.g.
+	 * "tr-u-kn", correctly.
+	 */
+	uloc_getBaseName(fixed_str, lang, ULOC_FULLNAME_CAPACITY, &status);
+	if (U_FAILURE(status) || status == U_STRING_NOT_TERMINATED_WARNING)
+		/* use original string for error report */
+		ereport(ERROR,
+				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				errmsg("could not open casemap for locale \"%s\": %s",
+					   loc_str, u_errorName(status)));
+
+	status = U_ZERO_ERROR;
+	casemap = ucasemap_open(lang, foldcase_options(fixed_str), &status);
 	if (U_FAILURE(status))
 		/* use original string for error report */
 		ereport(ERROR,
