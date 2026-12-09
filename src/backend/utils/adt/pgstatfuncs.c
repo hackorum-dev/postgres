@@ -412,12 +412,65 @@ pg_stat_get_progress_info(PG_FUNCTION_ARGS)
 }
 
 /*
+ * Fill the three consecutive address, host name and port columns of
+ * pg_stat_get_activity from a backend's client or proxy address.
+ */
+static void
+set_addr_columns(const SockAddr *addr, const char *hostname,
+				 Datum *values, bool *nulls)
+{
+	char		remote_host[NI_MAXHOST];
+	char		remote_port[NI_MAXSERV];
+
+	nulls[0] = nulls[1] = nulls[2] = true;
+
+	/* An all-zero address is unknown */
+	if (pg_memory_is_all_zeros(addr, sizeof(*addr)))
+		return;
+
+	if (addr->addr.ss_family == AF_UNIX)
+	{
+		/*
+		 * Unix sockets report NULL for host and -1 for port.  This tells them
+		 * apart from connections without permission to view them or with
+		 * errors.
+		 */
+		values[2] = Int32GetDatum(-1);
+		nulls[2] = false;
+		return;
+	}
+
+	/* Should never happen */
+	if (addr->addr.ss_family != AF_INET && addr->addr.ss_family != AF_INET6)
+		return;
+
+	remote_host[0] = '\0';
+	remote_port[0] = '\0';
+	if (pg_getnameinfo_all(&addr->addr, addr->salen,
+						   remote_host, sizeof(remote_host),
+						   remote_port, sizeof(remote_port),
+						   NI_NUMERICHOST | NI_NUMERICSERV) != 0)
+		return;
+
+	clean_ipv6_addr(addr->addr.ss_family, remote_host);
+	values[0] = DirectFunctionCall1(inet_in, CStringGetDatum(remote_host));
+	nulls[0] = false;
+	if (hostname && hostname[0])
+	{
+		values[1] = CStringGetTextDatum(hostname);
+		nulls[1] = false;
+	}
+	values[2] = Int32GetDatum(atoi(remote_port));
+	nulls[2] = false;
+}
+
+/*
  * Returns activity of PG backends.
  */
 Datum
 pg_stat_get_activity(PG_FUNCTION_ARGS)
 {
-#define PG_STAT_GET_ACTIVITY_COLS	31
+#define PG_STAT_GET_ACTIVITY_COLS	34
 	int			num_backends = pgstat_fetch_stat_numbackends();
 	int			curr_backend;
 	int			pid = PG_ARGISNULL(0) ? -1 : PG_GETARG_INT32(0);
@@ -599,69 +652,9 @@ pg_stat_get_activity(PG_FUNCTION_ARGS)
 			else
 				nulls[11] = true;
 
-			/* A zeroed client addr means we don't know */
-			if (pg_memory_is_all_zeros(&beentry->st_clientaddr,
-									   sizeof(beentry->st_clientaddr)))
-			{
-				nulls[12] = true;
-				nulls[13] = true;
-				nulls[14] = true;
-			}
-			else
-			{
-				if (beentry->st_clientaddr.addr.ss_family == AF_INET ||
-					beentry->st_clientaddr.addr.ss_family == AF_INET6)
-				{
-					char		remote_host[NI_MAXHOST];
-					char		remote_port[NI_MAXSERV];
-					int			ret;
+			set_addr_columns(&beentry->st_clientaddr, beentry->st_clienthostname,
+							 &values[12], &nulls[12]);
 
-					remote_host[0] = '\0';
-					remote_port[0] = '\0';
-					ret = pg_getnameinfo_all(&beentry->st_clientaddr.addr,
-											 beentry->st_clientaddr.salen,
-											 remote_host, sizeof(remote_host),
-											 remote_port, sizeof(remote_port),
-											 NI_NUMERICHOST | NI_NUMERICSERV);
-					if (ret == 0)
-					{
-						clean_ipv6_addr(beentry->st_clientaddr.addr.ss_family, remote_host);
-						values[12] = DirectFunctionCall1(inet_in,
-														 CStringGetDatum(remote_host));
-						if (beentry->st_clienthostname &&
-							beentry->st_clienthostname[0])
-							values[13] = CStringGetTextDatum(beentry->st_clienthostname);
-						else
-							nulls[13] = true;
-						values[14] = Int32GetDatum(atoi(remote_port));
-					}
-					else
-					{
-						nulls[12] = true;
-						nulls[13] = true;
-						nulls[14] = true;
-					}
-				}
-				else if (beentry->st_clientaddr.addr.ss_family == AF_UNIX)
-				{
-					/*
-					 * Unix sockets always reports NULL for host and -1 for
-					 * port, so it's possible to tell the difference to
-					 * connections we have no permissions to view, or with
-					 * errors.
-					 */
-					nulls[12] = true;
-					nulls[13] = true;
-					values[14] = Int32GetDatum(-1);
-				}
-				else
-				{
-					/* Unknown address type, should never happen */
-					nulls[12] = true;
-					nulls[13] = true;
-					nulls[14] = true;
-				}
-			}
 			/* Add backend type */
 			if (beentry->st_backendType == B_BG_WORKER)
 			{
@@ -731,6 +724,9 @@ pg_stat_get_activity(PG_FUNCTION_ARGS)
 				nulls[30] = true;
 			else
 				values[30] = Int64GetDatum(beentry->st_query_id);
+
+			set_addr_columns(&beentry->st_proxyaddr, beentry->st_proxyhostname,
+							 &values[31], &nulls[31]);
 		}
 		else
 		{
@@ -760,6 +756,9 @@ pg_stat_get_activity(PG_FUNCTION_ARGS)
 			nulls[28] = true;
 			nulls[29] = true;
 			nulls[30] = true;
+			nulls[31] = true;
+			nulls[32] = true;
+			nulls[33] = true;
 		}
 
 		tuplestore_putvalues(rsinfo->setResult, rsinfo->setDesc, values, nulls);
