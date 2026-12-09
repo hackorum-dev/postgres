@@ -356,3 +356,45 @@ SELECT * FROM tab_anti t1 WHERE t1.a IN
   (SELECT t1.b FROM tab_anti t3 WHERE t2.a > 1 OFFSET 0));
 
 DROP TABLE tab_anti;
+
+-- Ensure that when the same outer expression is used by two hashable join
+-- clauses with different notions of equality, Memoize uses both operators
+-- for its cache keys rather than only the first one.
+BEGIN;
+
+CREATE FUNCTION test_memoize_cieq(text, text) RETURNS bool
+  AS $$ BEGIN RETURN lower($1) = lower($2); END $$
+  LANGUAGE plpgsql IMMUTABLE STRICT;
+CREATE FUNCTION test_memoize_cihash(text) RETURNS int
+  AS $$ BEGIN RETURN hashtext(lower($1)); END $$
+  LANGUAGE plpgsql IMMUTABLE STRICT;
+CREATE OPERATOR =~= (LEFTARG = text, RIGHTARG = text,
+  FUNCTION = test_memoize_cieq, COMMUTATOR = =~=, HASHES);
+CREATE OPERATOR CLASS test_memoize_ciops FOR TYPE text USING hash AS
+  OPERATOR 1 =~= (text, text),
+  FUNCTION 1 test_memoize_cihash(text);
+
+CREATE TABLE test_memoize_ci (x text, y text);
+INSERT INTO test_memoize_ci
+  SELECT v, v FROM (VALUES ('abc'), ('ABC')) s(v), generate_series(1, 10);
+CREATE INDEX ON test_memoize_ci (y);
+ANALYZE test_memoize_ci;
+
+SET LOCAL enable_hashjoin TO off;
+SET LOCAL enable_mergejoin TO off;
+SET LOCAL enable_bitmapscan TO off;
+
+-- Ensure we get a Memoize plan with two cache keys
+EXPLAIN (COSTS OFF)
+SELECT DISTINCT t1.x, t2.x
+FROM test_memoize_ci t1 INNER JOIN test_memoize_ci t2
+  ON t2.x =~= t1.x AND t2.y = t1.x
+ORDER BY 1, 2;
+
+-- Ensure we get the expected results
+SELECT DISTINCT t1.x, t2.x
+FROM test_memoize_ci t1 INNER JOIN test_memoize_ci t2
+  ON t2.x =~= t1.x AND t2.y = t1.x
+ORDER BY 1, 2;
+
+ROLLBACK;
