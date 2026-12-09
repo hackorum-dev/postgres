@@ -17,6 +17,7 @@
 #include <limits.h>
 
 #include "access/nbtree.h"
+#include "access/tsmapi.h"
 #include "catalog/pg_constraint.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
@@ -100,6 +101,7 @@ static void build_child_join_reltarget(PlannerInfo *root,
 									   AppendRelInfo **appinfos);
 static bool eager_aggregation_possible_for_relation(PlannerInfo *root,
 													RelOptInfo *rel);
+static bool lateral_rel_has_volatile(PlannerInfo *root, RelOptInfo *rel);
 static bool init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
 								  PathTarget *target, PathTarget *agg_input,
 								  List **group_clauses, List **group_exprs);
@@ -3061,7 +3063,8 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 
 	/*
 	 * Likewise for a relation laterally referenced by one whose own target or
-	 * restriction clauses are volatile: grouping would evaluate those once
+	 * restriction clauses are volatile, or whose function, VALUES list, table
+	 * function or TABLESAMPLE clause is: grouping would evaluate those once
 	 * per group rather than per row.  The reference may be to any base
 	 * relation in rel; as for join clauses, we don't look inside a
 	 * referencing subquery.
@@ -3082,21 +3085,12 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 											   refrelid)) >= 0)
 			{
 				RelOptInfo *refrel = find_base_rel_ignore_join(root, refrelid);
-				ListCell   *lc2;
 
 				if (refrel == NULL)
 					continue;
 
-				if (contain_volatile_functions((Node *) refrel->reltarget->exprs))
+				if (lateral_rel_has_volatile(root, refrel))
 					return false;
-
-				foreach(lc2, refrel->baserestrictinfo)
-				{
-					RestrictInfo *rinfo = lfirst_node(RestrictInfo, lc2);
-
-					if (contain_volatile_functions((Node *) rinfo))
-						return false;
-				}
 			}
 		}
 	}
@@ -3140,6 +3134,105 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 	}
 
 	return true;
+}
+
+/*
+ * lateral_rel_has_volatile
+ *	  Check whether the given relation, which laterally references some other
+ *	  relation, contains volatile functions that are evaluated each time it is
+ *	  rescanned.
+ */
+static bool
+lateral_rel_has_volatile(PlannerInfo *root, RelOptInfo *rel)
+{
+	RangeTblEntry *rte = root->simple_rte_array[rel->relid];
+	ListCell   *lc;
+
+	if (contain_volatile_functions((Node *) rel->reltarget->exprs))
+		return true;
+
+	foreach(lc, rel->baserestrictinfo)
+	{
+		RestrictInfo *rinfo = lfirst_node(RestrictInfo, lc);
+
+		if (contain_volatile_functions((Node *) rinfo))
+			return true;
+	}
+
+	/*
+	 * Its join clauses too: the relation can be joined to a third one below
+	 * the join to the relation it references, and that join is then rescanned
+	 * along with it.  Such a clause need not appear in the joininfo of any
+	 * relation being grouped.
+	 */
+	foreach(lc, rel->joininfo)
+	{
+		RestrictInfo *rinfo = lfirst_node(RestrictInfo, lc);
+
+		if (contain_volatile_functions((Node *) rinfo))
+			return true;
+	}
+
+	/*
+	 * The relation is rescanned for each outer row, and the expressions held
+	 * in its RTE are then evaluated again, so check those too.  We don't look
+	 * inside a subquery, though: a sub-select is treated as hiding its
+	 * volatility.
+	 */
+	switch (rte->rtekind)
+	{
+		case RTE_RELATION:
+
+			/*
+			 * A TABLESAMPLE clause can contain lateral references.  Besides
+			 * its arguments, check whether the sampling method returns the
+			 * same rows on each rescan with the same parameters: one that
+			 * doesn't, such as SYSTEM_TIME, is as volatile as a volatile
+			 * function would be.
+			 */
+			if (rte->tablesample &&
+				(contain_volatile_functions((Node *) rte->tablesample) ||
+				 !GetTsmRoutine(rte->tablesample->tsmhandler)->repeatable_across_scans))
+				return true;
+			break;
+		case RTE_FUNCTION:
+			if (contain_volatile_functions((Node *) rte->functions))
+				return true;
+			break;
+		case RTE_TABLEFUNC:
+			if (contain_volatile_functions((Node *) rte->tablefunc))
+				return true;
+			break;
+		case RTE_VALUES:
+			if (contain_volatile_functions((Node *) rte->values_lists))
+				return true;
+			break;
+		default:
+			break;
+	}
+
+	/*
+	 * If the relation is an appendrel parent, such as a flattened UNION ALL
+	 * subquery, it is its children that are scanned, so check them too.  They
+	 * are separate relations to the planner, not a sub-select.
+	 */
+	if (rte->inh)
+	{
+		foreach(lc, root->append_rel_list)
+		{
+			AppendRelInfo *appinfo = lfirst_node(AppendRelInfo, lc);
+			RelOptInfo *childrel;
+
+			if (appinfo->parent_relid != rel->relid)
+				continue;
+
+			childrel = root->simple_rel_array[appinfo->child_relid];
+			if (childrel != NULL && lateral_rel_has_volatile(root, childrel))
+				return true;
+		}
+	}
+
+	return false;
 }
 
 /*

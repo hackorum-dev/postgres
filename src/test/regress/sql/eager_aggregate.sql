@@ -193,6 +193,63 @@ SELECT t1.a, avg(t2.c)
        LATERAL (SELECT t2.b + 1 AS y OFFSET 0) s
   WHERE random() * s.y < 5
 GROUP BY t1.a ORDER BY t1.a;
+
+-- Likewise for a laterally-referenced function, VALUES list or table function
+-- containing volatile functions
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL generate_series(1, t2.b + (random() * 2)::int) g
+GROUP BY t1.a ORDER BY t1.a;
+
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL (VALUES (t2.b + random()), (t2.b)) v(r)
+  WHERE v.r < 5
+GROUP BY t1.a ORDER BY t1.a;
+
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL JSON_TABLE(jsonb_build_array(t2.b, random()), '$[*]'
+                          COLUMNS (v float8 PATH '$')) j
+  WHERE j.v < 5
+GROUP BY t1.a ORDER BY t1.a;
+
+-- ... and for a laterally-referenced TABLESAMPLE with volatile arguments
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL (SELECT * FROM eager_agg_t3
+                TABLESAMPLE BERNOULLI (t2.b + random())) s
+GROUP BY t1.a ORDER BY t1.a;
+
+-- but BERNOULLI returns the same sample on each rescan with the same
+-- parameters, even without REPEATABLE, so eager aggregation is allowed
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL (SELECT * FROM eager_agg_t3 TABLESAMPLE BERNOULLI (t2.b)) s
+GROUP BY t1.a ORDER BY t1.a;
+
+-- Likewise for a laterally-referenced UNION ALL that is flattened into an
+-- appendrel, whose children contain volatile functions
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL (SELECT g FROM generate_series(1, t2.b + (random() * 2)::int) g
+                UNION ALL SELECT 1) u
+GROUP BY t1.a ORDER BY t1.a;
+
+-- Likewise for a laterally-referenced relation with a volatile join clause
+-- to a third relation
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL generate_series(1, 1 + 0 * t2.b) g
+       JOIN eager_agg_t3 t3 ON g * random() < t3.b
+GROUP BY t1.a ORDER BY t1.a;
 RESET enable_memoize;
 
 -- Eager aggregation must not push a partial aggregate onto the inner side of a
