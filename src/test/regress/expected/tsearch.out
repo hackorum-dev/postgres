@@ -2470,6 +2470,49 @@ SELECT to_tsvector('bar baz') @@
  t
 (1 row)
 
+-- GiST searches must find empty tsqueries, which have an empty signature.
+-- Use enough rows that the index has more than one level.
+CREATE TEMP TABLE test_tsquery_empty (q tsquery);
+INSERT INTO test_tsquery_empty
+  SELECT (ARRAY['', 'a', 'a & b', 'b:*']::tsquery[])[1 + i % 4]
+  FROM generate_series(1, 1000) i;
+NOTICE:  text-search query doesn't contain lexemes: ""
+LINE 2:   SELECT (ARRAY['', 'a', 'a & b', 'b:*']::tsquery[])[1 + i %...
+                        ^
+CREATE INDEX ON test_tsquery_empty USING gist (q);
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM test_tsquery_empty WHERE q <@ 'zz';
+                        QUERY PLAN                         
+-----------------------------------------------------------
+ Aggregate
+   ->  Bitmap Heap Scan on test_tsquery_empty
+         Recheck Cond: (q <@ '''zz'''::tsquery)
+         ->  Bitmap Index Scan on test_tsquery_empty_q_idx
+               Index Cond: (q <@ '''zz'''::tsquery)
+(5 rows)
+
+SELECT count(*) FROM test_tsquery_empty WHERE q <@ 'zz';
+ count 
+-------
+   250
+(1 row)
+
+SELECT count(*) FROM test_tsquery_empty WHERE q @> '';
+NOTICE:  text-search query doesn't contain lexemes: ""
+LINE 1: SELECT count(*) FROM test_tsquery_empty WHERE q @> '';
+                                                           ^
+ count 
+-------
+  1000
+(1 row)
+
+SELECT count(*) FROM test_tsquery_empty WHERE q @> 'a & b';
+ count 
+-------
+   250
+(1 row)
+
+DROP TABLE test_tsquery_empty;
 RESET enable_seqscan;
 --test GUC
 SET default_text_search_config=simple;
