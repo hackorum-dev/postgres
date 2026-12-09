@@ -107,6 +107,7 @@ step s1_table_truncate { TRUNCATE test_stat_tab; }
 step s1_table_drop { DROP TABLE test_stat_tab; }
 step s1_trunc_insert_five { INSERT INTO test_stat_trunc SELECT generate_series(1, 5); }
 step s1_trunc_insert_one { INSERT INTO test_stat_trunc VALUES (1); }
+step s1_trunc_insert_three { INSERT INTO test_stat_trunc SELECT generate_series(1, 3); }
 step s1_trunc_truncate { TRUNCATE test_stat_trunc; }
 
 step s1_table_stats {
@@ -130,6 +131,11 @@ step s1_table_ins_since_vacuum {
 
 step s1_trunc_ins_since_vacuum {
     SELECT pg_stat_get_ins_since_vacuum(tso.oid) AS n_ins_since_vacuum
+    FROM test_stat_oid AS tso
+    WHERE tso.name = 'test_stat_trunc'
+}
+step s1_trunc_dead_tuples {
+    SELECT pg_stat_get_dead_tuples(tso.oid) AS n_dead_tup
     FROM test_stat_oid AS tso
     WHERE tso.name = 'test_stat_trunc'
 }
@@ -635,6 +641,7 @@ permutation
   s1_table_stats
   s1_table_ins_since_vacuum
   s1_trunc_ins_since_vacuum
+  s1_trunc_dead_tuples
 
 # S1 prepares, S1 aborts prepared
 permutation
@@ -666,13 +673,14 @@ permutation
   s1_table_update_k1 # ditto
   s1_trunc_insert_five
   s1_savepoint_p2
-  s1_trunc_insert_five
+  s1_trunc_insert_three
   s1_rollback_to_p2
   s1_prepare_a
   s2_rollback_prepared_a
   s1_ff s2_ff
   s1_table_stats
   s1_trunc_ins_since_vacuum
+  s1_trunc_dead_tuples
 
 # A prepared truncate reset precedes later transactions
 permutation
