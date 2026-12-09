@@ -11,6 +11,13 @@ CREATE TYPE unknown_comptype AS (
 	u unknown    -- fail
 );
 
+CREATE TABLE nodetreetab (
+	n pg_node_tree    -- fail
+);
+
+CREATE VIEW nodetreeview AS
+	SELECT NULL::pg_node_tree AS n;    -- fail
+
 -- invalid: non-lowercase quoted reloptions identifiers
 CREATE TABLE tas_case WITH ("Fillfactor" = 10) AS SELECT 1 a;
 
@@ -36,9 +43,9 @@ ALTER TABLE unlogged1 SET LOGGED; -- fails
 ALTER TABLE unlogged1 SET UNLOGGED; -- fails
 DROP TABLE unlogged1;
 
-CREATE TABLE as_select1 AS SELECT * FROM pg_class WHERE relkind = 'r';
-CREATE TABLE as_select1 AS SELECT * FROM pg_class WHERE relkind = 'r';
-CREATE TABLE IF NOT EXISTS as_select1 AS SELECT * FROM pg_class WHERE relkind = 'r';
+CREATE TABLE as_select1 AS SELECT oid, relname FROM pg_class WHERE relkind = 'r';
+CREATE TABLE as_select1 AS SELECT oid, relname FROM pg_class WHERE relkind = 'r';
+CREATE TABLE IF NOT EXISTS as_select1 AS SELECT oid, relname FROM pg_class WHERE relkind = 'r';
 DROP TABLE as_select1;
 
 PREPARE select1 AS SELECT 1 as a;

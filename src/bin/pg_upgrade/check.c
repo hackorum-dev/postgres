@@ -59,6 +59,8 @@ typedef struct
 	int			threshold_version;
 	/* A function pointer for determining if the check applies */
 	DataTypesUsageVersionCheck version_hook;
+	/* Whether to look at all kinds of relations */
+	bool		all_relkinds;
 } DataTypesUsageChecks;
 
 /*
@@ -101,6 +103,10 @@ typedef struct
  *						version_hook returns true then the check will be run,
  *						else it will be skipped. The function will only be
  *						executed iff threshold_version is set to MANUAL_CHECK.
+ * all_relkinds			If true, the check reports columns of all kinds of
+ *						relations.  Otherwise, it only reports columns of
+ *						tables, materialized views, and indexes, which is
+ *						enough for checks that are about stored data.
  */
 static DataTypesUsageChecks data_types_usage_checks[] =
 {
@@ -290,9 +296,29 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 		.threshold_version = 1100
 	},
 
+	/*
+	 * PG 20 disallowed pg_node_tree columns outside of the system catalogs.
+	 * That includes relations without storage (e.g., views and composite
+	 * types), so this check looks at all kinds of relations.
+	 */
+	{
+		.status = gettext_noop("Checking for invalid \"pg_node_tree\" user columns"),
+		.report_filename = "tables_using_pg_node_tree.txt",
+		.base_query =
+		"SELECT 'pg_catalog.pg_node_tree'::pg_catalog.regtype AS oid",
+		.report_text =
+		gettext_noop("Your installation contains the \"pg_node_tree\" data type in user tables,\n"
+					 "views, or composite types.  This data type is no longer allowed\n"
+					 "there, so this cluster cannot currently be upgraded.  You can drop\n"
+					 "the problem columns, or change them to another data type, and\n"
+					 "restart the upgrade.\n"),
+		.threshold_version = 1900,
+		.all_relkinds = true
+	},
+
 	/* End of checks marker, must remain last */
 	{
-		NULL, NULL, NULL, NULL, 0, NULL
+		NULL, NULL, NULL, NULL, 0, NULL, false
 	}
 };
 
@@ -341,7 +367,7 @@ data_type_check_query(int checknum)
 					"			WHERE t.typtype = 'r' AND r.rngtypid = t.oid AND r.rngsubtype = x.oid"
 					"	) foo "
 					") "
-	/* now look for stored columns of any such type */
+	/* now look for columns of any such type */
 					"SELECT n.nspname, c.relname, a.attname "
 					"FROM	pg_catalog.pg_class c, "
 					"		pg_catalog.pg_namespace n, "
@@ -349,17 +375,19 @@ data_type_check_query(int checknum)
 					"WHERE	c.oid = a.attrelid AND "
 					"		NOT a.attisdropped AND "
 					"		a.atttypid IN (SELECT oid FROM oids) AND "
-					"		c.relkind IN ("
+	/* unless the check says otherwise, only stored columns matter */
+					"		(%s OR c.relkind IN ("
 					CppAsString2(RELKIND_RELATION) ", "
 					CppAsString2(RELKIND_MATVIEW) ", "
-					CppAsString2(RELKIND_INDEX) ") AND "
+					CppAsString2(RELKIND_INDEX) ")) AND "
 					"		c.relnamespace = n.oid AND "
 	/* exclude possible orphaned temp tables */
 					"		n.nspname !~ '^pg_temp_' AND "
 					"		n.nspname !~ '^pg_toast_temp_' AND "
 	/* exclude system catalogs, too */
 					"		n.nspname NOT IN ('pg_catalog', 'information_schema')",
-					check->base_query);
+					check->base_query,
+					check->all_relkinds ? "true" : "false");
 }
 
 /*
@@ -437,7 +465,8 @@ process_data_type_check(DbInfo *dbinfo, PGresult *res, void *arg)
  * inconsistent on-disk representations across server versions.
  *
  * We check for the type(s) in tables, matviews, and indexes, but not views;
- * there's no storage involved in a view.
+ * there's no storage involved in a view.  Note that checks with all_relkinds
+ * set look at every kind of relation instead.
  */
 static void
 check_for_data_types_usage(ClusterInfo *cluster)

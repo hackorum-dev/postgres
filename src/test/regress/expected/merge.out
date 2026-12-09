@@ -2951,7 +2951,7 @@ RETURNING j.oid;
  pg_depend
 (1 row)
 
-CREATE VIEW classv AS SELECT * FROM pg_class;
+CREATE VIEW classv AS SELECT oid, relnamespace, reltuples FROM pg_class;
 MERGE INTO classv c
 USING pg_namespace n
 ON n.oid = c.relnamespace

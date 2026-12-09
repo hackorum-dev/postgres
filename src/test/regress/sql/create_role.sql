@@ -111,7 +111,7 @@ ALTER ROLE regress_role_normal NOINHERIT NOLOGIN CONNECTION LIMIT 7;
 SET SESSION AUTHORIZATION regress_tenant;
 CREATE TABLE tenant_table (i integer);
 CREATE INDEX tenant_idx ON tenant_table(i);
-CREATE VIEW tenant_view AS SELECT * FROM pg_catalog.pg_class;
+CREATE VIEW tenant_view AS SELECT relname FROM pg_catalog.pg_class;
 REVOKE ALL PRIVILEGES ON tenant_table FROM PUBLIC;
 
 -- fail, these objects belonging to regress_tenant

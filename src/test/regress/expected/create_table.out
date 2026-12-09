@@ -10,6 +10,13 @@ CREATE TYPE unknown_comptype AS (
 	u unknown    -- fail
 );
 ERROR:  column "u" has pseudo-type unknown
+CREATE TABLE nodetreetab (
+	n pg_node_tree    -- fail
+);
+ERROR:  column "n" cannot have type pg_node_tree
+CREATE VIEW nodetreeview AS
+	SELECT NULL::pg_node_tree AS n;    -- fail
+ERROR:  column "n" cannot have type pg_node_tree
 -- invalid: non-lowercase quoted reloptions identifiers
 CREATE TABLE tas_case WITH ("Fillfactor" = 10) AS SELECT 1 a;
 ERROR:  unrecognized parameter "Fillfactor"
@@ -60,10 +67,10 @@ ALTER TABLE unlogged1 SET UNLOGGED; -- fails
 ERROR:  ALTER action SET UNLOGGED cannot be performed on relation "unlogged1"
 DETAIL:  This operation is not supported for partitioned tables.
 DROP TABLE unlogged1;
-CREATE TABLE as_select1 AS SELECT * FROM pg_class WHERE relkind = 'r';
-CREATE TABLE as_select1 AS SELECT * FROM pg_class WHERE relkind = 'r';
+CREATE TABLE as_select1 AS SELECT oid, relname FROM pg_class WHERE relkind = 'r';
+CREATE TABLE as_select1 AS SELECT oid, relname FROM pg_class WHERE relkind = 'r';
 ERROR:  relation "as_select1" already exists
-CREATE TABLE IF NOT EXISTS as_select1 AS SELECT * FROM pg_class WHERE relkind = 'r';
+CREATE TABLE IF NOT EXISTS as_select1 AS SELECT oid, relname FROM pg_class WHERE relkind = 'r';
 NOTICE:  relation "as_select1" already exists, skipping
 DROP TABLE as_select1;
 PREPARE select1 AS SELECT 1 as a;

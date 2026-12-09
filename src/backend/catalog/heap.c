@@ -542,7 +542,8 @@ CheckAttributeNamesTypes(TupleDesc tupdesc, char relkind,
  * self-identifying to some extent.  However, RECORDOID and RECORDARRAYOID
  * are reliably identifiable only within a session, since the identity info
  * may use a typmod that is only locally assigned.  The caller is expected
- * to know whether these cases are safe.)
+ * to know whether these cases are safe.)  pg_node_tree is disallowed, too,
+ * unless CHKATYPE_NODE_TREE is specified.
  *
  * flags can also control the phrasing of the error messages.  If
  * CHKATYPE_IS_PARTKEY is specified, "attname" should be a partition key
@@ -601,6 +602,30 @@ CheckAttributeType(const char *attname,
 						 errmsg("expression has pseudo-type %s",
 								format_type_be(atttypid))));
 		}
+	}
+	else if (atttypid == PG_NODE_TREEOID && !(flags & CHKATYPE_NODE_TREE))
+	{
+		/*
+		 * pg_node_tree values cannot be loaded from a dump, and they are only
+		 * meaningful to the major version that wrote them, so we disallow
+		 * such columns unless the caller says they are OK.
+		 */
+		if (flags & CHKATYPE_IS_PARTKEY)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+			/* translator: first %s is an integer not a name */
+					 errmsg("partition key column %s cannot have type %s",
+							attname, format_type_be(atttypid))));
+		else if (attname)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("column \"%s\" cannot have type %s",
+							attname, format_type_be(atttypid))));
+		else
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("expression cannot have type %s",
+							format_type_be(atttypid))));
 	}
 	else if (att_typtype == TYPTYPE_DOMAIN)
 	{
@@ -1430,11 +1455,13 @@ heap_create_with_catalog(const char *relname,
 
 	/*
 	 * Validate proposed tupdesc for the desired relkind.  If
-	 * allow_system_table_mods is on, allow ANYARRAY to be used; this is a
-	 * hack to allow creating pg_statistic and cloning it during VACUUM FULL.
+	 * allow_system_table_mods is on, allow ANYARRAY and pg_node_tree to be
+	 * used; this is a hack to allow creating the system catalogs that have
+	 * such columns and cloning them during VACUUM FULL.
 	 */
 	CheckAttributeNamesTypes(tupdesc, relkind,
-							 allow_system_table_mods ? CHKATYPE_ANYARRAY : 0);
+							 allow_system_table_mods ?
+							 (CHKATYPE_ANYARRAY | CHKATYPE_NODE_TREE) : 0);
 
 	/*
 	 * This would fail later on anyway, if the relation already exists.  But

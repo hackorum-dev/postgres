@@ -112,6 +112,12 @@ sub adjust_database_contents
 			'drop extension if exists test_ext7');
 	}
 
+	# pg_node_tree columns are not allowed in views as of v20
+	if ($old_version < 20)
+	{
+		_add_st($result, 'regression', 'drop view if exists public.classv');
+	}
+
 	# refint was removed in v20
 	if ($old_version < 20)
 	{

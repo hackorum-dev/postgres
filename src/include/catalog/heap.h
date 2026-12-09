@@ -24,6 +24,7 @@
 #define CHKATYPE_ANYRECORD		0x02	/* allow RECORD and RECORD[] */
 #define CHKATYPE_IS_PARTKEY		0x04	/* attname is part key # not column */
 #define CHKATYPE_IS_VIRTUAL		0x08	/* is virtual generated column */
+#define CHKATYPE_NODE_TREE		0x10	/* allow pg_node_tree */
 
 typedef struct RawColumnDefault
 {

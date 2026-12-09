@@ -1915,7 +1915,7 @@ WHEN MATCHED THEN
 	UPDATE SET reltuples = reltuples + 1
 RETURNING j.oid;
 
-CREATE VIEW classv AS SELECT * FROM pg_class;
+CREATE VIEW classv AS SELECT oid, relnamespace, reltuples FROM pg_class;
 MERGE INTO classv c
 USING pg_namespace n
 ON n.oid = c.relnamespace
