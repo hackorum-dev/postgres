@@ -1265,6 +1265,14 @@ SELECT 'Goldmann' < 'Götz' COLLATE "de-x-icu", 'Goldmann' > 'Götz' COLLATE tes
  t        | t
 (1 row)
 
+CREATE COLLATION testcoll_icu_casemap_bug (provider = icu, locale = 'tr@colStrength=primary');
+NOTICE:  using standard form "tr-u-ks-level1" for ICU locale "tr@colStrength=primary"
+SELECT lower('ISTANBUL' COLLATE testcoll_icu_casemap_bug);
+  lower   
+----------
+ ıstanbul
+(1 row)
+
 -- rules
 CREATE COLLATION testcoll_rules1 (provider = icu, locale = '', rules = '&a < g');
 NOTICE:  using standard form "und" for ICU locale ""

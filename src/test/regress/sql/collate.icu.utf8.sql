@@ -500,6 +500,8 @@ CREATE COLLATION testcoll_error1 (provider = icu, locale = '@colNumeric=lower');
 CREATE COLLATION testcoll_de_phonebook (provider = icu, locale = 'de@collation=phonebook');
 SELECT 'Goldmann' < 'Götz' COLLATE "de-x-icu", 'Goldmann' > 'Götz' COLLATE testcoll_de_phonebook;
 
+CREATE COLLATION testcoll_icu_casemap_bug (provider = icu, locale = 'tr@colStrength=primary');
+SELECT lower('ISTANBUL' COLLATE testcoll_icu_casemap_bug);
 
 -- rules
 
