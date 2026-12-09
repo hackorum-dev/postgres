@@ -95,6 +95,7 @@
 #include "storage/procarray.h"
 #include "storage/procsignal.h"
 #include "storage/reinit.h"
+#include "storage/smgr.h"
 #include "storage/spin.h"
 #include "storage/subsystems.h"
 #include "storage/sync.h"
@@ -9820,6 +9821,38 @@ xlog2_redo(XLogReaderState *record)
 		 * initiate the corresponding processing.
 		 */
 		EmitAndWaitDataChecksumsBarrier(state.new_checksum_state);
+	}
+	else if (info == XLOG2_CHECKSUMS_REWRITE_FORK)
+	{
+		xl_checksum_rewrite_fork xlrec;
+		SMgrRelation reln;
+		BlockNumber nblocks;
+
+		memcpy(&xlrec, XLogRecGetData(record), sizeof(xl_checksum_rewrite_fork));
+
+		/*
+		 * There is no image to restore, the node enabling data checksums did
+		 * not log these blocks.  Dirtying them is enough, as they are written
+		 * out with a checksum from "inprogress-on" on.  Unlike the FSM
+		 * updates in heap redo, this is done every time the record is
+		 * replayed, so a torn write before the next restartpoint is repaired
+		 * by replaying it again.  RBM_ZERO_ON_ERROR covers such a page.
+		 */
+		reln = smgropen(xlrec.rlocator, INVALID_PROC_NUMBER);
+		if (!smgrexists(reln, xlrec.forknum))
+			return;
+
+		nblocks = smgrnblocks(reln, xlrec.forknum);
+		for (BlockNumber blkno = xlrec.firstblk; blkno < nblocks; blkno++)
+		{
+			Buffer		buf;
+
+			buf = XLogReadBufferExtended(xlrec.rlocator, xlrec.forknum, blkno,
+										 RBM_ZERO_ON_ERROR, InvalidBuffer);
+			LockBuffer(buf, BUFFER_LOCK_EXCLUSIVE);
+			MarkBufferDirty(buf);
+			UnlockReleaseBuffer(buf);
+		}
 	}
 }
 
