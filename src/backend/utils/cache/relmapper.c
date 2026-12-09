@@ -46,8 +46,10 @@
 #include "access/xact.h"
 #include "access/xlog.h"
 #include "access/xloginsert.h"
+#include "access/xlogrecovery.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/storage.h"
+#include "commands/tablespace.h"
 #include "miscadmin.h"
 #include "pgstat.h"
 #include "storage/fd.h"
@@ -1106,6 +1108,7 @@ relmap_redo(XLogReaderState *record)
 		xl_relmap_update *xlrec = (xl_relmap_update *) XLogRecGetData(record);
 		RelMapFile	newmap;
 		char	   *dbpath;
+		struct stat st;
 
 		if (xlrec->nbytes != sizeof(RelMapFile))
 			elog(PANIC, "relmap_redo: wrong size %u in relmap update record",
@@ -1114,6 +1117,19 @@ relmap_redo(XLogReaderState *record)
 
 		/* We need to construct the pathname for this database */
 		dbpath = GetDatabasePath(xlrec->dbid, xlrec->tsid);
+
+		/*
+		 * Before consistency, the database directory may be gone because the
+		 * database is dropped later in the WAL, so re-create it like smgr
+		 * does.  After that, fail before XLogFlush() moves minRecoveryPoint
+		 * past this record, so that a restart does not re-create it.
+		 */
+		if (!reachedConsistency)
+			TablespaceCreateDbspace(xlrec->tsid, xlrec->dbid, true);
+		else if (stat(dbpath, &st) != 0)
+			ereport(ERROR,
+					(errcode_for_file_access(),
+					 errmsg("could not stat directory \"%s\": %m", dbpath)));
 
 		/*
 		 * Write out the new map and send sinval, but of course don't write a
