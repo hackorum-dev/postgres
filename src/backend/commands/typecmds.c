@@ -128,15 +128,15 @@ static Oid	findTypeSubscriptingFunction(List *procname, Oid typeOid);
 static Oid	findRangeSubOpclass(List *opcname, Oid subtype);
 static Oid	findRangeCanonicalFunction(List *procname, Oid typeOid);
 static Oid	findRangeSubtypeDiffFunction(List *procname, Oid subtype);
-static void validateDomainCheckConstraint(Oid domainoid, const char *ccbin);
+static void validateDomainCheckConstraint(Oid domainoid, const bytea *ccbin);
 static void validateDomainNotNullConstraint(Oid domainoid);
 static List *get_rels_with_domain(Oid domainOid, LOCKMODE lockmode);
 static void checkEnumOwner(HeapTuple tup);
-static char *domainAddCheckConstraint(Oid domainOid, Oid domainNamespace,
-									  Oid baseTypeOid,
-									  int typMod, Constraint *constr,
-									  const char *domainName, ObjectAddress *constrAddr,
-									  bool is_readd);
+static bytea *domainAddCheckConstraint(Oid domainOid, Oid domainNamespace,
+									   Oid baseTypeOid,
+									   int typMod, Constraint *constr,
+									   const char *domainName, ObjectAddress *constrAddr,
+									   bool is_readd);
 static Node *replace_domain_constraint_value(ParseState *pstate,
 											 ColumnRef *cref);
 static void domainAddNotNullConstraint(Oid domainOid, Oid domainNamespace, Oid baseTypeOid,
@@ -718,7 +718,7 @@ DefineDomain(ParseState *pstate, CreateDomainStmt *stmt)
 	Datum		datum;
 	bool		isnull;
 	char	   *defaultValue = NULL;
-	char	   *defaultValueBin = NULL;
+	bytea	   *defaultValueBin = NULL;
 	bool		saw_default = false;
 	bool		typNotNull = false;
 	bool		nullDefined = false;
@@ -867,7 +867,7 @@ DefineDomain(ParseState *pstate, CreateDomainStmt *stmt)
 	datum = SysCacheGetAttr(TYPEOID, typeTup,
 							Anum_pg_type_typdefaultbin, &isnull);
 	if (!isnull)
-		defaultValueBin = TextDatumGetCString(datum);
+		defaultValueBin = DatumGetByteaPCopy(datum);
 
 	/*
 	 * Run through constraints manually to avoid the additional processing
@@ -929,14 +929,14 @@ DefineDomain(ParseState *pstate, CreateDomainStmt *stmt)
 					else
 					{
 						/*
-						 * Expression must be stored as a nodeToString result,
+						 * Expression must be stored as a nodeToBinary result,
 						 * but we also require a valid textual representation
 						 * (mainly to make life easier for pg_dump).
 						 */
 						defaultValue =
 							deparse_expression(defaultExpr,
 											   NIL, false, false);
-						defaultValueBin = nodeToString(defaultExpr);
+						defaultValueBin = nodeToBinary(defaultExpr);
 					}
 				}
 				else
@@ -1062,7 +1062,7 @@ DefineDomain(ParseState *pstate, CreateDomainStmt *stmt)
 	 * adds the dependencies on types.  We are responsible for checking USAGE.
 	 */
 	if (defaultValueBin)
-		CheckUsageOnTypesInExpr(stringToNode(defaultValueBin), NIL, GetUserId());
+		CheckUsageOnTypesInExpr(binaryToNode(defaultValueBin), NIL, GetUserId());
 
 	/* Allocate OID for array type */
 	domainArrayOid = AssignTypeArrayOid();
@@ -2751,7 +2751,7 @@ AlterDomainDefault(List *names, Node *defaultRaw)
 			CheckUsageOnTypesInExpr(defaultExpr, NIL, GetUserId());
 
 			/*
-			 * Expression must be stored as a nodeToString result, but we also
+			 * Expression must be stored as a nodeToBinary result, but we also
 			 * require a valid textual representation (mainly to make life
 			 * easier for pg_dump).
 			 */
@@ -3014,7 +3014,7 @@ AlterDomainAddConstraint(List *names, Node *newConstraint,
 	HeapTuple	tup;
 	Form_pg_type typTup;
 	Constraint *constr;
-	char	   *ccbin;
+	bytea	   *ccbin;
 	ObjectAddress address = InvalidObjectAddress;
 
 	/* Make a TypeName so we can use standard type lookup machinery */
@@ -3115,7 +3115,6 @@ AlterDomainValidateConstraint(List *names, const char *constrName)
 	HeapTuple	tup;
 	Form_pg_constraint con;
 	Form_pg_constraint copy_con;
-	char	   *conbin;
 	SysScanDesc scan;
 	Datum		val;
 	HeapTuple	tuple;
@@ -3175,9 +3174,7 @@ AlterDomainValidateConstraint(List *names, const char *constrName)
 	if (!con->convalidated)
 	{
 		val = SysCacheGetAttrNotNull(CONSTROID, tuple, Anum_pg_constraint_conbin);
-		conbin = TextDatumGetCString(val);
-
-		validateDomainCheckConstraint(domainoid, conbin);
+		validateDomainCheckConstraint(domainoid, DatumGetByteaPP(val));
 
 		/*
 		 * Now update the catalog, while we have the door open.
@@ -3274,9 +3271,9 @@ validateDomainNotNullConstraint(Oid domainoid)
  * constraint expression.
  */
 static void
-validateDomainCheckConstraint(Oid domainoid, const char *ccbin)
+validateDomainCheckConstraint(Oid domainoid, const bytea *ccbin)
 {
-	Expr	   *expr = (Expr *) stringToNode(ccbin);
+	Expr	   *expr = (Expr *) binaryToNode(ccbin);
 	List	   *rels;
 	ListCell   *rt;
 	EState	   *estate;
@@ -3584,14 +3581,14 @@ checkDomainOwner(HeapTuple tup)
 /*
  * domainAddCheckConstraint - code shared between CREATE and ALTER DOMAIN
  */
-static char *
+static bytea *
 domainAddCheckConstraint(Oid domainOid, Oid domainNamespace, Oid baseTypeOid,
 						 int typMod, Constraint *constr,
 						 const char *domainName, ObjectAddress *constrAddr,
 						 bool is_readd)
 {
 	Node	   *expr;
-	char	   *ccbin;
+	bytea	   *ccbin;
 	ParseState *pstate;
 	CoerceToDomainValue *domVal;
 	Oid			ccoid;
@@ -3669,9 +3666,9 @@ domainAddCheckConstraint(Oid domainOid, Oid domainNamespace, Oid baseTypeOid,
 				 errmsg("cannot use table references in domain check constraint")));
 
 	/*
-	 * Convert to string form for storage.
+	 * Convert to binary form for storage.
 	 */
-	ccbin = nodeToString(expr);
+	ccbin = nodeToBinary(expr);
 
 	/*
 	 * Store the constraint in pg_constraint

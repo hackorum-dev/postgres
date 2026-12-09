@@ -1556,7 +1556,7 @@ get_relation_constraints(PlannerInfo *root,
 			if (constr->check[i].ccnoinherit && !include_noinherit)
 				continue;
 
-			cexpr = stringToNode(constr->check[i].ccbin);
+			cexpr = binaryToNode(constr->check[i].cctree);
 
 			/*
 			 * Fix Vars to have the desired varno.  This must be done before
@@ -2662,7 +2662,7 @@ get_dependent_generated_columns(PlannerInfo *root, Index rti,
 				continue;
 
 			/* identify columns this generated column depends on */
-			expr = stringToNode(defval->adbin);
+			expr = binaryToNode(defval->adtree);
 			pull_varattnos(expr, 1, &attrs_used);
 
 			if (bms_overlap(target_cols, attrs_used))

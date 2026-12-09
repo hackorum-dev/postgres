@@ -23,13 +23,13 @@
 typedef struct AttrDefault
 {
 	AttrNumber	adnum;
-	char	   *adbin;			/* nodeToString representation of expr */
+	bytea	   *adtree;			/* nodeToBinary representation of expr */
 } AttrDefault;
 
 typedef struct ConstrCheck
 {
 	char	   *ccname;
-	char	   *ccbin;			/* nodeToString representation of expr */
+	bytea	   *cctree;			/* nodeToBinary representation of expr */
 	bool		ccenforced;
 	bool		ccvalid;
 	bool		ccnoinherit;	/* this is a non-inheritable constraint */

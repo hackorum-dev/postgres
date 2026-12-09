@@ -39,7 +39,8 @@
  *	  fields in the node struct, and the node types that can be written get
  *	  the lowest node tags.  Hence adding, removing, or reordering those node
  *	  types or their fields changes the format, while changes to other node
- *	  types do not.
+ *	  types do not.  Since the system catalogs store node trees in this
+ *	  format, such changes require a catversion bump.
  *
  *-------------------------------------------------------------------------
  */

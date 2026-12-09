@@ -998,8 +998,8 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 		 * We must put something in prosrc.  For the moment, just record an
 		 * empty string.  It might be useful to store the original text of the
 		 * CREATE FUNCTION statement --- but to make actual use of that in
-		 * error reports, we'd also have to adjust readfuncs.c to not throw
-		 * away node location fields when reading prosqlbody.
+		 * error reports, we'd also have to adjust outbinfuncs.c to not throw
+		 * away node location fields when writing prosqlbody.
 		 */
 		*prosrc_str_p = pstrdup("");
 

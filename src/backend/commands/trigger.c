@@ -188,7 +188,7 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 	int16	   *columns;
 	int2vector *tgattr;
 	List	   *whenRtable;
-	char	   *tgqual;
+	bytea	   *tgqual;
 	Datum		values[Natts_pg_trigger];
 	bool		nulls[Natts_pg_trigger];
 	Relation	rel;
@@ -680,7 +680,7 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 		/* we'll need the rtable for recordDependencyOnExpr */
 		whenRtable = pstate->p_rtable;
 
-		tgqual = nodeToString(whenClause);
+		tgqual = nodeToBinary(whenClause);
 
 		free_parsestate(pstate);
 	}
@@ -692,7 +692,7 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 	}
 	else
 	{
-		tgqual = nodeToString(whenClause);
+		tgqual = nodeToBinary(whenClause);
 		whenRtable = NIL;
 	}
 
@@ -984,7 +984,7 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 
 	/* set tgqual if trigger has WHEN clause */
 	if (tgqual)
-		values[Anum_pg_trigger_tgqual - 1] = CStringGetTextDatum(tgqual);
+		values[Anum_pg_trigger_tgqual - 1] = PointerGetDatum(tgqual);
 	else
 		nulls[Anum_pg_trigger_tgqual - 1] = true;
 
@@ -2005,9 +2005,9 @@ RelationBuildTriggers(Relation relation)
 		datum = fastgetattr(htup, Anum_pg_trigger_tgqual,
 							tgrel->rd_att, &isnull);
 		if (!isnull)
-			build->tgqual = TextDatumGetCString(datum);
+			build->tgqualtree = DatumGetByteaPCopy(datum);
 		else
-			build->tgqual = NULL;
+			build->tgqualtree = NULL;
 
 		numtrigs++;
 	}
@@ -2158,8 +2158,8 @@ CopyTriggerDesc(TriggerDesc *trigdesc)
 				newargs[j] = pstrdup(trigger->tgargs[j]);
 			trigger->tgargs = newargs;
 		}
-		if (trigger->tgqual)
-			trigger->tgqual = pstrdup(trigger->tgqual);
+		if (trigger->tgqualtree)
+			trigger->tgqualtree = pg_detoast_datum_copy(trigger->tgqualtree);
 		if (trigger->tgoldtable)
 			trigger->tgoldtable = pstrdup(trigger->tgoldtable);
 		if (trigger->tgnewtable)
@@ -2194,8 +2194,8 @@ FreeTriggerDesc(TriggerDesc *trigdesc)
 				pfree(trigger->tgargs[trigger->tgnargs]);
 			pfree(trigger->tgargs);
 		}
-		if (trigger->tgqual)
-			pfree(trigger->tgqual);
+		if (trigger->tgqualtree)
+			pfree(trigger->tgqualtree);
 		if (trigger->tgoldtable)
 			pfree(trigger->tgoldtable);
 		if (trigger->tgnewtable)
@@ -2223,10 +2223,9 @@ equalTriggerDescs(TriggerDesc *trigdesc1, TriggerDesc *trigdesc2)
 	 * As of 7.3 we assume trigger set ordering is significant in the
 	 * comparison; so we just compare corresponding slots of the two sets.
 	 *
-	 * Note: comparing the stringToNode forms of the WHEN clauses means that
-	 * parse column locations will affect the result.  This is okay as long as
-	 * this function is only used for detecting exact equality, as for example
-	 * in checking for staleness of a cache entry.
+	 * Note: we compare the nodeToBinary forms of the WHEN clauses.  This is
+	 * okay as long as this function is only used for detecting exact
+	 * equality, as for example in checking for staleness of a cache entry.
 	 */
 	if (trigdesc1 != NULL)
 	{
@@ -2274,11 +2273,13 @@ equalTriggerDescs(TriggerDesc *trigdesc1, TriggerDesc *trigdesc2)
 			for (j = 0; j < trig1->tgnargs; j++)
 				if (strcmp(trig1->tgargs[j], trig2->tgargs[j]) != 0)
 					return false;
-			if (trig1->tgqual == NULL && trig2->tgqual == NULL)
+			if (trig1->tgqualtree == NULL && trig2->tgqualtree == NULL)
 				 /* ok */ ;
-			else if (trig1->tgqual == NULL || trig2->tgqual == NULL)
+			else if (trig1->tgqualtree == NULL || trig2->tgqualtree == NULL)
 				return false;
-			else if (strcmp(trig1->tgqual, trig2->tgqual) != 0)
+			else if (!datumIsEqual(PointerGetDatum(trig1->tgqualtree),
+								   PointerGetDatum(trig2->tgqualtree),
+								   false, -1))
 				return false;
 			if (trig1->tgoldtable == NULL && trig2->tgoldtable == NULL)
 				 /* ok */ ;
@@ -3561,7 +3562,7 @@ TriggerEnabled(EState *estate, ResultRelInfo *relinfo,
 	}
 
 	/* Check for WHEN clause */
-	if (trigger->tgqual)
+	if (trigger->tgqualtree)
 	{
 		ExprState **predicate;
 		ExprContext *econtext;
@@ -3587,7 +3588,7 @@ TriggerEnabled(EState *estate, ResultRelInfo *relinfo,
 			Node	   *tgqual;
 
 			oldContext = MemoryContextSwitchTo(estate->es_query_cxt);
-			tgqual = stringToNode(trigger->tgqual);
+			tgqual = binaryToNode(trigger->tgqualtree);
 			tgqual = expand_generated_columns_in_expr(tgqual, relinfo->ri_RelationDesc, PRS2_OLD_VARNO);
 			tgqual = expand_generated_columns_in_expr(tgqual, relinfo->ri_RelationDesc, PRS2_NEW_VARNO);
 			/* Change references to OLD and NEW to INNER_VAR and OUTER_VAR */

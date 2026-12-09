@@ -872,6 +872,24 @@
   amoprighttype => 'record', amopstrategy => '5',
   amopopr => '*>(record,record)', amopmethod => 'btree' },
 
+# btree pg_node_tree_ops
+
+{ amopfamily => 'btree/pg_node_tree_ops', amoplefttype => 'pg_node_tree',
+  amoprighttype => 'pg_node_tree', amopstrategy => '1',
+  amopopr => '*<(pg_node_tree,pg_node_tree)', amopmethod => 'btree' },
+{ amopfamily => 'btree/pg_node_tree_ops', amoplefttype => 'pg_node_tree',
+  amoprighttype => 'pg_node_tree', amopstrategy => '2',
+  amopopr => '*<=(pg_node_tree,pg_node_tree)', amopmethod => 'btree' },
+{ amopfamily => 'btree/pg_node_tree_ops', amoplefttype => 'pg_node_tree',
+  amoprighttype => 'pg_node_tree', amopstrategy => '3',
+  amopopr => '*=(pg_node_tree,pg_node_tree)', amopmethod => 'btree' },
+{ amopfamily => 'btree/pg_node_tree_ops', amoplefttype => 'pg_node_tree',
+  amoprighttype => 'pg_node_tree', amopstrategy => '4',
+  amopopr => '*>=(pg_node_tree,pg_node_tree)', amopmethod => 'btree' },
+{ amopfamily => 'btree/pg_node_tree_ops', amoplefttype => 'pg_node_tree',
+  amoprighttype => 'pg_node_tree', amopstrategy => '5',
+  amopopr => '*>(pg_node_tree,pg_node_tree)', amopmethod => 'btree' },
+
 # btree uuid_ops
 
 { amopfamily => 'btree/uuid_ops', amoplefttype => 'uuid',
@@ -1006,6 +1024,11 @@
 { amopfamily => 'hash/record_ops', amoplefttype => 'record',
   amoprighttype => 'record', amopstrategy => '1', amopopr => '=(record,record)',
   amopmethod => 'hash' },
+
+# pg_node_tree_ops
+{ amopfamily => 'hash/pg_node_tree_ops', amoplefttype => 'pg_node_tree',
+  amoprighttype => 'pg_node_tree', amopstrategy => '1',
+  amopopr => '*=(pg_node_tree,pg_node_tree)', amopmethod => 'hash' },
 
 # text_ops
 { amopfamily => 'hash/text_ops', amoplefttype => 'text',

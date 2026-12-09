@@ -2981,7 +2981,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 					continue;
 
 				/* Adjust Vars to match new table's column numbering */
-				expr = map_variable_attnos(stringToNode(check[i].ccbin),
+				expr = map_variable_attnos(binaryToNode(check[i].cctree),
 										   1, 0,
 										   newattmap,
 										   InvalidOid, &found_whole_row);
@@ -21533,7 +21533,7 @@ ConstraintImpliedByRelConstraint(Relation scanrel, List *testConstraint, List *p
 		 */
 		Assert(constr->check[i].ccenforced);
 
-		cexpr = stringToNode(constr->check[i].ccbin);
+		cexpr = binaryToNode(constr->check[i].cctree);
 
 		/*
 		 * Run each expression through const-simplification and

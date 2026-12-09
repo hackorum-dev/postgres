@@ -326,12 +326,16 @@ shell_out(PG_FUNCTION_ARGS)
  * pg_node_tree
  *
  * pg_node_tree isn't really a pseudotype --- it's real enough to be a table
- * column --- but it presently has no operations of its own, and disallows
- * input too, so its I/O functions seem to fit here as much as anywhere.
+ * column --- but it disallows input, so its I/O functions seem to fit here
+ * as much as anywhere.
  *
  * We must disallow input of pg_node_tree values because the SQL functions
  * that operate on the type are not secure against malformed input.
  * We do want to allow output, though.
+ *
+ * A pg_node_tree value holds a node tree in the binary format of
+ * nodeToBinary().  That format isn't meant to be looked at, so the output
+ * functions produce the text format of nodeToString().
  */
 PSEUDOTYPE_DUMMY_INPUT_FUNC(pg_node_tree);
 PSEUDOTYPE_DUMMY_RECEIVE_FUNC(pg_node_tree);
@@ -339,13 +343,20 @@ PSEUDOTYPE_DUMMY_RECEIVE_FUNC(pg_node_tree);
 Datum
 pg_node_tree_out(PG_FUNCTION_ARGS)
 {
-	return textout(fcinfo);
+	bytea	   *tree = PG_GETARG_BYTEA_PP(0);
+
+	PG_RETURN_CSTRING(nodeToString(binaryToNode(tree)));
 }
 
 Datum
 pg_node_tree_send(PG_FUNCTION_ARGS)
 {
-	return textsend(fcinfo);
+	char	   *str = DatumGetCString(pg_node_tree_out(fcinfo));
+	StringInfoData buf;
+
+	pq_begintypsend(&buf);
+	pq_sendtext(&buf, str, strlen(str));
+	PG_RETURN_BYTEA_P(pq_endtypsend(&buf));
 }
 
 /*
@@ -355,12 +366,7 @@ pg_node_tree_send(PG_FUNCTION_ARGS)
 Datum
 NodeTreeGetDatum(const void *obj)
 {
-	char	   *str = nodeToString(obj);
-	Datum		result = CStringGetTextDatum(str);
-
-	pfree(str);
-
-	return result;
+	return PointerGetDatum(nodeToBinary(obj));
 }
 
 /*
@@ -372,12 +378,7 @@ NodeTreeGetDatum(const void *obj)
 void *
 DatumGetNodeTree(Datum d)
 {
-	char	   *str = TextDatumGetCString(d);
-	void	   *result = stringToNode(str);
-
-	pfree(str);
-
-	return result;
+	return binaryToNode((bytea *) DatumGetPointer(d));
 }
 
 /*

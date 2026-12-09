@@ -219,7 +219,7 @@ TypeCreate(Oid newTypeOid,
 		   Oid arrayType,
 		   Oid baseType,
 		   const char *defaultTypeValue,	/* human-readable rep */
-		   char *defaultTypeBin,	/* cooked rep */
+		   bytea *defaultTypeBin,	/* cooked rep */
 		   bool passedByValue,
 		   char alignment,
 		   char storage,
@@ -385,7 +385,7 @@ TypeCreate(Oid newTypeOid,
 	 * course.
 	 */
 	if (defaultTypeBin)
-		values[Anum_pg_type_typdefaultbin - 1] = CStringGetTextDatum(defaultTypeBin);
+		values[Anum_pg_type_typdefaultbin - 1] = PointerGetDatum(defaultTypeBin);
 	else
 		nulls[Anum_pg_type_typdefaultbin - 1] = true;
 
@@ -498,7 +498,7 @@ TypeCreate(Oid newTypeOid,
 		GenerateTypeDependencies(tup,
 								 pg_type_desc,
 								 (defaultTypeBin ?
-								  stringToNode(defaultTypeBin) :
+								  binaryToNode(defaultTypeBin) :
 								  NULL),
 								 typacl,
 								 relationKind,

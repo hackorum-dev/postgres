@@ -379,7 +379,7 @@ CreateTupleDescCopyConstr(TupleDesc tupdesc)
 			cpy->defval = palloc_array(AttrDefault, cpy->num_defval);
 			memcpy(cpy->defval, constr->defval, cpy->num_defval * sizeof(AttrDefault));
 			for (i = cpy->num_defval - 1; i >= 0; i--)
-				cpy->defval[i].adbin = pstrdup(constr->defval[i].adbin);
+				cpy->defval[i].adtree = pg_detoast_datum_copy(constr->defval[i].adtree);
 		}
 
 		if (constr->missing)
@@ -406,7 +406,7 @@ CreateTupleDescCopyConstr(TupleDesc tupdesc)
 			for (i = cpy->num_check - 1; i >= 0; i--)
 			{
 				cpy->check[i].ccname = pstrdup(constr->check[i].ccname);
-				cpy->check[i].ccbin = pstrdup(constr->check[i].ccbin);
+				cpy->check[i].cctree = pg_detoast_datum_copy(constr->check[i].cctree);
 				cpy->check[i].ccenforced = constr->check[i].ccenforced;
 				cpy->check[i].ccvalid = constr->check[i].ccvalid;
 				cpy->check[i].ccnoinherit = constr->check[i].ccnoinherit;
@@ -616,7 +616,7 @@ FreeTupleDesc(TupleDesc tupdesc)
 			AttrDefault *attrdef = tupdesc->constr->defval;
 
 			for (i = tupdesc->constr->num_defval - 1; i >= 0; i--)
-				pfree(attrdef[i].adbin);
+				pfree(attrdef[i].adtree);
 			pfree(attrdef);
 		}
 		if (tupdesc->constr->missing)
@@ -638,7 +638,7 @@ FreeTupleDesc(TupleDesc tupdesc)
 			for (i = tupdesc->constr->num_check - 1; i >= 0; i--)
 			{
 				pfree(check[i].ccname);
-				pfree(check[i].ccbin);
+				pfree(check[i].cctree);
 			}
 			pfree(check);
 		}
@@ -837,7 +837,9 @@ equalTupleDescs(TupleDesc tupdesc1, TupleDesc tupdesc2)
 
 			if (defval1->adnum != defval2->adnum)
 				return false;
-			if (strcmp(defval1->adbin, defval2->adbin) != 0)
+			if (!datumIsEqual(PointerGetDatum(defval1->adtree),
+							  PointerGetDatum(defval2->adtree),
+							  false, -1))
 				return false;
 		}
 		if (constr1->missing)
@@ -878,7 +880,9 @@ equalTupleDescs(TupleDesc tupdesc1, TupleDesc tupdesc2)
 			ConstrCheck *check2 = constr2->check + i;
 
 			if (!(strcmp(check1->ccname, check2->ccname) == 0 &&
-				  strcmp(check1->ccbin, check2->ccbin) == 0 &&
+				  datumIsEqual(PointerGetDatum(check1->cctree),
+							   PointerGetDatum(check2->cctree),
+							   false, -1) &&
 				  check1->ccenforced == check2->ccenforced &&
 				  check1->ccvalid == check2->ccvalid &&
 				  check1->ccnoinherit == check2->ccnoinherit))
@@ -1282,7 +1286,7 @@ TupleDescGetDefault(TupleDesc tupdesc, AttrNumber attnum)
 		{
 			if (attrdef[i].adnum == attnum)
 			{
-				result = stringToNode(attrdef[i].adbin);
+				result = binaryToNode(attrdef[i].adtree);
 				break;
 			}
 		}

@@ -1869,7 +1869,7 @@ ExecRelCheck(ResultRelInfo *resultRelInfo,
 			if (!check[i].ccenforced)
 				continue;
 
-			checkconstr = stringToNode(check[i].ccbin);
+			checkconstr = binaryToNode(check[i].cctree);
 			checkconstr = (Expr *) expand_generated_columns_in_expr((Node *) checkconstr, rel, 1);
 			resultRelInfo->ri_CheckConstraintExprs[i] =
 				ExecPrepareExpr(checkconstr, estate);

@@ -244,7 +244,7 @@ RelationBuildRowSecurity(Relation relation)
 		RowSecurityPolicy *policy;
 		Datum		datum;
 		bool		isnull;
-		char	   *str_value;
+		bytea	   *bin_value;
 
 		policy = MemoryContextAllocZero(rscxt, sizeof(RowSecurityPolicy));
 
@@ -279,11 +279,12 @@ RelationBuildRowSecurity(Relation relation)
 							 RelationGetDescr(catalog), &isnull);
 		if (!isnull)
 		{
-			str_value = TextDatumGetCString(datum);
+			bin_value = DatumGetByteaPP(datum);
 			MemoryContextSwitchTo(rscxt);
-			policy->qual = (Expr *) stringToNode(str_value);
+			policy->qual = (Expr *) binaryToNode(bin_value);
 			MemoryContextSwitchTo(oldcxt);
-			pfree(str_value);
+			if ((Pointer) bin_value != DatumGetPointer(datum))
+				pfree(bin_value);
 		}
 		else
 			policy->qual = NULL;
@@ -293,11 +294,12 @@ RelationBuildRowSecurity(Relation relation)
 							 RelationGetDescr(catalog), &isnull);
 		if (!isnull)
 		{
-			str_value = TextDatumGetCString(datum);
+			bin_value = DatumGetByteaPP(datum);
 			MemoryContextSwitchTo(rscxt);
-			policy->with_check_qual = (Expr *) stringToNode(str_value);
+			policy->with_check_qual = (Expr *) binaryToNode(bin_value);
 			MemoryContextSwitchTo(oldcxt);
-			pfree(str_value);
+			if ((Pointer) bin_value != DatumGetPointer(datum))
+				pfree(bin_value);
 		}
 		else
 			policy->with_check_qual = NULL;

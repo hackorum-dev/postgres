@@ -109,10 +109,15 @@ Suppose you want to define a node Foo:
 
 Adding a new node type moves the numbers associated with existing
 tags, so you'll need to recompile the whole tree after doing this.
-(--enable-depend usually helps.)  It doesn't force initdb though,
-because the numbers never go to disk.  But altering or removing a node
-type should usually be accompanied by an initdb-forcing catalog
-version change, since the interpretation of serialized node trees
-stored in system catalogs is affected by that.  (If the node type
-never appears in stored parse trees, as for example Plan nodes do not,
-then a catversion change is not needed to change it.)
+(--enable-depend usually helps.)  Adding, altering, or removing a node
+type should usually also be accompanied by an initdb-forcing catalog
+version change, since serialized node trees stored in system catalogs
+contain the tag numbers, and their interpretation is affected by that.
+(If the node type never appears in stored parse trees, then a
+catversion change is not needed to alter it.  Adding or removing it
+still needs one if it is declared in one of the header files listed in
+@stored_files in gen_node_support.pl (e.g., a utility statement in
+parsenodes.h), since that moves the tags of the node types declared
+after it.  The tags of node types declared in other files, as for
+example Plan nodes are, are assigned last, so adding or removing those
+does not need a catversion change.)

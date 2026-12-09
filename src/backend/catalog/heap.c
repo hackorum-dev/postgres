@@ -2465,16 +2465,16 @@ StoreRelCheck(Relation rel, const char *ccname, Node *expr,
 			  bool is_enforced, bool is_validated, bool is_local,
 			  int16 inhcount, bool is_no_inherit, bool is_internal)
 {
-	char	   *ccbin;
+	bytea	   *ccbin;
 	List	   *varList;
 	int			keycount;
 	int16	   *attNos;
 	Oid			constrOid;
 
 	/*
-	 * Flatten expression to string form for storage.
+	 * Flatten expression to binary form for storage.
 	 */
-	ccbin = nodeToString(expr);
+	ccbin = nodeToBinary(expr);
 
 	/*
 	 * Find columns of rel that are used in expr

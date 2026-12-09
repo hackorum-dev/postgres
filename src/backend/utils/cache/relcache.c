@@ -847,7 +847,7 @@ RelationBuildRuleLock(Relation relation)
 		Form_pg_rewrite rewrite_form = (Form_pg_rewrite) GETSTRUCT(rewrite_tuple);
 		bool		isnull;
 		Datum		rule_datum;
-		char	   *rule_str;
+		bytea	   *rule_bin;
 		RewriteRule *rule;
 		Oid			check_as_user;
 
@@ -862,31 +862,33 @@ RelationBuildRuleLock(Relation relation)
 
 		/*
 		 * Must use heap_getattr to fetch ev_action and ev_qual.  Also, the
-		 * rule strings are often large enough to be toasted.  To avoid
-		 * leaking memory in the caller's context, do the detoasting here so
-		 * we can free the detoasted version.
+		 * rules are often large enough to be toasted.  To avoid leaking
+		 * memory in the caller's context, do the detoasting here so we can
+		 * free the detoasted version.
 		 */
 		rule_datum = heap_getattr(rewrite_tuple,
 								  Anum_pg_rewrite_ev_action,
 								  rewrite_tupdesc,
 								  &isnull);
 		Assert(!isnull);
-		rule_str = TextDatumGetCString(rule_datum);
+		rule_bin = DatumGetByteaPP(rule_datum);
 		oldcxt = MemoryContextSwitchTo(rulescxt);
-		rule->actions = (List *) stringToNode(rule_str);
+		rule->actions = (List *) binaryToNode(rule_bin);
 		MemoryContextSwitchTo(oldcxt);
-		pfree(rule_str);
+		if ((Pointer) rule_bin != DatumGetPointer(rule_datum))
+			pfree(rule_bin);
 
 		rule_datum = heap_getattr(rewrite_tuple,
 								  Anum_pg_rewrite_ev_qual,
 								  rewrite_tupdesc,
 								  &isnull);
 		Assert(!isnull);
-		rule_str = TextDatumGetCString(rule_datum);
+		rule_bin = DatumGetByteaPP(rule_datum);
 		oldcxt = MemoryContextSwitchTo(rulescxt);
-		rule->qual = (Node *) stringToNode(rule_str);
+		rule->qual = (Node *) binaryToNode(rule_bin);
 		MemoryContextSwitchTo(oldcxt);
-		pfree(rule_str);
+		if ((Pointer) rule_bin != DatumGetPointer(rule_datum))
+			pfree(rule_bin);
 
 		/*
 		 * If this is a SELECT rule defining a view, and the view has
@@ -4580,12 +4582,14 @@ AttrDefaultFetch(Relation relation, int ndef)
 				 adform->adnum, RelationGetRelationName(relation));
 		else
 		{
-			/* detoast and convert to cstring in caller's context */
-			char	   *s = TextDatumGetCString(val);
+			/* detoast in caller's context */
+			bytea	   *adbin = DatumGetByteaPCopy(val);
 
 			attrdef[found].adnum = adform->adnum;
-			attrdef[found].adbin = MemoryContextStrdup(CacheMemoryContext, s);
-			pfree(s);
+			attrdef[found].adtree = MemoryContextAlloc(CacheMemoryContext,
+													   VARSIZE(adbin));
+			memcpy(attrdef[found].adtree, adbin, VARSIZE(adbin));
+			pfree(adbin);
 			found++;
 		}
 	}
@@ -4709,17 +4713,19 @@ CheckNNConstraintFetch(Relation relation)
 				 RelationGetRelationName(relation));
 		else
 		{
-			/* detoast and convert to cstring in caller's context */
-			char	   *s = TextDatumGetCString(val);
+			/* detoast in caller's context */
+			bytea	   *ccbin = DatumGetByteaPCopy(val);
 
 			check[found].ccenforced = conform->conenforced;
 			check[found].ccvalid = conform->convalidated;
 			check[found].ccnoinherit = conform->connoinherit;
 			check[found].ccname = MemoryContextStrdup(CacheMemoryContext,
 													  NameStr(conform->conname));
-			check[found].ccbin = MemoryContextStrdup(CacheMemoryContext, s);
+			check[found].cctree = MemoryContextAlloc(CacheMemoryContext,
+													 VARSIZE(ccbin));
+			memcpy(check[found].cctree, ccbin, VARSIZE(ccbin));
 
-			pfree(s);
+			pfree(ccbin);
 			found++;
 		}
 	}

@@ -1467,7 +1467,7 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 		for (ccnum = 0; ccnum < constr->num_check; ccnum++)
 		{
 			char	   *ccname = constr->check[ccnum].ccname;
-			char	   *ccbin = constr->check[ccnum].ccbin;
+			bytea	   *ccbin = constr->check[ccnum].cctree;
 			bool		ccenforced = constr->check[ccnum].ccenforced;
 			bool		ccnoinherit = constr->check[ccnum].ccnoinherit;
 			Node	   *ccbin_node;
@@ -1475,7 +1475,7 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 			Constraint *n;
 			AlterTableCmd *atsubcmd;
 
-			ccbin_node = map_variable_attnos(stringToNode(ccbin),
+			ccbin_node = map_variable_attnos(binaryToNode(ccbin),
 											 1, 0,
 											 attmap,
 											 InvalidOid, &found_whole_row);
@@ -1500,7 +1500,7 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 			 * AddRelationNewConstraints(), so we must check for USAGE on
 			 * types here.
 			 */
-			CheckUsageOnTypesInSingleRelExpr(stringToNode(ccbin),
+			CheckUsageOnTypesInSingleRelExpr(binaryToNode(ccbin),
 											 RelationGetRelid(relation),
 											 GetUserId());
 

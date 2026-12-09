@@ -232,7 +232,7 @@ CATALOG(pg_type,1247,TypeRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(71,TypeRelati
 #ifdef CATALOG_VARLEN			/* variable-length fields start here */
 
 	/*
-	 * If typdefaultbin is not NULL, it is the nodeToString representation of
+	 * If typdefaultbin is not NULL, it is the nodeToBinary representation of
 	 * a default expression for the type.  Currently this is only used for
 	 * domains.
 	 */
@@ -377,7 +377,7 @@ extern ObjectAddress TypeCreate(Oid newTypeOid,
 								Oid arrayType,
 								Oid baseType,
 								const char *defaultTypeValue,
-								char *defaultTypeBin,
+								bytea *defaultTypeBin,
 								bool passedByValue,
 								char alignment,
 								char storage,

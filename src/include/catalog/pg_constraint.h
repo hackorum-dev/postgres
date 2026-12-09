@@ -163,7 +163,7 @@ CATALOG(pg_constraint,2606,ConstraintRelationId)
 	Oid			conexclop[] BKI_LOOKUP(pg_operator);
 
 	/*
-	 * If a check constraint, nodeToString representation of expression
+	 * If a check constraint, nodeToBinary representation of expression
 	 */
 	pg_node_tree conbin;
 #endif
@@ -250,7 +250,7 @@ extern Oid	CreateConstraintEntry(const char *constraintName,
 								  char foreignMatchType,
 								  const Oid *exclOp,
 								  Node *conExpr,
-								  const char *conBin,
+								  const bytea *conBin,
 								  bool conIsLocal,
 								  int16 conInhCount,
 								  bool conNoInherit,

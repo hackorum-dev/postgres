@@ -41,6 +41,10 @@ stringToNodeInternal(const char *str, bool restore_loc_fields)
 {
 	ReadNodeContext ctx;
 
+	/* Trees in binary format must be read with binaryToNode(). */
+	if ((unsigned char) str[0] == NODE_BINARY_MARKER)
+		elog(ERROR, "node tree is in binary format");
+
 	/* initialize the context  */
 	ctx.str = str;
 #ifdef DEBUG_NODE_TESTS_ENABLED

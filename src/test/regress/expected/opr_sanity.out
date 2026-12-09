@@ -175,13 +175,14 @@ WHERE p1.oid != p2.oid AND
 ORDER BY 1, 2;
          proargtypes         |       proargtypes        
 -----------------------------+--------------------------
+ bytea                       | pg_node_tree
  bigint                      | xid8
  text                        | character
  text                        | character varying
  timestamp without time zone | timestamp with time zone
  bit                         | bit varying
  txid_snapshot               | pg_snapshot
-(6 rows)
+(7 rows)
 
 SELECT DISTINCT p1.proargtypes[1]::regtype, p2.proargtypes[1]::regtype
 FROM pg_proc AS p1, pg_proc AS p2
@@ -197,12 +198,13 @@ WHERE p1.oid != p2.oid AND
 ORDER BY 1, 2;
          proargtypes         |       proargtypes        
 -----------------------------+--------------------------
+ bytea                       | pg_node_tree
  integer                     | xid
  timestamp without time zone | timestamp with time zone
  bit                         | bit varying
  txid_snapshot               | pg_snapshot
  anyrange                    | anymultirange
-(5 rows)
+(6 rows)
 
 SELECT DISTINCT p1.proargtypes[2]::regtype, p2.proargtypes[2]::regtype
 FROM pg_proc AS p1, pg_proc AS p2
@@ -892,6 +894,13 @@ tid_block(tid)
 tid_offset(tid)
 uuid_larger(uuid,uuid)
 uuid_smaller(uuid,uuid)
+pg_node_tree_eq(pg_node_tree,pg_node_tree)
+pg_node_tree_ne(pg_node_tree,pg_node_tree)
+pg_node_tree_lt(pg_node_tree,pg_node_tree)
+pg_node_tree_le(pg_node_tree,pg_node_tree)
+pg_node_tree_gt(pg_node_tree,pg_node_tree)
+pg_node_tree_ge(pg_node_tree,pg_node_tree)
+pg_node_tree_cmp(pg_node_tree,pg_node_tree)
 -- Check that functions without argument are not marked as leakproof.
 SELECT p1.oid::regprocedure
 FROM pg_proc p1 JOIN pg_namespace pn
@@ -1024,8 +1033,6 @@ WHERE c.castfunc = p.oid AND
 -- As of 8.3, this finds the casts from xml to text, varchar, and bpchar,
 -- because those are binary-compatible while the reverse goes through
 -- texttoxml(), which does an XML syntax check.
--- As of 9.1, this finds the cast from pg_node_tree to text, which we
--- intentionally do not provide a reverse pathway for.
 SELECT castsource::regtype, casttarget::regtype, castfunc, castcontext
 FROM pg_cast c
 WHERE c.castmethod = 'b' AND
@@ -1043,9 +1050,8 @@ WHERE c.castmethod = 'b' AND
  pg_mcv_list       | bytea             |        0 | i
  cidr              | inet              |        0 | i
  pg_dependencies   | bytea             |        0 | i
- pg_node_tree      | text              |        0 | i
  pg_ndistinct      | bytea             |        0 | i
-(10 rows)
+(9 rows)
 
 -- **************** pg_conversion ****************
 -- Look for illegal values in pg_conversion fields.
@@ -2004,6 +2010,7 @@ ORDER BY 1, 2, 3;
         403 |            5 | *>
         403 |            5 | >
         403 |            5 | ~>~
+        405 |            1 | *=
         405 |            1 | =
         783 |            1 | <<
         783 |            1 | @@
@@ -2114,7 +2121,7 @@ ORDER BY 1, 2, 3;
        4000 |           28 | ^@
        4000 |           29 | <^
        4000 |           30 | >^
-(124 rows)
+(125 rows)
 
 -- Check that all opclass search operators have selectivity estimators.
 -- This is not absolutely required, but it seems a reasonable thing
