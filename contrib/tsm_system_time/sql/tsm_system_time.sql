@@ -43,6 +43,20 @@ SELECT * FROM
   LATERAL (SELECT COUNT(*) FROM test_tablesample
            TABLESAMPLE system_time (time)) ss;
 
+-- eager aggregation must not be pushed down below a lateral SYSTEM_TIME
+-- sample, since it may return different rows on each rescan
+CREATE TABLE test_eager_agg (a int, b int);
+INSERT INTO test_eager_agg SELECT i, i % 10 FROM generate_series(1, 1000) i;
+ANALYZE test_eager_agg;
+SET enable_memoize = off;
+EXPLAIN (COSTS OFF)
+SELECT t.b, count(*) FROM test_eager_agg t,
+  LATERAL (SELECT * FROM test_tablesample
+           TABLESAMPLE system_time (100000 + 0 * t.b)) ss
+GROUP BY t.b;
+RESET enable_memoize;
+DROP TABLE test_eager_agg;
+
 CREATE VIEW vv AS
   SELECT * FROM test_tablesample TABLESAMPLE system_time (20);
 
