@@ -182,6 +182,8 @@ SELECT * FROM agg_bad;
 ALTER FOREIGN TABLE agg_bad OPTIONS (SET reject_limit '2');
 SELECT * FROM agg_bad;
 ANALYZE agg_bad;
+ALTER FOREIGN TABLE agg_bad OPTIONS (SET on_error 'IGNORE');
+SELECT a FROM agg_bad;               -- skips rows with a bad b, too
 
 -- misc query tests
 \t on

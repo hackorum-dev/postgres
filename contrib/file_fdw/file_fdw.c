@@ -952,7 +952,9 @@ check_selective_binary_conversion(RelOptInfo *baserel,
 	*columns = NIL;				/* default result */
 
 	/*
-	 * Check format of the file.  If binary format, this is irrelevant.
+	 * Check format of the file.  If binary format, this is irrelevant.  If
+	 * on_error is 'ignore', all columns must be converted to know whether a
+	 * row has to be skipped.
 	 */
 	table = GetForeignTable(foreigntableid);
 	foreach(lc, table->options)
@@ -965,7 +967,12 @@ check_selective_binary_conversion(RelOptInfo *baserel,
 
 			if (strcmp(format, "binary") == 0)
 				return false;
-			break;
+		}
+		else if (strcmp(def->defname, "on_error") == 0)
+		{
+			/* COPY accepts this value in any case */
+			if (pg_strcasecmp(defGetString(def), "ignore") == 0)
+				return false;
 		}
 	}
 
