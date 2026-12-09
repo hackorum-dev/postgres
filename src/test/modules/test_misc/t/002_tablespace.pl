@@ -81,6 +81,28 @@ is($result, 0, 'move table in-place->in-place');
 $result = $node->psql('postgres', "ALTER TABLE t SET tablespace regress_ts1");
 is($result, 0, 'move table in-place->abs');
 
+# A damaged FSM page must not prevent these page readers from copying a table
+SKIP:
+{
+	skip 'requires data checksums', 2
+	  unless $node->safe_psql('postgres', 'SHOW data_checksums') eq 'on';
+	$node->safe_psql('postgres',
+		'INSERT INTO t SELECT FROM generate_series(1, 10000)');
+	$node->safe_psql('postgres', 'VACUUM t');
+	my $fsm = $node->safe_psql('postgres',
+		q{SELECT pg_relation_filepath('t') || '_fsm'});
+	$node->stop;
+	$node->corrupt_page_checksum($fsm, 0);
+	$node->start;
+
+	is($node->psql('template1',
+		'CREATE DATABASE fsm_copy TEMPLATE postgres STRATEGY WAL_LOG'), 0,
+		'buffered database copy tolerates a damaged FSM block');
+	$node->safe_psql('template1', 'DROP DATABASE fsm_copy');
+	is($node->psql('postgres', 'ALTER TABLE t SET TABLESPACE regress_ts2'), 0,
+		'direct tablespace copy tolerates a damaged FSM block');
+}
+
 # Drop everything
 $result = $node->psql('postgres', "DROP TABLE t");
 is($result, 0, 'create table in tablespace 1');

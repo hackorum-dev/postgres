@@ -1991,14 +1991,17 @@ AsyncReadBuffers(ReadBuffersOperation *operation, int *nblocks_progress)
 	 * zero_damaged_pages, so we can report different log levels / error codes
 	 * for zero_damaged_pages and ZERO_ON_ERROR.
 	 */
-	if (zero_damaged_pages)
+	if (zero_damaged_pages || forknum == FSM_FORKNUM)
 		flags |= READ_BUFFERS_ZERO_ON_ERROR;
 
 	/*
 	 * For the same reason as with zero_damaged_pages we need to use this
-	 * backend's ignore_checksum_failure value.
+	 * backend's ignore_checksum_failure value. Always discard a damaged FSM
+	 * page rather than accepting its free-space estimates.
 	 */
-	if (ignore_checksum_failure)
+	if (forknum == FSM_FORKNUM)
+		flags &= ~READ_BUFFERS_IGNORE_CHECKSUM_FAILURES;
+	else if (ignore_checksum_failure)
 		flags |= READ_BUFFERS_IGNORE_CHECKSUM_FAILURES;
 
 
