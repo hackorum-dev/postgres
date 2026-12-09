@@ -3427,6 +3427,12 @@ dbase_redo(XLogReaderState *record)
 		 */
 		copydir(src_path, dst_path, false);
 
+		/*
+		 * Replaying the copy again would read a later state of the source, so
+		 * make a restartpoint after it, as the primary made a checkpoint.
+		 */
+		RequestRestartPointAfter(record->EndRecPtr);
+
 		pfree(src_path);
 		pfree(dst_path);
 	}

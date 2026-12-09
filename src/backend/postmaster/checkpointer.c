@@ -1058,6 +1058,20 @@ ExecCheckpoint(ParseState *pstate, CheckPointStmt *stmt)
 void
 RequestCheckpoint(int flags)
 {
+	if (!TryRequestCheckpoint(flags))
+		ereport(ERROR,
+				(errmsg("checkpoint request failed"),
+				 errhint("Consult recent messages in the server log for details.")));
+}
+
+/*
+ * TryRequestCheckpoint
+ *		Like RequestCheckpoint, but return false instead of raising an error
+ *		if CHECKPOINT_WAIT is given and the checkpoint fails.
+ */
+bool
+TryRequestCheckpoint(int flags)
+{
 	int			ntries;
 	int			old_failed,
 				old_started;
@@ -1076,7 +1090,7 @@ RequestCheckpoint(int flags)
 		/* Free all smgr objects, as CheckpointerMain() normally would. */
 		smgrdestroyall();
 
-		return;
+		return true;
 	}
 
 	/*
@@ -1178,10 +1192,10 @@ RequestCheckpoint(int flags)
 		ConditionVariableCancelSleep();
 
 		if (new_failed != old_failed)
-			ereport(ERROR,
-					(errmsg("checkpoint request failed"),
-					 errhint("Consult recent messages in the server log for details.")));
+			return false;
 	}
+
+	return true;
 }
 
 /*
