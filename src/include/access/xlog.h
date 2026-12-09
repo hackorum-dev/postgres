@@ -286,6 +286,7 @@ extern void StartupXLOG(void);
 extern void ShutdownXLOG(int code, Datum arg);
 extern bool CreateCheckPoint(int flags);
 extern bool CreateRestartPoint(int flags);
+extern void RequestRestartPointAfter(XLogRecPtr lsn);
 extern WALAvailability GetWALAvailability(XLogRecPtr targetLSN);
 extern void XLogPutNextOid(Oid8 nextOid);
 extern XLogRecPtr XLogRestorePoint(const char *rpName);
