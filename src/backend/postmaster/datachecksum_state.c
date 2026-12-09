@@ -209,9 +209,11 @@
 #include "access/htup_details.h"
 #include "access/xact.h"
 #include "access/xlog.h"
+#include "access/xlog_internal.h"
 #include "access/xloginsert.h"
 #include "catalog/indexing.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_control.h"
 #include "catalog/pg_database.h"
 #include "commands/progress.h"
 #include "commands/vacuum.h"
@@ -403,6 +405,7 @@ static void StartDataChecksumsWorkerLauncher(DataChecksumsWorkerOperation op,
 											 int cost_limit);
 static void ErrorOnInvalidDatabases(void);
 static bool ProcessSingleRelationFork(Relation reln, ForkNumber forkNum, BufferAccessStrategy strategy);
+static void XLogChecksumsRewriteFork(Relation reln, ForkNumber forkNum, BlockNumber firstblk);
 static void ResetDataChecksumsProgressCounters(void);
 static bool ProcessSingleRelationByOid(Oid relationId, BufferAccessStrategy strategy);
 static BgwHandleStatus WaitForDataChecksumsWorkerState(BackgroundWorkerHandle *handle,
@@ -814,6 +817,24 @@ ProcessSingleRelationFork(Relation reln, ForkNumber forkNum, BufferAccessStrateg
 }
 
 /*
+ * XLogChecksumsRewriteFork
+ *		Have replay rewrite the blocks of a relation fork from firstblk on.
+ */
+static void
+XLogChecksumsRewriteFork(Relation reln, ForkNumber forkNum, BlockNumber firstblk)
+{
+	xl_checksum_rewrite_fork xlrec;
+
+	xlrec.rlocator = reln->rd_locator;
+	xlrec.forknum = forkNum;
+	xlrec.firstblk = firstblk;
+
+	XLogBeginInsert();
+	XLogRegisterData(&xlrec, sizeof(xl_checksum_rewrite_fork));
+	(void) XLogInsert(RM_XLOG2_ID, XLOG2_CHECKSUMS_REWRITE_FORK);
+}
+
+/*
  * Initialize all data checksum progress counters to be displayed as NULL.
  */
 static void
@@ -848,6 +869,7 @@ ProcessSingleRelationByOid(Oid relationId, BufferAccessStrategy strategy)
 {
 	Relation	rel;
 	bool		aborted = false;
+	BlockNumber fsm_nblocks = 0;
 
 	StartTransactionCommand();
 
@@ -866,6 +888,10 @@ ProcessSingleRelationByOid(Oid relationId, BufferAccessStrategy strategy)
 		return true;
 	}
 
+	/* FSM blocks from here on are left to XLogChecksumsRewriteFork() below */
+	if (smgrexists(RelationGetSmgr(rel), FSM_FORKNUM))
+		fsm_nblocks = RelationGetNumberOfBlocksInFork(rel, FSM_FORKNUM);
+
 	for (ForkNumber fnum = 0; fnum <= MAX_FORKNUM; fnum++)
 	{
 		if (smgrexists(RelationGetSmgr(rel), fnum))
@@ -877,6 +903,15 @@ ProcessSingleRelationByOid(Oid relationId, BufferAccessStrategy strategy)
 			}
 		}
 	}
+
+	/*
+	 * Replay maintains the free space map on its own, so a standby can have
+	 * FSM pages which this node does not have and cannot log.  Have replay
+	 * rewrite those.
+	 */
+	if (!aborted && RelationNeedsWAL(rel))
+		XLogChecksumsRewriteFork(rel, FSM_FORKNUM, fsm_nblocks);
+
 	relation_close(rel, AccessShareLock);
 
 	CommitTransactionCommand();

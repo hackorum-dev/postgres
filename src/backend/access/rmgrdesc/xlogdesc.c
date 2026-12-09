@@ -18,6 +18,7 @@
 #include "access/xlog.h"
 #include "access/xlog_internal.h"
 #include "catalog/pg_control.h"
+#include "common/relpath.h"
 #include "storage/checksum.h"
 #include "utils/guc.h"
 #include "utils/timestamp.h"
@@ -86,6 +87,15 @@ xlog2_desc(StringInfo buf, XLogReaderState *record)
 
 		memcpy(&xlrec, rec, sizeof(xl_checksum_state));
 		appendStringInfoString(buf, get_checksum_state_string(xlrec.new_checksum_state));
+	}
+	else if (info == XLOG2_CHECKSUMS_REWRITE_FORK)
+	{
+		xl_checksum_rewrite_fork xlrec;
+
+		memcpy(&xlrec, rec, sizeof(xl_checksum_rewrite_fork));
+		appendStringInfo(buf, "rel %s; first block %u",
+						 relpathperm(xlrec.rlocator, xlrec.forknum).str,
+						 xlrec.firstblk);
 	}
 }
 
@@ -289,6 +299,9 @@ xlog2_identify(uint8 info)
 	{
 		case XLOG2_CHECKSUMS:
 			id = "CHECKSUMS";
+			break;
+		case XLOG2_CHECKSUMS_REWRITE_FORK:
+			id = "CHECKSUMS_REWRITE_FORK";
 			break;
 	}
 
