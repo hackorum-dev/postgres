@@ -3359,6 +3359,30 @@ applyRemoteGucs(PGconn *conn)
 								 GUC_ACTION_SAVE, true, 0, false);
 	}
 
+	/*
+	 * Non-ISO DateStyles print timestamptz values with an abbreviation of the
+	 * remote's TimeZone, whose meaning depends on that TimeZone, so adopt it
+	 * as well.  (DateStyle now matches the remote's.)  With ISO, the TimeZone
+	 * would only change how zone-less values are read, so leave it.  If our
+	 * timezone database lacks the remote's zone, keep our TimeZone as before,
+	 * rather than fail queries that may not involve timestamptz.
+	 */
+	if (DateStyle != USE_ISO_DATES)
+	{
+		const char *remoteTZ = PQparameterStatus(conn, "TimeZone");
+
+		if (remoteTZ != NULL &&
+			strcmp(remoteTZ, GetConfigOption("TimeZone", false, false)) != 0)
+		{
+			if (nestlevel < 0)
+				nestlevel = NewGUCNestLevel();
+
+			(void) set_config_option("TimeZone", remoteTZ,
+									 PGC_USERSET, PGC_S_SESSION,
+									 GUC_ACTION_SAVE, true, DEBUG1, false);
+		}
+	}
+
 	return nestlevel;
 }
 

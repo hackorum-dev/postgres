@@ -703,6 +703,21 @@ UNION ALL
 SELECT * FROM result;
 DROP TABLE result;
 
+-- Non-ISO output abbreviates the remote's zone, so read it in that zone
+SELECT dblink_exec('myconn', 'SET timezone = ''Asia/Kolkata'';');
+SELECT *
+FROM dblink('myconn',
+    'SELECT ''2024-06-15 12:00:00+00''::timestamptz')
+  AS t(a timestamptz);
+
+-- But with ISO output, zone-less values are still read in our own zone
+SELECT dblink_exec('myconn', 'SET datestyle = ISO, MDY;');
+SELECT *
+FROM dblink('myconn',
+    'SELECT ''2024-06-15 12:00:00''::timestamp')
+  AS t(a timestamptz);
+SELECT dblink_exec('myconn', 'SET datestyle = GERMAN, DMY;');
+
 -- Try an ambiguous interval
 SELECT dblink_exec('myconn', 'SET intervalstyle = sql_standard;');
 SELECT *
@@ -744,6 +759,7 @@ FROM dblink_fetch('myconn','error_cursor', 1) AS t(i int);
 -- of shenanigans on the connection.
 SHOW datestyle;
 SHOW intervalstyle;
+SHOW timezone;
 
 -- Check that adding use_scram_passthrough option on an foreign data wrapper is
 -- not allowed
