@@ -2848,8 +2848,17 @@ deparseColumnRef(StringInfo buf, int varno, int varattno, RangeTblEntry *rte,
 			 * side.  Without the wrapper such a row would come back as
 			 * ROW(NULL, ..., NULL), that is, as if the function had returned
 			 * a row of NULLs rather than no row at all.
+			 *
+			 * This only works for ROWS FROM with several functions.  With one
+			 * function, f<varno>.* is the scalar result, which can itself be
+			 * NULL.  Such Vars come only from row marks, and the inner join
+			 * partner of a NULL-supplied function row is NULL-supplied too,
+			 * so a bare ROW(...) is enough there.
 			 */
-			if (qualify_col)
+			bool		add_null_test = qualify_col &&
+				list_length(rte->functions) > 1;
+
+			if (add_null_test)
 			{
 				appendStringInfoString(buf, "CASE WHEN (");
 				appendStringInfo(buf, "%s%d.", FUNCTION_REL_ALIAS_PREFIX, varno);
@@ -2867,7 +2876,7 @@ deparseColumnRef(StringInfo buf, int varno, int varattno, RangeTblEntry *rte,
 			}
 			appendStringInfoChar(buf, ')');
 
-			if (qualify_col)
+			if (add_null_test)
 				appendStringInfoString(buf, " END");
 			return;
 		}

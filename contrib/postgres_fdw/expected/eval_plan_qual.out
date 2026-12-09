@@ -129,3 +129,48 @@ i|?column?
 (1 row)
 
 step s1_commit: COMMIT;
+
+starting permutation: s0_update_a_noop s1_tuplock_a_2 s0_commit s1_commit
+step s0_update_a_noop: UPDATE a SET i = i;
+step s1_tuplock_a_2: 
+    SET LOCAL enable_nestloop = off;
+    EXPLAIN (VERBOSE, COSTS OFF)
+    SELECT a.i, f.x FROM a JOIN (fb CROSS JOIN unnest(ARRAY[NULL::int]) f(x))
+    ON a.i = fb.i FOR UPDATE OF a;
+    SELECT a.i, f.x FROM a JOIN (fb CROSS JOIN unnest(ARRAY[NULL::int]) f(x))
+    ON a.i = fb.i FOR UPDATE OF a;
+ <waiting ...>
+step s0_commit: COMMIT;
+step s1_tuplock_a_2: <... completed>
+QUERY PLAN                                                                                                                                                                                
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+LockRows                                                                                                                                                                                  
+  Output: a.i, f.x, a.ctid, fb.*, f.*                                                                                                                                                     
+  ->  Hash Join                                                                                                                                                                           
+        Output: a.i, f.x, a.ctid, fb.*, f.*                                                                                                                                               
+        Hash Cond: (fb.i = a.i)                                                                                                                                                           
+        ->  Foreign Scan                                                                                                                                                                  
+              Output: f.x, f.*, fb.*, fb.i                                                                                                                                                
+              Relations: (pg_catalog.unnest() f) INNER JOIN (public.fb)                                                                                                                   
+              Remote SQL: SELECT f3.c1, ROW(f3.c1), CASE WHEN (r2.*)::text IS NOT NULL THEN ROW(r2.i) END, r2.i FROM (unnest('{NULL}'::integer[]) f3(c1) INNER JOIN public.b r2 ON (TRUE))
+              ->  Nested Loop                                                                                                                                                             
+                    Disabled: true                                                                                                                                                        
+                    Output: f.x, f.*, fb.*, fb.i                                                                                                                                          
+                    ->  Function Scan on pg_catalog.unnest f                                                                                                                              
+                          Output: f.x, f.*                                                                                                                                                
+                          Function Call: unnest('{NULL}'::integer[])                                                                                                                      
+                    ->  Foreign Scan on public.fb                                                                                                                                         
+                          Output: fb.*, fb.i                                                                                                                                              
+                          Remote SQL: SELECT i FROM public.b                                                                                                                              
+        ->  Hash                                                                                                                                                                          
+              Output: a.i, a.ctid                                                                                                                                                         
+              ->  Seq Scan on public.a                                                                                                                                                    
+                    Output: a.i, a.ctid                                                                                                                                                   
+(22 rows)
+
+i|x
+-+-
+1| 
+(1 row)
+
+step s1_commit: COMMIT;

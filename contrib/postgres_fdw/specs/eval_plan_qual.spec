@@ -48,6 +48,7 @@ session s0
 setup { BEGIN ISOLATION LEVEL READ COMMITTED; }
 step s0_update_l { UPDATE l SET i = i + 1; }
 step s0_update_a { UPDATE a SET i = i + 1; }
+step s0_update_a_noop { UPDATE a SET i = i; }
 step s0_commit { COMMIT; }
 
 session s1
@@ -86,6 +87,17 @@ step s1_tuplock_a_1 {
     FROM a FOR UPDATE;
 }
 
+# Test for EPQ with a foreign scan pushing down a join to a function RTE
+# that returns NULL
+step s1_tuplock_a_2 {
+    SET LOCAL enable_nestloop = off;
+    EXPLAIN (VERBOSE, COSTS OFF)
+    SELECT a.i, f.x FROM a JOIN (fb CROSS JOIN unnest(ARRAY[NULL::int]) f(x))
+    ON a.i = fb.i FOR UPDATE OF a;
+    SELECT a.i, f.x FROM a JOIN (fb CROSS JOIN unnest(ARRAY[NULL::int]) f(x))
+    ON a.i = fb.i FOR UPDATE OF a;
+}
+
 step s1_commit { COMMIT; }
 
 # This test checks the case of rechecking a pushed-down qual.
@@ -100,3 +112,7 @@ permutation s0_update_a s1_tuplock_a_0 s0_commit s1_commit
 # This test exercises EvalPlanQual with a SubLink sub-select (which should
 # be unaffected by any EPQ recheck behavior in the outer query).
 permutation s0_update_a s1_tuplock_a_1 s0_commit s1_commit
+
+# This test checks that a function RTE row whose value is NULL survives the
+# recheck of a pushed-down join.
+permutation s0_update_a_noop s1_tuplock_a_2 s0_commit s1_commit
