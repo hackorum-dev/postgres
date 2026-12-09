@@ -63,6 +63,7 @@ PG_FUNCTION_INFO_V1(test_get_extensible_node_methods);
 PG_FUNCTION_INFO_V1(test_get_custom_scan_methods);
 PG_FUNCTION_INFO_V1(test_ext_node_make);
 PG_FUNCTION_INFO_V1(test_ext_node_copy);
+PG_FUNCTION_INFO_V1(test_ext_node_binary);
 PG_FUNCTION_INFO_V1(test_ext_node_equal);
 PG_FUNCTION_INFO_V1(test_ext_node_get_relid);
 PG_FUNCTION_INFO_V1(test_ext_node_get_repeat_count);
@@ -529,6 +530,17 @@ test_ext_node_copy(PG_FUNCTION_ARGS)
 	TestExtNode *tnode = PG_GETARG_TEST_EXT_NODE(0);
 
 	PG_RETURN_TEXT_P(TEST_EXT_NODE_TO_TEXT(copyObject(tnode)));
+}
+
+/*
+ * test_ext_node_binary
+ */
+Datum
+test_ext_node_binary(PG_FUNCTION_ARGS)
+{
+	TestExtNode *tnode = PG_GETARG_TEST_EXT_NODE(0);
+
+	PG_RETURN_TEXT_P(TEST_EXT_NODE_TO_TEXT(binaryToNode(nodeToBinary(tnode))));
 }
 
 /*

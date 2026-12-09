@@ -20,7 +20,9 @@ nodefunc_sources = files(
   'copyfuncs.c',
   'equalfuncs.c',
   'queryjumblefuncs.c',
+  'outbinfuncs.c',
   'outfuncs.c',
+  'readbinfuncs.c',
   'readfuncs.c',
 )
 nodefuncs = static_library('nodefuncs',

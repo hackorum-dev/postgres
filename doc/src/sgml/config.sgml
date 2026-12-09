@@ -13053,8 +13053,10 @@ dynamic_library_path = '/usr/local/lib/postgresql:$libdir'
        <para>
         Enabling this forces all parse and plan trees to be passed through
         <filename>outfuncs.c</filename>/<filename>readfuncs.c</filename>, to
-        facilitate catching errors and omissions in those modules.  The
-        default is off.
+        facilitate catching errors and omissions in those modules.  Parse
+        trees are also passed through
+        <filename>outbinfuncs.c</filename>/<filename>readbinfuncs.c</filename>.
+        The default is off.
        </para>
 
        <para>

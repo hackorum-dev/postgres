@@ -96,6 +96,18 @@ my @nodetag_only_files = qw(
   nodes/supportnodes.h
 );
 
+# Nodes from these input files can be part of a node tree that is stored in
+# the system catalogs.  Only they get binary read/write support, and their
+# node tags are assigned before all others so that changes to other node
+# types do not affect the binary format.
+my @stored_files = qw(
+  nodes/primnodes.h
+  nodes/parsenodes.h
+  nodes/bitmapset.h
+  nodes/extensible.h
+  nodes/value.h
+);
+
 # output file names
 my @output_files;
 
@@ -118,6 +130,8 @@ my @no_read_write;
 my @special_read_write;
 # node types we don't want any support functions for, just node tags
 my @nodetag_only;
+# node types that can be part of a stored node tree
+my @stored_types = qw(List IntList OidList XidList);
 
 # types that are copied by straight assignment
 my @scalar_types = qw(
@@ -159,6 +173,9 @@ my @custom_copy_equal;
 
 # Similarly for custom read/write implementations.
 my @custom_read_write;
+
+# Similarly for custom binary read/write implementations.
+my @custom_binary;
 
 # Similarly for custom query jumble implementation.
 my @custom_query_jumble;
@@ -309,6 +326,10 @@ foreach my $infile (@ARGV)
 						{
 							push @custom_copy_equal, $in_struct;
 						}
+						elsif ($attr eq 'custom_binary')
+						{
+							push @custom_binary, $in_struct;
+						}
 						elsif ($attr eq 'custom_read_write')
 						{
 							push @custom_read_write, $in_struct;
@@ -400,6 +421,10 @@ foreach my $infile (@ARGV)
 					# Propagate nodetag_only marking from files to nodes
 					push @nodetag_only, $in_struct
 					  if (elem $infile, @nodetag_only_files);
+
+					# Likewise for files whose nodes can be stored
+					push @stored_types, $in_struct
+					  if (elem $infile, @stored_files);
 
 					# Propagate some node attributes from supertypes
 					if ($supertype)
@@ -541,6 +566,8 @@ foreach my $infile (@ARGV)
 
 				# copy everything over
 				push @node_types, $n;
+				push @stored_types, $n
+				  if (elem $infile, @stored_files);
 				my @f = @{ $node_type_info{$alias_of}->{fields} };
 				my %ft = %{ $node_type_info{$alias_of}->{field_types} };
 				my %fa = %{ $node_type_info{$alias_of}->{field_attrs} };
@@ -600,8 +627,13 @@ open my $nt, '>', "$output_path/nodetags.h$tmpext"
 
 printf $nt $header_comment, 'nodetags.h';
 
+# Assign the node tags of the types that can be stored first.
+my @tag_order = (
+	@stored_types,
+	grep { !elem($_, @stored_types) } (@node_types, @extra_tags));
+
 my $tagno = 0;
-foreach my $n (@node_types, @extra_tags)
+foreach my $n (@tag_order)
 {
 	next if elem $n, @abstract_types;
 	if (defined $manual_nodetag_number{$n})
@@ -1228,6 +1260,168 @@ close $off;
 close $rff;
 close $ofs;
 close $rfs;
+
+
+# outbinfuncs.c, readbinfuncs.c
+
+push @output_files, 'outbinfuncs.funcs.c';
+open my $obff, '>', "$output_path/outbinfuncs.funcs.c$tmpext" or die $!;
+push @output_files, 'readbinfuncs.funcs.c';
+open my $rbff, '>', "$output_path/readbinfuncs.funcs.c$tmpext" or die $!;
+push @output_files, 'outbinfuncs.switch.c';
+open my $obfs, '>', "$output_path/outbinfuncs.switch.c$tmpext" or die $!;
+push @output_files, 'readbinfuncs.switch.c';
+open my $rbfs, '>', "$output_path/readbinfuncs.switch.c$tmpext" or die $!;
+
+printf $obff $header_comment, 'outbinfuncs.funcs.c';
+printf $rbff $header_comment, 'readbinfuncs.funcs.c';
+printf $obfs $header_comment, 'outbinfuncs.switch.c';
+printf $rbfs $header_comment, 'readbinfuncs.switch.c';
+
+print $obff $node_includes;
+print $rbff $node_includes;
+
+# The macro used for each scalar field type.  The binary format doesn't
+# depend on an integer's width, so there are fewer macros than in outfuncs.c
+# and readfuncs.c.
+my %binary_macros = (
+	'bool' => 'BOOL',
+	'ParseLoc' => 'LOCATION',
+	'int' => 'INT',
+	'int16' => 'INT',
+	'int32' => 'INT',
+	'int64' => 'INT',
+	'long' => 'INT',
+	'AttrNumber' => 'INT',
+	'uint32' => 'UINT',
+	'uint64' => 'UINT',
+	'AclMode' => 'UINT',
+	'Index' => 'UINT',
+	'Oid' => 'UINT',
+	'RelFileNumber' => 'UINT',
+	'SubTransactionId' => 'UINT',
+	'char' => 'CHAR',
+	'double' => 'FLOAT',
+	'Cardinality' => 'FLOAT',
+	'Cost' => 'FLOAT',
+	'char*' => 'STRING',
+	'Bitmapset*' => 'BITMAPSET',);
+
+foreach my $n (@node_types)
+{
+	next if elem $n, @abstract_types;
+	next if elem $n, @nodetag_only;
+	next if elem $n, @no_read_write;
+	next if elem $n, @special_read_write;
+
+	# The binary format is only for node trees that will be read back, so
+	# there is no use in writing node types that cannot be read.
+	next if elem $n, @no_read;
+
+	next unless elem $n, @stored_types;
+
+	print $obfs "\t\t\tcase T_${n}:\n"
+	  . "\t\t\t\t_outbin${n}(str, obj);\n"
+	  . "\t\t\t\tbreak;\n";
+
+	print $rbfs "\t\tcase T_${n}:\n"
+	  . "\t\t\tresult = _readbin${n}(ctx);\n"
+	  . "\t\t\tbreak;\n";
+
+	next if elem $n, @custom_binary;
+
+	print $obff "
+static void
+_outbin${n}(StringInfo str, const $n *node)
+{
+";
+
+	print $rbff "
+static $n *
+_readbin${n}(ReadBinaryContext *ctx)
+{
+\tREAD_LOCALS($n);
+
+";
+
+	# Fields are identified by number, counting from 1 in the order in
+	# which they are written.
+	my $fldno = 0;
+
+	foreach my $f (@{ $node_type_info{$n}->{fields} })
+	{
+		my $t = $node_type_info{$n}->{field_types}{$f};
+		my @a = @{ $node_type_info{$n}->{field_attrs}{$f} };
+
+		# extract per-field attributes
+		my $read_as_field;
+		my $read_write_ignore = 0;
+		foreach my $a (@a)
+		{
+			if ($a =~ /^read_as\(([\w.]+)\)$/)
+			{
+				$read_as_field = $1;
+			}
+			elsif ($a eq 'read_write_ignore')
+			{
+				$read_write_ignore = 1;
+			}
+		}
+
+		# A field with read_as() is not worth writing.
+		if (defined $read_as_field)
+		{
+			print $rbff "\tlocal_node->$f = $read_as_field;\n";
+			next;
+		}
+		die "$n.$f must not be marked read_write_ignore\n"
+		  if $read_write_ignore;
+
+		$fldno++;
+
+		# select instructions by field type
+		if (defined $binary_macros{$t})
+		{
+			my $macro = $binary_macros{$t};
+			print $obff "\tWRITE_${macro}_FIELD($fldno, $f);\n";
+			print $rbff "\tREAD_${macro}_FIELD($fldno, $f);\n";
+		}
+		elsif (elem $t, @enum_types)
+		{
+			print $obff "\tWRITE_ENUM_FIELD($fldno, $f, $t);\n";
+			print $rbff "\tREAD_ENUM_FIELD($fldno, $f, $t);\n";
+		}
+		# node type
+		elsif (($t =~ /^(\w+)\*$/ or $t =~ /^struct\s+(\w+)\*$/)
+			and elem $1, @node_types)
+		{
+			die
+			  "node type \"$1\" lacks binary support, which is required for struct \"$n\" field \"$f\"\n"
+			  unless $1 eq 'Node'
+			  or elem $1, @stored_types;
+
+			print $obff "\tWRITE_NODE_FIELD($fldno, $f);\n";
+			print $rbff "\tREAD_NODE_FIELD($fldno, $f);\n";
+		}
+		else
+		{
+			die
+			  "could not handle type \"$t\" in struct \"$n\" field \"$f\"\n";
+		}
+	}
+
+	print $obff "}
+";
+	print $rbff "
+\tREAD_DONE();
+}
+";
+}
+
+close $obff;
+close $rbff;
+close $obfs;
+close $rbfs;
 
 
 # queryjumblefuncs.c

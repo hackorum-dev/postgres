@@ -23,11 +23,13 @@ OBJS = \
 	makefuncs.o \
 	multibitmapset.o \
 	nodeFuncs.o \
+	outbinfuncs.o \
 	outfuncs.o \
 	params.o \
 	print.o \
 	queryjumblefuncs.o \
 	read.o \
+	readbinfuncs.o \
 	readfuncs.o \
 	tidbitmap.o \
 	value.o
@@ -90,9 +92,11 @@ $(top_builddir)/src/include/nodes/header-stamp: node-support-stamp
 
 copyfuncs.o: copyfuncs.c copyfuncs.funcs.c copyfuncs.switch.c | node-support-stamp
 equalfuncs.o: equalfuncs.c equalfuncs.funcs.c equalfuncs.switch.c | node-support-stamp
+outbinfuncs.o: outbinfuncs.c outbinfuncs.funcs.c outbinfuncs.switch.c | node-support-stamp
 outfuncs.o: outfuncs.c outfuncs.funcs.c outfuncs.switch.c | node-support-stamp
 queryjumblefuncs.o: queryjumblefuncs.c queryjumblefuncs.funcs.c queryjumblefuncs.switch.c | node-support-stamp
+readbinfuncs.o: readbinfuncs.c readbinfuncs.funcs.c readbinfuncs.switch.c | node-support-stamp
 readfuncs.o:  readfuncs.c readfuncs.funcs.c readfuncs.switch.c | node-support-stamp
 
 clean:
-	rm -f node-support-stamp $(addsuffix funcs.funcs.c,copy equal out queryjumble read) $(addsuffix funcs.switch.c,copy equal out queryjumble read) nodetags.h
+	rm -f node-support-stamp $(addsuffix funcs.funcs.c,copy equal out outbin queryjumble read readbin) $(addsuffix funcs.switch.c,copy equal out outbin queryjumble read readbin) nodetags.h

@@ -2537,6 +2537,7 @@ RawParseMode
 RawStmt
 ReInitializeDSMForeignScan_function
 ReScanForeignScan_function
+ReadBinaryContext
 ReadBufPtrType
 ReadBufferMode
 ReadBuffersOperation

@@ -663,13 +663,19 @@ pg_parse_query(const char *query_string)
 	{
 		char	   *str = nodeToStringWithLocations(raw_parsetree_list);
 		List	   *new_list = stringToNodeWithLocations(str);
+		bytea	   *bin = nodeToBinaryWithLocations(new_list);
+		List	   *bin_list = binaryToNode(bin);
 
 		pfree(str);
+		pfree(bin);
 		/* This checks both outfuncs/readfuncs and the equal() routines... */
 		if (!equal(new_list, raw_parsetree_list))
 			elog(WARNING, "outfuncs/readfuncs failed to produce an equal raw parse tree");
+		/* ... and this checks outbinfuncs/readbinfuncs */
+		else if (!equal(bin_list, new_list))
+			elog(WARNING, "outbinfuncs/readbinfuncs failed to produce an equal raw parse tree");
 		else
-			raw_parsetree_list = new_list;
+			raw_parsetree_list = bin_list;
 	}
 
 #endif							/* DEBUG_NODE_TESTS_ENABLED */
@@ -870,6 +876,7 @@ pg_rewrite_query(Query *query)
 	if (Debug_write_read_parse_plan_trees)
 	{
 		List	   *new_list = NIL;
+		List	   *bin_list = NIL;
 		ListCell   *lc;
 
 		foreach(lc, querytree_list)
@@ -877,22 +884,30 @@ pg_rewrite_query(Query *query)
 			Query	   *curr_query = lfirst_node(Query, lc);
 			char	   *str = nodeToStringWithLocations(curr_query);
 			Query	   *new_query = stringToNodeWithLocations(str);
+			bytea	   *bin = nodeToBinaryWithLocations(new_query);
+			Query	   *bin_query = binaryToNode(bin);
 
 			/*
 			 * queryId is not saved in stored rules, but we must preserve it
 			 * here to avoid breaking pg_stat_statements.
 			 */
 			new_query->queryId = curr_query->queryId;
+			bin_query->queryId = curr_query->queryId;
 
 			new_list = lappend(new_list, new_query);
+			bin_list = lappend(bin_list, bin_query);
 			pfree(str);
+			pfree(bin);
 		}
 
 		/* This checks both outfuncs/readfuncs and the equal() routines... */
 		if (!equal(new_list, querytree_list))
 			elog(WARNING, "outfuncs/readfuncs failed to produce an equal rewritten parse tree");
+		/* ... and this checks outbinfuncs/readbinfuncs */
+		else if (!equal(bin_list, new_list))
+			elog(WARNING, "outbinfuncs/readbinfuncs failed to produce an equal rewritten parse tree");
 		else
-			querytree_list = new_list;
+			querytree_list = bin_list;
 	}
 
 #endif							/* DEBUG_NODE_TESTS_ENABLED */

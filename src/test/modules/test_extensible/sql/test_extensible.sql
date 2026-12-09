@@ -25,6 +25,9 @@ SELECT test_ext_node_get_relid(n) AS relid,
 SELECT test_ext_node_equal(n, test_ext_node_copy(n)) AS copy_is_equal,
        test_ext_node_copy(n) = n AS copy_is_identical
   FROM (SELECT test_ext_node_make('1234'::oid, 2)) AS s(n);
+-- node binary write and read
+SELECT test_ext_node_binary(n) = n AS binary_is_identical
+  FROM (SELECT test_ext_node_make('1234'::oid, 2)) AS s(n);
 -- node equality
 SELECT test_ext_node_equal(test_ext_node_make('1234'::oid, 2),
                            test_ext_node_make('1234'::oid, 3)) AS other_repeat_count,

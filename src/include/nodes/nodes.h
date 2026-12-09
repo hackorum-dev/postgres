@@ -53,6 +53,9 @@ typedef enum NodeTag
  * - custom_read_write: Has custom implementations in outfuncs.c and
  *   readfuncs.c.
  *
+ * - custom_binary: Has custom implementations in outbinfuncs.c and
+ *   readbinfuncs.c.
+ *
  * - custom_query_jumble: Has custom implementation in queryjumblefuncs.c.
  *   Also available as a node field attribute.
  *
@@ -64,12 +67,13 @@ typedef enum NodeTag
  *
  * - no_query_jumble: Does not support JumbleQuery() at all.
  *
- * - no_read: Does not support nodeRead() at all.
+ * - no_read: Does not support nodeRead() or the binary format at all.
  *
  * - nodetag_only: Does not support copyObject(), equal(), jumbleQuery()
- *   outNode() or nodeRead().
+ *   outNode(), nodeRead() or the binary format.
  *
- * - special_read_write: Has special treatment in outNode() and nodeRead().
+ * - special_read_write: Has special treatment in outNode() and nodeRead(),
+ *   and in their binary counterparts.
  *
  * - nodetag_number(VALUE): assign the specified nodetag number instead of
  *   an auto-generated number.  Typically this would only be used in stable
@@ -112,7 +116,8 @@ typedef enum NodeTag
  * - query_jumble_location: Mark the field as a location to track.  This is
  *   only used for fields of type ParseLoc, which otherwise are not jumbled.
  *
- * - read_as(VALUE): In nodeRead(), replace the field's value with VALUE.
+ * - read_as(VALUE): In nodeRead() and binaryToNode(), replace the field's
+ *   value with VALUE.
  *
  * - read_write_ignore: Ignore the field for read/write.  This is only allowed
  *   if the node type is marked no_read or read_as() is also specified.
@@ -211,6 +216,22 @@ extern void *stringToNode(const char *str);
 #ifdef DEBUG_NODE_TESTS_ENABLED
 extern void *stringToNodeWithLocations(const char *str);
 #endif
+
+/*
+ * nodes/{outbinfuncs.c,readbinfuncs.c}
+ */
+
+/*
+ * The first byte of a node tree in binary format.  This cannot start a node
+ * tree in text format, so each reader rejects the other's input.
+ */
+#define NODE_BINARY_MARKER	0xFF
+
+extern bytea *nodeToBinary(const void *obj);
+#ifdef DEBUG_NODE_TESTS_ENABLED
+extern bytea *nodeToBinaryWithLocations(const void *obj);
+#endif
+extern void *binaryToNode(const bytea *data);
 
 /*
  * nodes/copyfuncs.c

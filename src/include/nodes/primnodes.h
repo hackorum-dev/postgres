@@ -330,7 +330,7 @@ typedef struct Var
  */
 typedef struct Const
 {
-	pg_node_attr(custom_copy_equal, custom_read_write)
+	pg_node_attr(custom_copy_equal, custom_read_write, custom_binary)
 
 	Expr		xpr;
 	/* pg_type OID of the constant's datatype */

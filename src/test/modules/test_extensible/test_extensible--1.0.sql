@@ -15,6 +15,9 @@ CREATE FUNCTION test_ext_node_make(oid, int) RETURNS text
 CREATE FUNCTION test_ext_node_copy(text) RETURNS text
   AS 'MODULE_PATHNAME', 'test_ext_node_copy' LANGUAGE C STRICT;
 
+CREATE FUNCTION test_ext_node_binary(text) RETURNS text
+  AS 'MODULE_PATHNAME', 'test_ext_node_binary' LANGUAGE C STRICT;
+
 CREATE FUNCTION test_ext_node_equal(text, text) RETURNS bool
   AS 'MODULE_PATHNAME', 'test_ext_node_equal' LANGUAGE C STRICT;
 

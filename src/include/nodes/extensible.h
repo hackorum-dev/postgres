@@ -32,7 +32,7 @@
  */
 typedef struct ExtensibleNode
 {
-	pg_node_attr(custom_copy_equal, custom_read_write)
+	pg_node_attr(custom_copy_equal, custom_read_write, custom_binary)
 
 	NodeTag		type;
 	const char *extnodename;	/* identifier of ExtensibleNodeMethods */
@@ -57,6 +57,10 @@ typedef struct ExtensibleNode
  * to read type or extnodename; the core system handles those.  It should fetch
  * the next token from the ReadNodeContext using pg_strtok(ctx), and then
  * reconstruct the private fields according to the manner in readfuncs.c.
+ *
+ * Note that nodeOut and nodeRead also serve the binary format of
+ * outbinfuncs.c and readbinfuncs.c, which stores an extensible node in text
+ * format.
  *
  * All callbacks are mandatory.
  */
