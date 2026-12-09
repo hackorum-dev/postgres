@@ -286,6 +286,14 @@ SELECT * FROM agg_bad;
 (2 rows)
 
 ANALYZE agg_bad;
+ALTER FOREIGN TABLE agg_bad OPTIONS (SET on_error 'IGNORE');
+SELECT a FROM agg_bad;               -- skips rows with a bad b, too
+  a  
+-----
+ 100
+  42
+(2 rows)
+
 -- misc query tests
 \t on
 SELECT explain_filter('EXPLAIN (VERBOSE, COSTS FALSE) SELECT * FROM agg_csv');
