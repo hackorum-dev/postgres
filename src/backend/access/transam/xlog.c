@@ -705,6 +705,9 @@ static TimeLineID openLogTLI = 0;
 static XLogRecPtr LocalMinRecoveryPoint;
 static bool updateMinRecoveryPoint = true;
 
+/* See RequestRestartPointAfter() */
+static XLogRecPtr restartPointNeededAfter = InvalidXLogRecPtr;
+
 /*
  * Local state for ControlFile data_checksum_version.  After initialization
  * this is only updated when absorbing a procsignal barrier during interrupt
@@ -8499,6 +8502,34 @@ RecoveryRestartPoint(const CheckPoint *checkPoint, XLogReaderState *record)
 	XLogCtl->lastCheckPointEndPtr = record->EndRecPtr;
 	XLogCtl->lastCheckPoint = *checkPoint;
 	SpinLockRelease(&XLogCtl->info_lck);
+
+	/* See RequestRestartPointAfter() */
+	if (XLogRecPtrIsValid(restartPointNeededAfter) &&
+		checkPoint->redo >= restartPointNeededAfter &&
+		IsUnderPostmaster)
+	{
+		/* On failure, try again at the next checkpoint record. */
+		if (TryRequestCheckpoint(CHECKPOINT_FAST | CHECKPOINT_WAIT))
+			restartPointNeededAfter = InvalidXLogRecPtr;
+		else
+			ereport(WARNING,
+					(errmsg("restartpoint request failed"),
+					 errhint("Consult recent messages in the server log for details.")));
+	}
+}
+
+/*
+ * Wait for a restartpoint at the first checkpoint record whose redo pointer
+ * is at or past 'lsn'.  For records that must not be replayed again after
+ * later records, like XLOG_DBASE_CREATE_FILE_COPY.
+ */
+void
+RequestRestartPointAfter(XLogRecPtr lsn)
+{
+	Assert(AmStartupProcess() || !IsUnderPostmaster);
+
+	if (lsn > restartPointNeededAfter)
+		restartPointNeededAfter = lsn;
 }
 
 /*
