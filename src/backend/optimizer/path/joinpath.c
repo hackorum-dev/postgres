@@ -529,6 +529,9 @@ paraminfo_get_equal_hashops(PlannerInfo *root, ParamPathInfo *param_info,
 			OpExpr	   *opexpr;
 			Node	   *expr;
 			Oid			hasheqoperator;
+			ListCell   *lc2;
+			ListCell   *lc3;
+			bool		found;
 
 			opexpr = (OpExpr *) rinfo->clause;
 
@@ -577,10 +580,24 @@ paraminfo_get_equal_hashops(PlannerInfo *root, ParamPathInfo *param_info,
 
 			/*
 			 * 'expr' may already exist as a parameter from a previous item in
-			 * ppi_clauses.  No need to include it again, however we'd better
-			 * ensure we do switch into binary mode if required.  See below.
+			 * ppi_clauses.  If it was added with a different hash equality
+			 * operator, we must add it again, as the two operators may not
+			 * agree on which values are equal.  Otherwise, there's no need to
+			 * include it again, however we'd better ensure we do switch into
+			 * binary mode if required.  See below.
 			 */
-			if (!list_member(*param_exprs, expr))
+			found = false;
+			forboth(lc2, *param_exprs, lc3, *operators)
+			{
+				if (lfirst_oid(lc3) == hasheqoperator &&
+					equal(lfirst(lc2), expr))
+				{
+					found = true;
+					break;
+				}
+			}
+
+			if (!found)
 			{
 				*operators = lappend_oid(*operators, hasheqoperator);
 				*param_exprs = lappend(*param_exprs, expr);
