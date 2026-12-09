@@ -754,6 +754,14 @@ _bt_truncate(Relation rel, IndexTuple lastleft, IndexTuple firstright,
 	 * possible posting list/non-key attribute values removed at this point.
 	 */
 	newsize = MAXALIGN(IndexTupleSize(pivot)) + MAXALIGN(sizeof(ItemPointerData));
+
+	/* Leaf tuples larger than BTMaxItemSize can still be on disk */
+	if (newsize > INDEX_SIZE_MASK)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("index row size %zu exceeds maximum %zu for index \"%s\"",
+						MAXALIGN(IndexTupleSize(pivot)), BTMaxItemSize,
+						RelationGetRelationName(rel))));
 	tidpivot = palloc0(newsize);
 	memcpy(tidpivot, pivot, MAXALIGN(IndexTupleSize(pivot)));
 	/* Cannot leak memory here */

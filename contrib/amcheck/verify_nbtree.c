@@ -1445,9 +1445,14 @@ bt_target_page_check(BtreeCheckState *state)
 		 * an explicit heap TID isn't actually present. (In all other cases
 		 * suffix truncation is guaranteed to generate a pivot tuple that's no
 		 * larger than the firstright tuple provided to it by its caller.)
+		 *
+		 * With 32kB pages, the tuple length field in IndexTupleData limits
+		 * BTMaxItemSizeNoHeapTid.  Earlier releases allowed leaf tuples up to
+		 * that size, so the lower limit is never enforced there.
 		 */
 		lowersizelimit = skey->heapkeyspace &&
-			(P_ISLEAF(topaque) || BTreeTupleGetHeapTID(itup) == NULL);
+			(P_ISLEAF(topaque) || BTreeTupleGetHeapTID(itup) == NULL) &&
+			BTMaxItemSizeNoHeapTid < MAXALIGN_DOWN(INDEX_SIZE_MASK);
 		if (tupsize > (lowersizelimit ? BTMaxItemSize : BTMaxItemSizeNoHeapTid))
 		{
 			ItemPointer tid = BTreeTupleGetPointsToTID(itup);
