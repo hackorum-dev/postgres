@@ -186,8 +186,9 @@ goes through fsm_set_avail(), so that the upper nodes on those pages are
 immediately updated.  Periodically, VACUUM calls FreeSpaceMapVacuum[Range]
 to propagate the new free-space info into the upper pages of the FSM tree.
 
-As a result when we write to the FSM we treat that as a hint and thus use
-MarkBufferDirtyHint() rather than MarkBufferDirty().  Every read here uses
+We normally treat FSM updates as hints and use MarkBufferDirtyHint(). During
+heap WAL replay, XLogRecordPageWithFreeSpace() uses MarkBufferDirty() so
+that eviction does not discard updated free-space estimates. Every read here uses
 RBM_ZERO_ON_ERROR to bypass checksum mismatches and other verification
 failures.
 
@@ -196,17 +197,10 @@ freespace.c, including the read stream in RelationCopyStorageUsingBuffer(),
 used by CREATE DATABASE ... STRATEGY = wal_log. RelationCopyStorage(), which
 ALTER TABLE ... SET TABLESPACE runs over every fork, likewise substitutes a
 zero page. The files themselves are ordinary relation files, and base backups
-and pg_checksums still verify their checksums. The alternative would be for
-those tools to skip checksum validation of *_fsm files, and that may be the
-right call someday. Today they do verify, so what we write here has to be valid.
-
-So the full page images MarkBufferDirtyHint() writes are not just an
-optimization that reduces how often RBM_ZERO_ON_ERROR loses knowledge.
-When checksums or wal_log_hints are enabled they are what keeps an FSM page
-that reaches disk either checksum-valid or repairable by a later FPI.  Do not
-replace MarkBufferDirtyHint() with MarkBufferDirty() here on the grounds that
-the FSM survives torn pages; it does, but the rest of the system is not
-promised the same.
+and pg_checksums still verify their checksums. A heap WAL record that updates
+the FSM during redo does not carry an image of the FSM page. If a crash tears
+the subsequent page write, recovery can finish without repairing it, and
+those tools can report a checksum failure.
 
 Relation extension is not WAL-logged.  Hence, after WAL replay, an on-disk FSM
 slot may indicate free space in PageIsNew() blocks that never reached disk.

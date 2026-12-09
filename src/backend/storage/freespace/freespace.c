@@ -231,8 +231,16 @@ XLogRecordPageWithFreeSpace(RelFileLocator rlocator, BlockNumber heapBlk,
 	if (PageIsNew(page))
 		PageInit(page, BLCKSZ, 0);
 
+	/*
+	 * On the primary, MarkBufferDirtyHint() dirties the FSM buffer and logs a
+	 * full-page image if needed. During recovery it cannot emit WAL, so with
+	 * checksums or wal_log_hints enabled it leaves a clean buffer clean. Use
+	 * MarkBufferDirty() here so eviction does not discard the updated estimate.
+	 * The heap WAL record has no full-page image of the FSM block, so if a
+	 * crash tears the FSM page write, recovery may finish without repairing it.
+	 */
 	if (fsm_set_avail(page, slot, new_cat))
-		MarkBufferDirtyHint(buf, false);
+		MarkBufferDirty(buf);
 	UnlockReleaseBuffer(buf);
 }
 
