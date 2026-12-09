@@ -554,7 +554,9 @@ static ObjectAddress ATExecDropIdentity(Relation rel, const char *colName, bool 
 										bool recurse, bool recursing);
 static ObjectAddress ATExecSetExpression(AlteredTableInfo *tab, Relation rel, const char *colName,
 										 Node *newExpr, LOCKMODE lockmode);
-static void ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recursing, LOCKMODE lockmode);
+static void ATPrepDropExpression(List **wqueue, Relation rel, AlterTableCmd *cmd,
+								 bool recurse, bool recursing, LOCKMODE lockmode,
+								 AlterTableUtilityContext *context);
 static ObjectAddress ATExecDropExpression(Relation rel, const char *colName, bool missing_ok, LOCKMODE lockmode);
 static ObjectAddress ATExecSetStatistics(Relation rel, const char *colName, int16 colNum,
 										 Node *newValue, LOCKMODE lockmode);
@@ -5103,7 +5105,8 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			ATSimplePermissions(cmd->subtype, rel,
 								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE);
 			ATSimpleRecursion(wqueue, rel, cmd, recurse, lockmode, context);
-			ATPrepDropExpression(rel, cmd, recurse, recursing, lockmode);
+			ATPrepDropExpression(wqueue, rel, cmd, recurse, recursing, lockmode,
+								 context);
 			pass = AT_PASS_DROP;
 			break;
 		case AT_SetStatistics:	/* ALTER COLUMN SET STATISTICS */
@@ -9422,10 +9425,150 @@ ATExecSetExpression(AlteredTableInfo *tab, Relation rel, const char *colName,
 }
 
 /*
+ * True when attgenerated is set.  inherited is true when attinhcount > 0,
+ * so a same-named column on a parent is actually inherited.
+ */
+static bool
+column_is_generated(Oid relid, const char *colName, bool *inherited)
+{
+	HeapTuple	tuple;
+	Form_pg_attribute att;
+	bool		generated;
+
+	if (inherited)
+		*inherited = false;
+
+	tuple = SearchSysCacheAttName(relid, colName);
+	if (!HeapTupleIsValid(tuple))
+		return false;
+
+	att = (Form_pg_attribute) GETSTRUCT(tuple);
+	generated = (att->attgenerated != '\0');
+	if (inherited)
+		*inherited = (att->attinhcount > 0);
+	ReleaseSysCache(tuple);
+	return generated;
+}
+
+/* Generated parents of relid that are not already in inhoids. */
+static List *
+find_generated_parents(Oid relid, const char *colName, List *inhoids)
+{
+	List	   *parents = NIL;
+	Relation	inhrel;
+	SysScanDesc scan;
+	ScanKeyData skey;
+	HeapTuple	inheritsTuple;
+
+	inhrel = table_open(InheritsRelationId, AccessShareLock);
+	ScanKeyInit(&skey,
+				Anum_pg_inherits_inhrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	scan = systable_beginscan(inhrel, InheritsRelidSeqnoIndexId,
+							  true, NULL, 1, &skey);
+
+	while (HeapTupleIsValid(inheritsTuple = systable_getnext(scan)))
+	{
+		Oid			parentOid = ((Form_pg_inherits) GETSTRUCT(inheritsTuple))->inhparent;
+
+		if (list_member_oid(inhoids, parentOid))
+			continue;
+		if (!column_is_generated(parentOid, colName, NULL))
+			continue;
+		parents = lappend_oid(parents, parentOid);
+	}
+
+	systable_endscan(scan);
+	table_close(inhrel, AccessShareLock);
+	return parents;
+}
+
+/*
+ * A child column is generated exactly when every parent column is.
+ * ATSimpleRecursion only visits descendants of the named relation.
+ */
+static void
+ATPrepDropExpressionParents(List **wqueue, Relation rel, AlterTableCmd *cmd,
+							LOCKMODE lockmode, AlterTableUtilityContext *context)
+{
+	const char *colName = cmd->name;
+	List	   *inhoids;
+	List	   *relids;
+
+	/* Descendants are already locked by ATSimpleRecursion. */
+	inhoids = find_all_inheritors(RelationGetRelid(rel), NoLock, NULL);
+
+	/* New relations are appended so their other parents are examined too. */
+	relids = list_copy(inhoids);
+
+	while (relids != NIL)
+	{
+		Oid			relid = linitial_oid(relids);
+		bool		inherited = false;
+		List	   *parents;
+		ListCell   *plc;
+
+		relids = list_delete_first(relids);
+
+		if (!column_is_generated(relid, colName, &inherited) || !inherited)
+			continue;
+
+		parents = find_generated_parents(relid, colName, inhoids);
+		foreach(plc, parents)
+		{
+			Oid			parentOid = lfirst_oid(plc);
+			List	   *tree;
+			ListCell   *tc;
+
+			/*
+			 * find_all_inheritors locks children, not this parent. Lock it
+			 * first.
+			 */
+			LockRelationOid(parentOid, lockmode);
+
+			/* Gone, or no longer generated, while we waited for the lock. */
+			if (!SearchSysCacheExists1(RELOID, ObjectIdGetDatum(parentOid)) ||
+				!column_is_generated(parentOid, colName, NULL))
+			{
+				UnlockRelationOid(parentOid, lockmode);
+				continue;
+			}
+
+			tree = find_all_inheritors(parentOid, lockmode, NULL);
+			foreach(tc, tree)
+			{
+				Oid			member = lfirst_oid(tc);
+				Relation	memberrel;
+
+				/* Already queued.  A second DROP EXPRESSION would fail. */
+				if (list_member_oid(inhoids, member))
+					continue;
+
+				memberrel = relation_open(member, NoLock);
+				CheckAlterTableIsSafe(memberrel);
+				ATPrepCmd(wqueue, memberrel, cmd, false, true, lockmode,
+						  context);
+				relation_close(memberrel, NoLock);
+				inhoids = lappend_oid(inhoids, member);
+				relids = lappend_oid(relids, member);
+			}
+			list_free(tree);
+		}
+		list_free(parents);
+	}
+
+	list_free(inhoids);
+	list_free(relids);
+}
+
+/*
  * ALTER TABLE ALTER COLUMN DROP EXPRESSION
  */
 static void
-ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recursing, LOCKMODE lockmode)
+ATPrepDropExpression(List **wqueue, Relation rel, AlterTableCmd *cmd,
+					 bool recurse, bool recursing, LOCKMODE lockmode,
+					 AlterTableUtilityContext *context)
 {
 	/*
 	 * Reject ONLY if there are child tables -- but only, of course, at the
@@ -9459,6 +9602,9 @@ ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recurs
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
 					 errmsg("cannot drop generation expression from inherited column")));
+
+		if (recurse && attTup->attgenerated)
+			ATPrepDropExpressionParents(wqueue, rel, cmd, lockmode, context);
 	}
 }
 
