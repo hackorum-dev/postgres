@@ -1735,6 +1735,18 @@ ident_inet(Port *port)
 				hints;
 
 	/*
+	 * Ident is incompatible with the PROXY protocol.  A proxied client
+	 * connected to the proxy, not to the server, so its ident server has no
+	 * record of any connection matching the address pair in the query.
+	 */
+	if (port->proxy_protocol)
+	{
+		ereport(LOG,
+				(errmsg("ident authentication is not supported over connections using the PROXY protocol")));
+		return STATUS_ERROR;
+	}
+
+	/*
 	 * Might look a little weird to first convert it to text and then back to
 	 * sockaddr, but it's protocol independent.
 	 */
@@ -1911,6 +1923,18 @@ auth_peer(Port *port)
 	int			rc;
 	int			ret;
 #endif
+
+	/*
+	 * Peer is incompatible with the PROXY protocol.  A proxied client
+	 * connected to the proxy, not to the server, so the kernel reports the
+	 * credentials of the proxy process instead of the client's.
+	 */
+	if (port->proxy_protocol)
+	{
+		ereport(LOG,
+				(errmsg("peer authentication is not supported over connections using the PROXY protocol")));
+		return STATUS_ERROR;
+	}
 
 	if (getpeereid(port->sock, &uid, &gid) != 0)
 	{

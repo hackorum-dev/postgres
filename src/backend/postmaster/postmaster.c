@@ -97,6 +97,7 @@
 #include "lib/ilist.h"
 #include "libpq/libpq.h"
 #include "libpq/pqsignal.h"
+#include "libpq/proxy_protocol.h"
 #include "pgstat.h"
 #include "port/pg_bswap.h"
 #include "port/pg_getopt_ctx.h"
@@ -234,6 +235,7 @@ int			ReservedConnections;
 #define MAXLISTEN	64
 static int	NumListenSockets = 0;
 static pgsocket *ListenSockets = NULL;
+static bool *ListenSocketIsProxy = NULL;
 
 /* still more option variables */
 bool		EnableSSL = false;
@@ -439,6 +441,8 @@ static void UpdatePMState(PMState newState);
 pg_noreturn static void ExitPostmaster(int status);
 static int	ServerLoop(void);
 static int	BackendStartup(ClientSocket *client_sock);
+static void ListenProxyPort(int family, const char *hostName,
+							const char *unixSocketDir);
 static void report_fork_failure_to_client(ClientSocket *client_sock, int errnum);
 static CAC_state canAcceptConnections(BackendType backend_type);
 static void signal_child(PMChild *pmchild, int signal);
@@ -861,6 +865,9 @@ PostmasterMain(int argc, char *argv[])
 	if (sync_replication_slots && wal_level == WAL_LEVEL_MINIMAL)
 		ereport(ERROR,
 				(errmsg("replication slot synchronization (\"sync_replication_slots\" = on) requires \"wal_level\" to be \"replica\" or \"logical\"")));
+	if (ProxyPortNumber != 0 && ProxyPortNumber == PostPortNumber)
+		ereport(ERROR,
+				(errmsg("\"proxy_port\" must be different from \"port\"")));
 
 	/*
 	 * Other one-time internal sanity checks can go here, if they are fast.
@@ -1123,6 +1130,7 @@ PostmasterMain(int argc, char *argv[])
 	 * sockets again at postmaster shutdown.
 	 */
 	ListenSockets = palloc_array(pgsocket, MAXLISTEN);
+	ListenSocketIsProxy = palloc0_array(bool, MAXLISTEN);
 	on_proc_exit(CloseServerPorts, 0);
 
 	if (ListenAddresses)
@@ -1178,6 +1186,11 @@ PostmasterMain(int argc, char *argv[])
 				ereport(WARNING,
 						(errmsg("could not create listen socket for \"%s\"",
 								curhost)));
+
+			if (ProxyPortNumber)
+				ListenProxyPort(AF_UNSPEC,
+								strcmp(curhost, "*") == 0 ? NULL : curhost,
+								NULL);
 		}
 
 		if (!success && elemlist != NIL)
@@ -1269,6 +1282,9 @@ PostmasterMain(int argc, char *argv[])
 				ereport(WARNING,
 						(errmsg("could not create Unix-domain socket in directory \"%s\"",
 								socketdir)));
+
+			if (ProxyPortNumber)
+				ListenProxyPort(AF_UNIX, NULL, socketdir);
 		}
 
 		if (!success && elemlist != NIL)
@@ -1277,6 +1293,19 @@ PostmasterMain(int argc, char *argv[])
 
 		list_free_deep(elemlist);
 		pfree(rawstring);
+	}
+
+	/* A proxy_port without any socket would silently disable the feature */
+	if (ProxyPortNumber != 0)
+	{
+		bool		have_proxy_socket = false;
+
+		for (int i = 0; i < NumListenSockets; i++)
+			have_proxy_socket |= ListenSocketIsProxy[i];
+
+		if (!have_proxy_socket)
+			ereport(FATAL,
+					(errmsg("could not create any PROXY listen sockets")));
 	}
 
 	/*
@@ -1642,6 +1671,26 @@ DetermineSleepTime(void)
 }
 
 /*
+ * Open the proxy_port sockets for one listen address or socket directory.
+ */
+static void
+ListenProxyPort(int family, const char *hostName, const char *unixSocketDir)
+{
+	int			first = NumListenSockets;
+
+	if (ListenServerPort(family, hostName, (unsigned short) ProxyPortNumber,
+						 unixSocketDir, ListenSockets, &NumListenSockets,
+						 MAXLISTEN) != STATUS_OK)
+		ereport(WARNING,
+				(errmsg("could not create PROXY listen socket for \"%s\"",
+						family == AF_UNIX ? unixSocketDir :
+						hostName ? hostName : "*")));
+
+	for (int i = first; i < NumListenSockets; i++)
+		ListenSocketIsProxy[i] = true;
+}
+
+/*
  * Activate or deactivate notifications of server socket events.  Since we
  * don't currently have a way to remove events from an existing WaitEventSet,
  * we'll just destroy and recreate the whole thing.  This is called during
@@ -1666,7 +1715,7 @@ ConfigurePostmasterWaitSet(bool accept_connections)
 	{
 		for (int i = 0; i < NumListenSockets; i++)
 			AddWaitEventToSet(pm_wait_set, WL_SOCKET_ACCEPT, ListenSockets[i],
-							  NULL, NULL);
+							  NULL, &ListenSocketIsProxy[i]);
 	}
 }
 
@@ -1724,7 +1773,10 @@ ServerLoop(void)
 				ClientSocket s;
 
 				if (AcceptConnection(events[i].fd, &s) == STATUS_OK)
+				{
+					s.proxy = *(bool *) events[i].user_data;
 					BackendStartup(&s);
+				}
 
 				/* We no longer need the open socket in this process */
 				if (s.sock != PGINVALID_SOCKET)
@@ -1918,9 +1970,11 @@ ClosePostmasterPorts(bool am_syslogger)
 				elog(LOG, "could not close listen socket: %m");
 		}
 		pfree(ListenSockets);
+		pfree(ListenSocketIsProxy);
 	}
 	NumListenSockets = 0;
 	ListenSockets = NULL;
+	ListenSocketIsProxy = NULL;
 #endif
 
 	/*

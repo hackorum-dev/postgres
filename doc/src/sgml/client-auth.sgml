@@ -423,6 +423,14 @@ include_dir         <replaceable>directory</replaceable>
 
       <note>
        <para>
+        For connections to <xref linkend="guc-proxy-port"/>, the address
+        matched against this field is the client address declared in the
+        PROXY protocol header, not the proxy's own address.
+       </para>
+      </note>
+
+      <note>
+       <para>
         Users sometimes wonder why host names are handled
         in this seemingly complicated way, with two name resolutions
         including a reverse lookup of the client's IP address.  This
@@ -1710,6 +1718,17 @@ omicron         bryanh                  guest1
     since <productname>PostgreSQL</productname> does not have any way to decrypt the
     returned string to determine the actual user name.
    </para>
+
+   <para>
+    Ident authentication is rejected for connections received through
+    the <link linkend="protocol-flow-proxy">PROXY protocol</link>.  A client
+    connected to the proxy rather than to the server.  The port pair
+    <replaceable>X</replaceable> and <replaceable>Y</replaceable> known to the
+    server does not describe any connection that the client's ident server has
+    a record of, and the query would reach the ident server from the server's
+    address rather than the proxy's.  Any answer would therefore be
+    meaningless.
+   </para>
   </sect1>
 
   <sect1 id="auth-peer">
@@ -1749,6 +1768,13 @@ omicron         bryanh                  guest1
     most flavors of <systemitem class="osname">BSD</systemitem> including
     <systemitem class="osname">macOS</systemitem>,
     and <systemitem class="osname">Solaris</systemitem>.
+   </para>
+
+   <para>
+    Peer authentication is rejected for connections received through
+    the <link linkend="protocol-flow-proxy">PROXY protocol</link>.  A client
+    connected to the proxy rather than to the server, so the kernel reports
+    the credentials of the proxy process instead of the client's.
    </para>
 
   </sect1>
