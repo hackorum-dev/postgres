@@ -1440,8 +1440,12 @@ END;
 $$;
 SELECT n, json_populate_record(NULL::rta_type, rta_func(n))::text
   FROM generate_series(1, 2) g(n);
-ERROR:  row type of datum tuple was altered after the datum's creation
-HINT:  See server log for additional details.
+ n | json_populate_record 
+---+----------------------
+ 1 | ("\\x4649584d45")
+ 2 | ("\\x4649584d45")
+(2 rows)
+
 DROP FUNCTION rta_func(int);
 DROP TYPE rta_type;
 -- A domain over the row type, whose CHECK constraint is evaluated when

@@ -180,6 +180,8 @@ typedef struct CompositeIOData
 	 */
 	RecordIOData *record_io;	/* metadata cache for populate_record() */
 	TupleDesc	tupdesc;		/* cached tuple descriptor */
+	TypeCacheEntry *typentry;	/* typcache entry of named base type, or NULL */
+	uint64		tupdesc_id;		/* typentry's tupDesc_identifier for tupdesc */
 	/* these fields differ from target type only if domain over composite: */
 	Oid			base_typid;		/* base type id */
 	int32		base_typmod;	/* base type modifier */
@@ -3063,6 +3065,30 @@ populate_composite(CompositeIOData *io,
 {
 	Datum		result;
 
+	/*
+	 * ALTER TYPE can change a named composite type without changing its OID,
+	 * and this cache can outlive that.  So, as get_cached_rowtype() does,
+	 * forget the cached descriptor when the typcache's identifier for it has
+	 * changed.  json(b)_populate_recordset must not do that for its own rows,
+	 * because they have to match the row type the running query expects.
+	 */
+	if (io->base_typid != RECORDOID)
+	{
+		TypeCacheEntry *typentry = io->typentry;
+
+		if (typentry == NULL ||
+			typentry->type_id != io->base_typid ||
+			typentry->tupDesc_identifier != io->tupdesc_id)
+		{
+			typentry = lookup_type_cache(io->base_typid, TYPECACHE_TUPDESC);
+			if (io->tupdesc)
+				FreeTupleDesc(io->tupdesc);
+			io->tupdesc = NULL;
+			io->typentry = typentry;
+			io->tupdesc_id = typentry->tupDesc_identifier;
+		}
+	}
+
 	/* acquire/update cached tuple descriptor */
 	update_cached_tupdesc(io, mcxt);
 
@@ -3290,6 +3316,7 @@ prepare_column_cache(ColumnIOData *column,
 			column->typcat = TYPECAT_COMPOSITE_DOMAIN;
 			column->io.composite.record_io = NULL;
 			column->io.composite.tupdesc = NULL;
+			column->io.composite.typentry = NULL;
 			column->io.composite.base_typid = base_typid;
 			column->io.composite.base_typmod = base_typmod;
 			column->io.composite.domain_info = NULL;
@@ -3310,6 +3337,7 @@ prepare_column_cache(ColumnIOData *column,
 		column->typcat = TYPECAT_COMPOSITE;
 		column->io.composite.record_io = NULL;
 		column->io.composite.tupdesc = NULL;
+		column->io.composite.typentry = NULL;
 		column->io.composite.base_typid = typid;
 		column->io.composite.base_typmod = typmod;
 		column->io.composite.domain_info = NULL;

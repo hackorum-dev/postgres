@@ -831,6 +831,30 @@ FROM generate_series(1, 3);
 
 SELECT (jsonb_populate_record(NULL::jsbrec, js)).* FROM jsbpoptest;
 
+-- the cached row type must follow ALTER TYPE, even when the cache survives it
+CREATE TYPE jsbpop_alter AS (a int, b text);
+DO $$
+BEGIN
+  FOR i IN 1..3 LOOP
+    IF i = 2 THEN ALTER TYPE jsbpop_alter ADD ATTRIBUTE c text; END IF;
+    IF i = 3 THEN ALTER TYPE jsbpop_alter DROP ATTRIBUTE b; END IF;
+    RAISE NOTICE '%', jsonb_populate_record(NULL::jsbpop_alter,
+                                            '{"a": 1, "b": "x", "c": "y"}');
+  END LOOP;
+END
+$$;
+-- but a set must keep the row type that the running query expects
+CREATE FUNCTION jsbpop_alter_func(n int) RETURNS jsonb LANGUAGE plpgsql AS $$
+BEGIN
+  IF n = 2 THEN ALTER TYPE jsbpop_alter ADD ATTRIBUTE d text; END IF;
+  RETURN '[{"a": 1, "c": "y"}]';
+END
+$$;
+SELECT n, a, c FROM generate_series(1, 3) n,
+  LATERAL jsonb_populate_recordset(NULL::jsbpop_alter, jsbpop_alter_func(n));
+DROP FUNCTION jsbpop_alter_func(int);
+DROP TYPE jsbpop_alter;
+
 DROP TYPE jsbrec;
 DROP TYPE jsbrec_i_not_null;
 DROP DOMAIN jsb_int_not_null;
