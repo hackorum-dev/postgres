@@ -512,6 +512,173 @@ GROUP BY t1.a ORDER BY t1.a;
                      ->  Result
 (13 rows)
 
+-- Likewise for a laterally-referenced function, VALUES list or table function
+-- containing volatile functions
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL generate_series(1, t2.b + (random() * 2)::int) g
+GROUP BY t1.a ORDER BY t1.a;
+                        QUERY PLAN                         
+-----------------------------------------------------------
+ Sort
+   Sort Key: t1.a
+   ->  HashAggregate
+         Group Key: t1.a
+         ->  Nested Loop
+               ->  Hash Join
+                     Hash Cond: (t2.b = t1.b)
+                     ->  Seq Scan on eager_agg_t2 t2
+                     ->  Hash
+                           ->  Seq Scan on eager_agg_t1 t1
+               ->  Function Scan on generate_series g
+(11 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL (VALUES (t2.b + random()), (t2.b)) v(r)
+  WHERE v.r < 5
+GROUP BY t1.a ORDER BY t1.a;
+                          QUERY PLAN                           
+---------------------------------------------------------------
+ GroupAggregate
+   Group Key: t1.a
+   ->  Sort
+         Sort Key: t1.a
+         ->  Nested Loop
+               ->  Hash Join
+                     Hash Cond: (t2.b = t1.b)
+                     ->  Seq Scan on eager_agg_t2 t2
+                     ->  Hash
+                           ->  Seq Scan on eager_agg_t1 t1
+               ->  Values Scan on "*VALUES*"
+                     Filter: (column1 < '5'::double precision)
+(12 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL JSON_TABLE(jsonb_build_array(t2.b, random()), '$[*]'
+                          COLUMNS (v float8 PATH '$')) j
+  WHERE j.v < 5
+GROUP BY t1.a ORDER BY t1.a;
+                        QUERY PLAN                         
+-----------------------------------------------------------
+ Sort
+   Sort Key: t1.a
+   ->  HashAggregate
+         Group Key: t1.a
+         ->  Nested Loop
+               ->  Hash Join
+                     Hash Cond: (t2.b = t1.b)
+                     ->  Seq Scan on eager_agg_t2 t2
+                     ->  Hash
+                           ->  Seq Scan on eager_agg_t1 t1
+               ->  Table Function Scan on "json_table" j
+                     Filter: (v < '5'::double precision)
+(12 rows)
+
+-- ... and for a laterally-referenced TABLESAMPLE with volatile arguments
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL (SELECT * FROM eager_agg_t3
+                TABLESAMPLE BERNOULLI (t2.b + random())) s
+GROUP BY t1.a ORDER BY t1.a;
+                                   QUERY PLAN                                    
+---------------------------------------------------------------------------------
+ Sort
+   Sort Key: t1.a
+   ->  HashAggregate
+         Group Key: t1.a
+         ->  Nested Loop
+               ->  Hash Join
+                     Hash Cond: (t2.b = t1.b)
+                     ->  Seq Scan on eager_agg_t2 t2
+                     ->  Hash
+                           ->  Seq Scan on eager_agg_t1 t1
+               ->  Sample Scan on eager_agg_t3
+                     Sampling: bernoulli (((t2.b)::double precision + random()))
+(12 rows)
+
+-- but BERNOULLI returns the same sample on each rescan with the same
+-- parameters, even without REPEATABLE, so eager aggregation is allowed
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL (SELECT * FROM eager_agg_t3 TABLESAMPLE BERNOULLI (t2.b)) s
+GROUP BY t1.a ORDER BY t1.a;
+                           QUERY PLAN                            
+-----------------------------------------------------------------
+ Finalize GroupAggregate
+   Group Key: t1.a
+   ->  Sort
+         Sort Key: t1.a
+         ->  Nested Loop
+               ->  Hash Join
+                     Hash Cond: (t1.b = t2.b)
+                     ->  Seq Scan on eager_agg_t1 t1
+                     ->  Hash
+                           ->  Partial HashAggregate
+                                 Group Key: t2.b
+                                 ->  Seq Scan on eager_agg_t2 t2
+               ->  Sample Scan on eager_agg_t3
+                     Sampling: bernoulli (t2.b)
+(14 rows)
+
+-- Likewise for a laterally-referenced UNION ALL that is flattened into an
+-- appendrel, whose children contain volatile functions
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL (SELECT g FROM generate_series(1, t2.b + (random() * 2)::int) g
+                UNION ALL SELECT 1) u
+GROUP BY t1.a ORDER BY t1.a;
+                         QUERY PLAN                         
+------------------------------------------------------------
+ Sort
+   Sort Key: t1.a
+   ->  HashAggregate
+         Group Key: t1.a
+         ->  Nested Loop
+               ->  Hash Join
+                     Hash Cond: (t2.b = t1.b)
+                     ->  Seq Scan on eager_agg_t2 t2
+                     ->  Hash
+                           ->  Seq Scan on eager_agg_t1 t1
+               ->  Append
+                     ->  Function Scan on generate_series g
+                     ->  Result
+(13 rows)
+
+-- Likewise for a laterally-referenced relation with a volatile join clause
+-- to a third relation
+EXPLAIN (COSTS OFF)
+SELECT t1.a, avg(t2.c)
+  FROM eager_agg_t1 t1 JOIN eager_agg_t2 t2 ON t1.b = t2.b,
+       LATERAL generate_series(1, 1 + 0 * t2.b) g
+       JOIN eager_agg_t3 t3 ON g * random() < t3.b
+GROUP BY t1.a ORDER BY t1.a;
+                                          QUERY PLAN                                          
+----------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: t1.a
+   ->  HashAggregate
+         Group Key: t1.a
+         ->  Nested Loop
+               Join Filter: (((g.g)::double precision * random()) < (t3.b)::double precision)
+               ->  Nested Loop
+                     ->  Hash Join
+                           Hash Cond: (t2.b = t1.b)
+                           ->  Seq Scan on eager_agg_t2 t2
+                           ->  Hash
+                                 ->  Seq Scan on eager_agg_t1 t1
+                     ->  Function Scan on generate_series g
+               ->  Materialize
+                     ->  Seq Scan on eager_agg_t3 t3
+(15 rows)
+
 RESET enable_memoize;
 -- Eager aggregation must not push a partial aggregate onto the inner side of a
 -- SEMI or ANTI join
