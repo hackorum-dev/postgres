@@ -520,7 +520,9 @@ RelationCopyStorage(SMgrRelation src, SMgrRelation dst,
 		smgrread(src, forkNum, blkno, (Page) buf);
 
 		piv_flags = PIV_LOG_WARNING;
-		if (ignore_checksum_failure)
+		if (forkNum == FSM_FORKNUM)
+			piv_flags |= PIV_ZERO_BUFFERS_ON_ERROR;
+		else if (ignore_checksum_failure)
 			piv_flags |= PIV_IGNORE_CHECKSUM_FAILURE;
 		verified = PageIsVerified((Page) buf, blkno, piv_flags,
 								  &checksum_failure);
@@ -545,10 +547,13 @@ RelationCopyStorage(SMgrRelation src, SMgrRelation dst,
 												 src->smgr_rlocator.backend,
 												 forkNum);
 
-			ereport(ERROR,
+			ereport(forkNum == FSM_FORKNUM ? WARNING : ERROR,
 					(errcode(ERRCODE_DATA_CORRUPTED),
 					 errmsg("invalid page in block %u of relation \"%s\"",
 							blkno, relpath.str)));
+
+			/* Copy a zero page in place of the damaged FSM page */
+			memset(buf, 0, BLCKSZ);
 		}
 
 		/*

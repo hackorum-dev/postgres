@@ -191,15 +191,14 @@ MarkBufferDirtyHint() rather than MarkBufferDirty().  Every read here uses
 RBM_ZERO_ON_ERROR to bypass checksum mismatches and other verification
 failures.
 
-That RBM_ZERO_ON_ERROR is a property of this directory, not of the FSM fork
-itself.  The files themselves are ordinary relation files, and plenty of code
-outside freespace.c reads them and does verify checksums:
-RelationCopyStorage(), which ALTER TABLE ... SET TABLESPACE runs over every
-fork; the read stream in RelationCopyStorageUsingBuffer(), used by
-CREATE DATABASE ... STRATEGY = wal_log; and the checksum verification in base
-backups and in pg_checksums.  The alternative would be all such code skipping
-checksum validation of *_fsm files, and that may be the right call someday.
-Today they do verify, so what we write here has to be valid.
+Buffered reads of the FSM fork also zero pages that fail verification outside
+freespace.c, including the read stream in RelationCopyStorageUsingBuffer(),
+used by CREATE DATABASE ... STRATEGY = wal_log. RelationCopyStorage(), which
+ALTER TABLE ... SET TABLESPACE runs over every fork, likewise substitutes a
+zero page. The files themselves are ordinary relation files, and base backups
+and pg_checksums still verify their checksums. The alternative would be for
+those tools to skip checksum validation of *_fsm files, and that may be the
+right call someday. Today they do verify, so what we write here has to be valid.
 
 So the full page images MarkBufferDirtyHint() writes are not just an
 optimization that reduces how often RBM_ZERO_ON_ERROR loses knowledge.
