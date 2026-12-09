@@ -1392,6 +1392,32 @@ my %tests = (
 		},
 	},
 
+	# ENABLE ROW LEVEL SECURITY should be dumped after all of the table's
+	# policies, including ones whose names sort after the table's name.
+	'ALTER TABLE test_table ENABLE ROW LEVEL SECURITY after policies' => {
+		create_order => 25,
+		create_sql => 'CREATE POLICY zz_last ON dump_test.test_table
+						   USING (true);',
+		regexp => qr/^
+			\QCREATE POLICY zz_last ON dump_test.test_table USING (true);\E
+			.*^
+			\QALTER TABLE dump_test.test_table ENABLE ROW LEVEL SECURITY;\E
+			/xms,
+		like => {
+			%full_runs,
+			%dump_test_schema_runs,
+			only_dump_test_table => 1,
+			section_post_data => 1,
+		},
+		unlike => {
+			exclude_dump_test_schema => 1,
+			exclude_test_table => 1,
+			no_policies => 1,
+			no_policies_restore => 1,
+			only_dump_measurement => 1,
+		},
+	},
+
 	'ALTER TABLE test_second_table OWNER TO' => {
 		regexp =>
 		  qr/^\QALTER TABLE dump_test.test_second_table OWNER TO \E.+;/m,
