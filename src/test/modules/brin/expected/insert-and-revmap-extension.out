@@ -1,0 +1,36 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2lock s1i s2summ s2unlock s2check
+step s2lock: SELECT pg_advisory_lock(4242);
+pg_advisory_lock
+----------------
+                
+(1 row)
+
+step s1i: 
+    INSERT INTO brin_revmap
+    SELECT CASE WHEN g = 1 THEN 1 ELSE brin_revmap_wait(1000) END, NULL
+    FROM generate_series(1, 10) g;
+ <waiting ...>
+step s2summ: SELECT brin_summarize_new_values('brin_revmap_idx') >= 0 AS ok;
+ok
+--
+t 
+(1 row)
+
+step s2unlock: SELECT pg_advisory_unlock(4242);
+pg_advisory_unlock
+------------------
+t                 
+(1 row)
+
+step s1i: <... completed>
+step s2check: 
+    SET enable_seqscan = off;
+    SELECT count(*) FROM brin_revmap WHERE value = 1000;
+
+count
+-----
+    9
+(1 row)
+

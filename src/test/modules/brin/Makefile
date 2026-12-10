@@ -2,7 +2,8 @@
 
 EXTRA_INSTALL = contrib/pageinspect contrib/pg_walinspect
 
-ISOLATION = summarization-and-inprogress-insertion
+ISOLATION = summarization-and-inprogress-insertion \
+	insert-and-revmap-extension
 TAP_TESTS = 1
 
 ifdef USE_PGXS
