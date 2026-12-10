@@ -47,6 +47,7 @@ injection_points_isolation = [
   'heap_lock_update',
   'on_conflict_probe_window',
   'multixact-aborted-updater',
+  'ssi_commit_overlap_20000',
 ]
 
 # wait_cleanup terminates another backend, whose FATAL message can be lost
