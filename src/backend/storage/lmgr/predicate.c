@@ -3133,6 +3133,47 @@ SetNewSxactGlobalXmin(void)
 }
 
 /*
+ * Take SerializableXactHashLock across ProcArrayEndTransaction() so that a
+ * serializable transaction cannot observe the intermediate commit state.
+ */
+bool
+PredicateLockXactCommitStart(void)
+{
+	if (MySerializableXact == InvalidSerializableXact)
+		return false;
+
+	LWLockAcquire(SerializableXactHashLock, LW_EXCLUSIVE);
+	/* XXX: PredicateLockXactCommitEnd would set SXACT_FLAG_COMMITTED for tx, so handle partially released tx differently */
+	if (SxactIsPartiallyReleased(MySerializableXact))
+	{
+		LWLockRelease(SerializableXactHashLock);
+		return false;
+	}
+	return true;
+}
+
+/*
+ * Mark the transaction committed and release the lock held across
+ * ProcArrayEndTransaction().
+ */
+void
+PredicateLockXactCommitEnd(void)
+{
+	Assert(LWLockHeldByMe(SerializableXactHashLock));
+	Assert(SxactIsPrepared(MySerializableXact));
+	Assert(!SxactIsCommitted(MySerializableXact));
+	Assert(!SxactIsDoomed(MySerializableXact));
+	Assert(!SxactIsPartiallyReleased(MySerializableXact));
+
+	MySerializableXact->flags |= SXACT_FLAG_COMMITTED;
+	MySerializableXact->commitSeqNo = ++(PredXact->LastSxactCommitSeqNo);
+	if (!MyXactDidWrite)
+		MySerializableXact->flags |= SXACT_FLAG_READ_ONLY;
+
+	LWLockRelease(SerializableXactHashLock);
+}
+
+/*
  *		ReleasePredicateLocks
  *
  * Releases predicate locks based on completion of the current transaction,
@@ -3265,7 +3306,7 @@ ReleasePredicateLocks(bool isCommit, bool isReadOnlySafe)
 	}
 	Assert(!isCommit || SxactIsPrepared(MySerializableXact));
 	Assert(!isCommit || !SxactIsDoomed(MySerializableXact));
-	Assert(!SxactIsCommitted(MySerializableXact));
+	Assert(isCommit || !SxactIsCommitted(MySerializableXact));
 	Assert(SxactIsPartiallyReleased(MySerializableXact)
 		   || !SxactIsRolledBack(MySerializableXact));
 
@@ -3294,7 +3335,7 @@ ReleasePredicateLocks(bool isCommit, bool isReadOnlySafe)
 	 * If it's not a commit it's either a rollback or a read-only transaction
 	 * flagged SXACT_FLAG_RO_SAFE, and we can clear our locks immediately.
 	 */
-	if (isCommit)
+	if (isCommit && !SxactIsCommitted(MySerializableXact))
 	{
 		MySerializableXact->flags |= SXACT_FLAG_COMMITTED;
 		MySerializableXact->commitSeqNo = ++(PredXact->LastSxactCommitSeqNo);
@@ -3302,7 +3343,7 @@ ReleasePredicateLocks(bool isCommit, bool isReadOnlySafe)
 		if (!MyXactDidWrite)
 			MySerializableXact->flags |= SXACT_FLAG_READ_ONLY;
 	}
-	else
+	else if (!isCommit)
 	{
 		/*
 		 * The DOOMED flag indicates that we intend to roll back this
