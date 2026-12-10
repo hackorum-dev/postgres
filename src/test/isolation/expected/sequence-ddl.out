@@ -89,3 +89,53 @@ step s1alter2: ALTER SEQUENCE seq1 MAXVALUE 20; <waiting ...>
 step s2commit: COMMIT;
 step s1alter2: <... completed>
 step s1commit: COMMIT;
+
+starting permutation: s2begin s2save s2cached s2rollback s1restart s2cached s2commit s1commit s2cached
+step s2begin: BEGIN;
+step s2save: SAVEPOINT seq_save;
+step s2cached: SELECT nextval('seq1');
+nextval
+-------
+      1
+(1 row)
+
+step s2rollback: ROLLBACK TO seq_save;
+step s1restart: ALTER SEQUENCE seq1 RESTART WITH 5; <waiting ...>
+step s2cached: SELECT nextval('seq1');
+nextval
+-------
+      2
+(1 row)
+
+step s2commit: COMMIT;
+step s1restart: <... completed>
+step s1commit: COMMIT;
+step s2cached: SELECT nextval('seq1');
+nextval
+-------
+      5
+(1 row)
+
+
+starting permutation: s2begin s2cached s1setval s1commit s2cached s2commit
+step s2begin: BEGIN;
+step s2cached: SELECT nextval('seq1');
+nextval
+-------
+      1
+(1 row)
+
+step s1setval: SELECT setval('seq1', 100);
+setval
+------
+   100
+(1 row)
+
+step s1commit: COMMIT;
+step s2cached: SELECT nextval('seq1');
+nextval
+-------
+      2
+(1 row)
+
+step s2commit: COMMIT;
