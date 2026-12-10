@@ -2287,6 +2287,7 @@ CommitTransaction(void)
 	TransactionState s = CurrentTransactionState;
 	TransactionId latestXid;
 	bool		is_parallel_worker;
+	bool		predicateLockHeld = false;
 
 	is_parallel_worker = (s->blockState == TBLOCK_PARALLEL_INPROGRESS);
 
@@ -2420,6 +2421,7 @@ CommitTransaction(void)
 		 * durably commit.
 		 */
 		latestXid = RecordTransactionCommit();
+		predicateLockHeld = PredicateLockXactCommitStart();
 	}
 	else
 	{
@@ -2444,6 +2446,8 @@ CommitTransaction(void)
 	 * RecordTransactionCommit.
 	 */
 	ProcArrayEndTransaction(MyProc, latestXid);
+	if (predicateLockHeld)
+		PredicateLockXactCommitEnd();
 
 	/*
 	 * This is all post-commit cleanup.  Note that if an error is raised here,

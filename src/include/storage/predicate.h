@@ -56,6 +56,8 @@ extern void PredicateLockTID(Relation relation, const ItemPointerData *tid, Snap
 extern void PredicateLockPageSplit(Relation relation, BlockNumber oldblkno, BlockNumber newblkno);
 extern void PredicateLockPageCombine(Relation relation, BlockNumber oldblkno, BlockNumber newblkno);
 extern void TransferPredicateLocksToHeapRelation(Relation relation);
+extern bool PredicateLockXactCommitStart(void);
+extern void PredicateLockXactCommitEnd(void);
 extern void ReleasePredicateLocks(bool isCommit, bool isReadOnlySafe);
 
 /* conflict detection (may also trigger rollback) */
