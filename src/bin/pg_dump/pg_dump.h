@@ -390,6 +390,7 @@ typedef struct _tableInfo
 	int			numIndexes;		/* number of indexes */
 	struct _indxInfo *indexes;	/* indexes */
 	struct _tableDataInfo *dataObj; /* TableDataInfo, if dumping its data */
+	struct _policyInfo *rowsecobj;	/* "RLS is enabled" PolicyInfo, if any */
 } TableInfo;
 
 typedef struct _tableAttachInfo
