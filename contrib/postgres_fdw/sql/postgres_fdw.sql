@@ -3552,6 +3552,12 @@ IMPORT FOREIGN SCHEMA import_source FROM SERVER loopback INTO import_dest1;
 \det+ import_dest1.*
 \d import_dest1.*
 
+-- Check that DML works on an imported table having generated columns
+INSERT INTO import_dest1."x 6" (c1) VALUES (1);
+SELECT * FROM import_dest1."x 6";
+SELECT * FROM import_source."x 6";
+DELETE FROM import_dest1."x 6";
+
 -- Options
 CREATE SCHEMA import_dest2;
 IMPORT FOREIGN SCHEMA import_source FROM SERVER loopback INTO import_dest2
