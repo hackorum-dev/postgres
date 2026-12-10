@@ -442,11 +442,24 @@ static BlockNumber
 revmap_get_blkno(BrinRevmap *revmap, BlockNumber heapBlk)
 {
 	BlockNumber targetblk;
+	BrinMetaPageData *metadata;
 
 	/* obtain revmap block number, skip 1 for metapage block */
 	targetblk = HEAPBLK_TO_REVMAP_BLK(revmap->rm_pagesPerRange, heapBlk) + 1;
 
 	/* Normal case: the revmap page is already allocated */
+	if (targetblk <= revmap->rm_lastRevmapPage)
+		return targetblk;
+
+	/*
+	 * The cached value may be stale, as brininsert keeps the revmap for the
+	 * whole statement, so recheck the metapage.
+	 */
+	LockBuffer(revmap->rm_metaBuf, BUFFER_LOCK_SHARE);
+	metadata = (BrinMetaPageData *) PageGetContents(BufferGetPage(revmap->rm_metaBuf));
+	revmap->rm_lastRevmapPage = metadata->lastRevmapPage;
+	LockBuffer(revmap->rm_metaBuf, BUFFER_LOCK_UNLOCK);
+
 	if (targetblk <= revmap->rm_lastRevmapPage)
 		return targetblk;
 
