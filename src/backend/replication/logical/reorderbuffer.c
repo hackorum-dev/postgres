@@ -3999,10 +3999,20 @@ ReorderBufferLargestStreamableTopTXN(ReorderBuffer *rb)
 		/* base_snapshot must be set */
 		Assert(txn->base_snapshot != NULL);
 
-		/* Don't consider these kinds of transactions for eviction. */
+		/*
+		 * Don't consider these kinds of transactions for eviction.
+		 *
+		 * A prepared transaction gets no more changes once its PREPARE has
+		 * been decoded, and the PREPARE has either closed its stream or been
+		 * skipped, for example as already sent in an earlier session, in
+		 * which case nothing would ever close a new stream.  Its changes can
+		 * still be spilled to disk; COMMIT PREPARED may need them to replay
+		 * the transaction.
+		 */
 		if (rbtxn_has_partial_change(txn) ||
 			!rbtxn_has_streamable_change(txn) ||
-			rbtxn_is_aborted(txn))
+			rbtxn_is_aborted(txn) ||
+			rbtxn_is_prepared(txn))
 			continue;
 
 		/* Find the largest of the eviction candidates. */
