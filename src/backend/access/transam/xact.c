@@ -2449,6 +2449,8 @@ CommitTransaction(void)
 	if (predicateLockHeld)
 		PredicateLockXactCommitEnd();
 
+	INJECTION_POINT("xact-commit-after-procarray-end", NULL);
+
 	/*
 	 * This is all post-commit cleanup.  Note that if an error is raised here,
 	 * it's too late to abort the transaction.  This should be just
