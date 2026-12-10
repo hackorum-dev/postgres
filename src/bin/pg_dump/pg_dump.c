@@ -4292,6 +4292,14 @@ getPolicies(Archive *fout, TableInfo tblinfo[], int numTables)
 			polinfo->polroles = NULL;
 			polinfo->polqual = NULL;
 			polinfo->polwithcheck = NULL;
+
+			/*
+			 * This object won't match anything in pg_depend, so record its
+			 * dependency on the table here.  Also remember it, so that it can
+			 * be made to depend on the table's policies below.
+			 */
+			addObjectDependency(&polinfo->dobj, tbinfo->dobj.dumpId);
+			tbinfo->rowsecobj = polinfo;
 		}
 	}
 	appendPQExpBufferChar(tbloids, '}');
@@ -4368,6 +4376,17 @@ getPolicies(Archive *fout, TableInfo tblinfo[], int numTables)
 			else
 				polinfo[j].polwithcheck
 					= pg_strdup(PQgetvalue(res, j, i_polwithcheck));
+
+			/*
+			 * Make the table's ENABLE ROW LEVEL SECURITY object, if any, depend
+			 * on the policy, so that it is restored after all of the table's
+			 * policies.  That avoids reloading all of the table's existing
+			 * policies on each CREATE POLICY, which happens once RLS is
+			 * enabled.
+			 */
+			if (tbinfo->rowsecobj != NULL)
+				addObjectDependency(&tbinfo->rowsecobj->dobj,
+									polinfo[j].dobj.dumpId);
 		}
 	}
 
@@ -4409,11 +4428,6 @@ dumpPolicy(Archive *fout, const PolicyInfo *polinfo)
 		appendPQExpBuffer(query, "ALTER TABLE %s ENABLE ROW LEVEL SECURITY;",
 						  fmtQualifiedDumpable(tbinfo));
 
-		/*
-		 * We must emit the ROW SECURITY object's dependency on its table
-		 * explicitly, because it will not match anything in pg_depend (unlike
-		 * the case for other PolicyInfo objects).
-		 */
 		if (polinfo->dobj.dump & DUMP_COMPONENT_DEFINITION)
 			ArchiveEntry(fout, polinfo->dobj.catId, polinfo->dobj.dumpId,
 						 ARCHIVE_OPTS(.tag = polinfo->dobj.name,
@@ -4421,9 +4435,7 @@ dumpPolicy(Archive *fout, const PolicyInfo *polinfo)
 									  .owner = tbinfo->rolname,
 									  .description = "ROW SECURITY",
 									  .section = SECTION_POST_DATA,
-									  .createStmt = query->data,
-									  .deps = &(tbinfo->dobj.dumpId),
-									  .nDeps = 1));
+									  .createStmt = query->data));
 
 		destroyPQExpBuffer(query);
 		return;
