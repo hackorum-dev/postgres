@@ -18,6 +18,8 @@ setup { SET synchronous_commit=on; }
 step "s1init" {SELECT 'init' FROM pg_create_logical_replication_slot('isolation_slot', 'test_decoding', false, true);}
 step "s1start" {SELECT data  FROM pg_logical_slot_get_changes('isolation_slot', NULL, NULL, 'include-xids', 'false', 'skip-empty-xacts', '1');}
 step "s1insert" { INSERT INTO do_write DEFAULT VALUES; }
+step "s1insertmany" { INSERT INTO do_write SELECT nextval('do_write_id_seq') FROM generate_series(1, 1000); }
+step "s1startstream" {SELECT data, count(*) FROM pg_logical_slot_get_changes('isolation_slot', NULL, NULL, 'include-xids', 'false', 'skip-empty-xacts', '1', 'stream-changes', '1') WHERE data !~ '^(opening|closing) a streamed block' GROUP BY data ORDER BY data;}
 
 session "s2"
 setup { SET synchronous_commit=on; }
@@ -27,7 +29,9 @@ step "s2txid" { SELECT pg_current_xact_id() IS NULL; }
 step "s2c" { COMMIT; }
 step "s2insert" { INSERT INTO do_write DEFAULT VALUES; }
 step "s2p" { PREPARE TRANSACTION 'test1'; }
+step "s2insertmany" { INSERT INTO do_write SELECT nextval('do_write_id_seq') FROM generate_series(1, 400); }
 step "s2cp" { COMMIT PREPARED 'test1'; }
+step "s2rp" { ROLLBACK PREPARED 'test1'; }
 
 
 session "s3"
@@ -51,3 +55,11 @@ step "s3c" { COMMIT; }
 # s1start will allow decoding of skipped prepare along with commit prepared done
 # as part of s2cp.
 permutation "s2b" "s2txid" "s1init" "s3b" "s3txid" "s2c" "s2b" "s2insert" "s2p" "s3c" "s1insert" "s1start" "s2cp" "s1start"
+
+# The transaction prepared before the consistent point, that is, before
+# two_phase_at, keeps its changes after its PREPARE is skipped, for COMMIT
+# PREPARED to replay it.  When another transaction exceeds
+# logical_decoding_work_mem, the prepared transaction must not be streamed:
+# ROLLBACK PREPARED, or COMMIT PREPARED after a restart, would never close the
+# stream.
+permutation "s2b" "s2txid" "s1init" "s3b" "s3txid" "s2c" "s2b" "s2insertmany" "s2p" "s3c" "s1insertmany" "s1startstream" "s2rp" "s1startstream"
