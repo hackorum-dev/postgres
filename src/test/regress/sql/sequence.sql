@@ -423,3 +423,115 @@ SELECT nextval('test_seq1');
 SELECT last_value, is_called, page_lsn <= pg_current_wal_lsn() as lsn FROM pg_get_sequence_data('test_seq1');
 
 DROP SEQUENCE test_seq1;
+
+-- setval() must discard reserved cached values before the next cached call.
+CREATE SEQUENCE seq_cached CACHE 10;
+BEGIN;
+SELECT nextval('seq_cached'), nextval('seq_cached');
+ALTER SEQUENCE seq_cached RESTART WITH 100;
+SELECT nextval('seq_cached'), nextval('seq_cached');
+SELECT setval('seq_cached', 200);
+SELECT nextval('seq_cached'), nextval('seq_cached');
+SELECT setval('seq_cached', 300, false);
+SELECT nextval('seq_cached'), nextval('seq_cached');
+-- Warm the identity cache, then verify TRUNCATE RESTART IDENTITY discards it.
+CREATE TABLE seq_cached_tab
+  (a bigint GENERATED ALWAYS AS IDENTITY (CACHE 10), b int);
+INSERT INTO seq_cached_tab (b) VALUES (1), (2), (3);
+TRUNCATE seq_cached_tab RESTART IDENTITY;
+INSERT INTO seq_cached_tab (b) SELECT generate_series(4, 6);
+SELECT * FROM seq_cached_tab ORDER BY a;
+COMMIT;
+
+-- A cached value does not confer privileges on a different role.
+CREATE ROLE regress_seq_cached_user;
+GRANT USAGE ON SEQUENCE seq_cached TO regress_seq_cached_user;
+BEGIN;
+SET LOCAL ROLE regress_seq_cached_user;
+SELECT nextval('seq_cached'), nextval('seq_cached');
+RESET ROLE;
+REVOKE USAGE ON SEQUENCE seq_cached FROM regress_seq_cached_user;
+SET LOCAL ROLE regress_seq_cached_user;
+SELECT nextval('seq_cached');  -- fails
+ROLLBACK;
+REVOKE USAGE ON SEQUENCE seq_cached FROM regress_seq_cached_user;
+BEGIN;
+SELECT nextval('seq_cached');
+SET LOCAL ROLE regress_seq_cached_user;
+SELECT nextval('seq_cached');  -- fails without a same-transaction REVOKE
+ROLLBACK;
+
+-- Check read-only status on each call, but allow local temporary sequences.
+BEGIN;
+SELECT nextval('seq_cached');
+SET TRANSACTION READ ONLY;
+SELECT nextval('seq_cached');  -- fails
+ROLLBACK;
+CREATE TEMP SEQUENCE seq_cached_temp CACHE 10;
+BEGIN;
+SELECT nextval('seq_cached_temp');
+SET TRANSACTION READ ONLY;
+SELECT nextval('seq_cached_temp'), nextval('seq_cached_temp');
+COMMIT;
+DROP SEQUENCE seq_cached_temp;
+
+-- A dropped sequence must not return reserved cached values. Use its saved OID
+-- so nextval() reaches the sequence code instead of failing during name lookup.
+BEGIN;
+SELECT nextval('seq_cached');
+SELECT 'seq_cached'::regclass::oid AS seq_cached_oid \gset
+DROP SEQUENCE seq_cached;
+\set VERBOSITY sqlstate
+SELECT nextval(:seq_cached_oid::oid);
+\set VERBOSITY default
+ROLLBACK;
+
+-- New storage must discard cached values, including after subxact abort.
+CREATE SEQUENCE seq_cached_storage CACHE 10;
+BEGIN;
+SELECT nextval('seq_cached_storage');
+SAVEPOINT seq_save;
+ALTER SEQUENCE seq_cached_storage SET UNLOGGED;
+SELECT nextval('seq_cached_storage'), nextval('seq_cached_storage');
+ROLLBACK TO seq_save;
+SELECT nextval('seq_cached_storage'), nextval('seq_cached_storage');
+ALTER SEQUENCE seq_cached_storage SET UNLOGGED;
+SELECT nextval('seq_cached_storage');
+ALTER SEQUENCE seq_cached_storage SET LOGGED;
+SELECT nextval('seq_cached_storage');
+COMMIT;
+DROP SEQUENCE seq_cached_storage;
+
+-- Rolling back RESTART must invalidate values reserved from the new storage.
+BEGIN;
+SELECT nextval('seq_cached');
+SAVEPOINT seq_save;
+ALTER SEQUENCE seq_cached RESTART WITH 500;
+SELECT nextval('seq_cached'), nextval('seq_cached');
+ROLLBACK TO seq_save;
+SELECT nextval('seq_cached'), nextval('seq_cached');
+COMMIT;
+
+-- Alternate sequences and cross a cache boundary while preserving lastval().
+CREATE SEQUENCE seq_cached_other CACHE 2;
+BEGIN;
+SELECT nextval('seq_cached'), nextval('seq_cached_other'),
+       nextval('seq_cached'), nextval('seq_cached_other');
+SELECT lastval();
+SELECT nextval('seq_cached_other');
+COMMIT;
+DROP SEQUENCE seq_cached_other;
+
+-- DISCARD must reset both last_used_seq and the callback's hash table.
+SELECT nextval('seq_cached');
+DISCARD SEQUENCES;
+BEGIN;
+SELECT nextval('seq_cached'), nextval('seq_cached');
+COMMIT;
+DISCARD SEQUENCES;
+BEGIN;
+SELECT nextval('seq_cached'), nextval('seq_cached');
+COMMIT;
+DROP TABLE seq_cached_tab;
+DROP SEQUENCE seq_cached;
+DROP ROLE regress_seq_cached_user;
