@@ -7,6 +7,7 @@ tests += {
   'isolation': {
     'specs': [
       'summarization-and-inprogress-insertion',
+      'insert-and-revmap-extension',
     ],
   },
   'tap': {
