@@ -93,3 +93,26 @@ SELECT pg_buffercache_mark_dirty(1) IS NOT NULL;
 SELECT pg_buffercache_mark_dirty_all() IS NOT NULL;
 
 DROP ROLE regress_buffercache_normal;
+
+-- Index scans that have returned their last row should not keep a heap page
+-- pinned while their cursors stay open.  Set hint bits and write the page out
+-- first, so that the checkpointer has no reason to pin it.
+CREATE TABLE pin_after_scan (a int PRIMARY KEY, b int);
+INSERT INTO pin_after_scan SELECT i, i FROM generate_series(1, 10) i;
+SELECT count(*) FROM pin_after_scan;
+CHECKPOINT;
+BEGIN;
+SET LOCAL enable_seqscan = off;
+SET LOCAL enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT b FROM pin_after_scan WHERE a < 5;
+DECLARE c1 CURSOR FOR SELECT b FROM pin_after_scan WHERE a < 5;
+FETCH ALL FROM c1;
+EXPLAIN (COSTS OFF) SELECT a FROM pin_after_scan WHERE a < 5;
+DECLARE c2 CURSOR FOR SELECT a FROM pin_after_scan WHERE a < 5;
+FETCH ALL FROM c2;
+SELECT count(*) FROM pg_buffercache
+  WHERE reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND relfilenode = pg_relation_filenode('pin_after_scan')
+    AND relforknumber = 0 AND pinning_backends > 0;
+COMMIT;
+DROP TABLE pin_after_scan;

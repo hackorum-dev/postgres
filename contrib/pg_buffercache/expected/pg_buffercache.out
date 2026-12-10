@@ -188,3 +188,63 @@ SELECT pg_buffercache_mark_dirty_all() IS NOT NULL;
 (1 row)
 
 DROP ROLE regress_buffercache_normal;
+-- Index scans that have returned their last row should not keep a heap page
+-- pinned while their cursors stay open.  Set hint bits and write the page out
+-- first, so that the checkpointer has no reason to pin it.
+CREATE TABLE pin_after_scan (a int PRIMARY KEY, b int);
+INSERT INTO pin_after_scan SELECT i, i FROM generate_series(1, 10) i;
+SELECT count(*) FROM pin_after_scan;
+ count 
+-------
+    10
+(1 row)
+
+CHECKPOINT;
+BEGIN;
+SET LOCAL enable_seqscan = off;
+SET LOCAL enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT b FROM pin_after_scan WHERE a < 5;
+                       QUERY PLAN                       
+--------------------------------------------------------
+ Index Scan using pin_after_scan_pkey on pin_after_scan
+   Index Cond: (a < 5)
+(2 rows)
+
+DECLARE c1 CURSOR FOR SELECT b FROM pin_after_scan WHERE a < 5;
+FETCH ALL FROM c1;
+ b 
+---
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+EXPLAIN (COSTS OFF) SELECT a FROM pin_after_scan WHERE a < 5;
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ Index Only Scan using pin_after_scan_pkey on pin_after_scan
+   Index Cond: (a < 5)
+(2 rows)
+
+DECLARE c2 CURSOR FOR SELECT a FROM pin_after_scan WHERE a < 5;
+FETCH ALL FROM c2;
+ a 
+---
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+SELECT count(*) FROM pg_buffercache
+  WHERE reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND relfilenode = pg_relation_filenode('pin_after_scan')
+    AND relforknumber = 0 AND pinning_backends > 0;
+ count 
+-------
+     0
+(1 row)
+
+COMMIT;
+DROP TABLE pin_after_scan;
