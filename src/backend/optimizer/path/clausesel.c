@@ -170,6 +170,9 @@ clauselist_selectivity_ext(PlannerInfo *root,
 		RestrictInfo *rinfo;
 		Selectivity s2;
 
+		if (s1 <= 0.0)
+			break;	/* no need to consider remaining clauses */
+
 		listidx++;
 
 		/*
@@ -270,6 +273,9 @@ clauselist_selectivity_ext(PlannerInfo *root,
 	{
 		RangeQueryClause *rqnext;
 
+		if (s1 <= 0.0)
+			goto release;	/* Skip estimation, but keep releasing range nodes. */
+
 		if (rqlist->have_lobound && rqlist->have_hibound)
 		{
 			/* Successfully matched a pair of range clauses */
@@ -332,6 +338,7 @@ clauselist_selectivity_ext(PlannerInfo *root,
 			else
 				s1 *= rqlist->hibound;
 		}
+release:
 		/* release storage and advance */
 		rqnext = rqlist->next;
 		pfree(rqlist);
