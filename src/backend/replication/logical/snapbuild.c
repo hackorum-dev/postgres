@@ -551,6 +551,17 @@ SnapBuildInitialSnapshot(SnapBuild *builder)
 
 		if (test == NULL)
 		{
+			/*
+			 * Transactions known to have aborted are invisible to any MVCC
+			 * snapshot whether or not they appear in xip, so don't spend an
+			 * xip slot on them.
+			 */
+			if (TransactionIdDidAbort(xid))
+			{
+				TransactionIdAdvance(xid);
+				continue;
+			}
+
 			if (newxcnt >= GetMaxSnapshotXidCount())
 				ereport(ERROR,
 						(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
