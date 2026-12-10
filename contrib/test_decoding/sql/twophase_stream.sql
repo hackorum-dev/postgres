@@ -42,4 +42,31 @@ COMMIT PREPARED 'test1_nodecode';
 SELECT data FROM pg_logical_slot_get_changes('regression_slot', NULL,NULL, 'include-xids', '0', 'skip-empty-xacts', '1', 'stream-changes', '1');
 
 DROP TABLE stream_test;
+-- A transaction whose PREPARE was output in an earlier call is decoded again,
+-- and its PREPARE is skipped as already sent.  Its changes must be freed then,
+-- so that the other transaction below is neither spilled nor streamed.
+CREATE TABLE stream_again (data text);
+SELECT count(*) >= 0 FROM pg_logical_slot_get_changes('regression_slot', NULL, NULL);
+BEGIN;
+INSERT INTO stream_again SELECT repeat('b', 10) || g.i FROM generate_series(1, 300) g(i);
+PREPARE TRANSACTION 'test_prepared_stream_again';
+SELECT count(*) > 0 AS prepare_output FROM pg_logical_slot_get_changes('regression_slot', NULL, NULL, 'include-xids', '0', 'skip-empty-xacts', '1', 'stream-changes', '1') WHERE data LIKE 'PREPARE TRANSACTION%';
+SELECT pg_stat_reset_replication_slot('regression_slot');
+-- exceeds logical_decoding_work_mem only together with the prepared transaction
+INSERT INTO stream_again SELECT repeat('c', 10) || g.i FROM generate_series(1, 300) g(i);
+COMMIT PREPARED 'test_prepared_stream_again';
+CREATE TEMP TABLE stream_again_changes AS
+  SELECT data FROM pg_logical_slot_get_changes('regression_slot', NULL, NULL, 'include-xids', '1', 'skip-empty-xacts', '1', 'stream-changes', '1');
+-- every streamed transaction is committed, prepared or aborted
+SELECT count(*) AS unterminated_streams FROM (
+  SELECT substring(data FROM 'opening a streamed block for transaction TXN (\d+)')
+    FROM stream_again_changes WHERE data LIKE 'opening a streamed block%'
+  EXCEPT
+  SELECT substring(data FROM '(\d+)$')
+    FROM stream_again_changes WHERE data ~ '^(committing|preparing|aborting) streamed') s;
+SELECT count(*) AS commit_prepared FROM stream_again_changes WHERE data LIKE 'COMMIT PREPARED%';
+SELECT spill_txns, stream_txns FROM pg_stat_replication_slots WHERE slot_name = 'regression_slot';
+DROP TABLE stream_again_changes;
+DROP TABLE stream_again;
+
 SELECT pg_drop_replication_slot('regression_slot');

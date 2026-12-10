@@ -2964,6 +2964,32 @@ ReorderBufferSkipPrepare(ReorderBuffer *rb, TransactionId xid)
 }
 
 /*
+ * Free the changes of a prepared transaction whose PREPARE was skipped, once
+ * neither COMMIT PREPARED nor ROLLBACK PREPARED will need them.
+ *
+ * The transaction itself stays, with its base snapshot and invalidations,
+ * until COMMIT PREPARED or ROLLBACK PREPARED: removing it before that might
+ * result in the computation of an incorrect restart_lsn.  See
+ * SnapBuildProcessRunningXacts.
+ */
+void
+ReorderBufferFreeSkippedPrepare(ReorderBuffer *rb, TransactionId xid)
+{
+	ReorderBufferTXN *txn;
+
+	txn = ReorderBufferTXNByXid(rb, xid, false, NULL, InvalidXLogRecPtr,
+								false);
+
+	/* unknown transaction, nothing to do */
+	if (txn == NULL)
+		return;
+
+	Assert(rbtxn_skip_prepared(txn));
+
+	ReorderBufferTruncateTXN(rb, txn, true);
+}
+
+/*
  * Prepare a two-phase transaction.
  *
  * See comments for ReorderBufferReplay().
@@ -3999,10 +4025,21 @@ ReorderBufferLargestStreamableTopTXN(ReorderBuffer *rb)
 		/* base_snapshot must be set */
 		Assert(txn->base_snapshot != NULL);
 
-		/* Don't consider these kinds of transactions for eviction. */
+		/*
+		 * Don't consider these kinds of transactions for eviction.
+		 *
+		 * A prepared transaction gets no more changes once its PREPARE has
+		 * been decoded, and the PREPARE has either closed its stream or been
+		 * skipped, for example as already sent in an earlier session, in
+		 * which case nothing would ever close a new stream.  The changes of
+		 * a skipped PREPARE are kept only if the transaction was prepared
+		 * before two_phase_at, for COMMIT PREPARED to replay it; they can
+		 * still be spilled to disk.
+		 */
 		if (rbtxn_has_partial_change(txn) ||
 			!rbtxn_has_streamable_change(txn) ||
-			rbtxn_is_aborted(txn))
+			rbtxn_is_aborted(txn) ||
+			rbtxn_is_prepared(txn))
 			continue;
 
 		/* Find the largest of the eviction candidates. */
