@@ -66,6 +66,7 @@ setup { SET client_min_messages = 'warning'; SET deadlock_timeout = '100ms'; }
 step s2_drop_sub { DROP SUBSCRIPTION regress_sub_ddl; }
 step s2_alter_disable { ALTER SUBSCRIPTION regress_sub_ddl DISABLE; }
 step s2_alter_owner { ALTER SUBSCRIPTION regress_sub_ddl OWNER TO regress_sub_ddl_user2; }
+step s2_reassign_owner { REASSIGN OWNED BY regress_sub_ddl_user1 TO regress_sub_ddl_user2; }
 step s2_alter_log { ALTER SUBSCRIPTION regress_sub_ddl SET (conflict_log_destination = 'log'); }
 
 session s3
@@ -98,3 +99,17 @@ permutation s1_begin s1_alter_log s2_alter_log s1_commit s1_check_state
 # SUBSCRIPTION or DROP SUBSCRIPTION that locks the subscription first.
 permutation s1_alter_log s1_begin s1_alter_owner s2_alter_disable s1_alter_disable s1_commit s1_check_state
 permutation s1_alter_log s1_begin s1_reassign_owner s2_drop_sub s1_alter_disable s1_commit
+
+# Ownership changes must also lock the subscription before locking the
+# conflict log table. When s1 runs ALTER SUBSCRIPTION (modifying the
+# pg_subscription row while holding the subscription lock) before dropping
+# the conflict log table, an ownership change or REASSIGN OWNED BY in s2 must
+# wait for the subscription lock rather than locking the conflict log table
+# first and deadlocking on the pg_subscription row.
+permutation s1_begin s1_alter_disable s2_alter_owner s1_drop_sub s1_commit
+permutation s1_begin s1_alter_disable s2_reassign_owner s1_alter_log s1_commit s1_check_state
+
+# Likewise, when s1 creates a conflict log table while ALTER SUBSCRIPTION ...
+# OWNER TO waits for the subscription lock, reading pg_subscription before
+# locking would miss the new table and leave its owner unchanged.
+permutation s1_alter_log s1_begin s1_alter_table s2_alter_owner s1_commit s1_check_state
