@@ -5213,8 +5213,13 @@ maybe_reread_subscription(void)
 	/* !slotname should never happen when enabled is true. */
 	Assert(newsub->slotname);
 
-	/* two-phase cannot be altered while the worker is running */
-	Assert(newsub->twophasestate == MySubscription->twophasestate);
+	/*
+	 * Two-phase cannot be altered while the worker is running, except that
+	 * the apply worker can enable it.  The sequencesync worker does not use
+	 * the state, so skip the check for it.
+	 */
+	Assert(am_sequencesync_worker() ||
+		   newsub->twophasestate == MySubscription->twophasestate);
 
 	/*
 	 * Exit if any parameter that affects the remote connection was changed.
