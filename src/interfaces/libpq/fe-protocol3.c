@@ -621,6 +621,9 @@ getRowDescriptions(PGconn *conn, int msgLength)
 	}
 
 	/* Success! */
+
+	/* Supersede any pending error result. */
+	pqClearAsyncResult(conn);
 	conn->result = result;
 
 	/*
@@ -725,6 +728,9 @@ getParamDescriptions(PGconn *conn, int msgLength)
 	}
 
 	/* Success! */
+
+	/* Supersede any pending error result. */
+	pqClearAsyncResult(conn);
 	conn->result = result;
 
 	return 0;
@@ -1761,6 +1767,9 @@ getCopyStart(PGconn *conn, ExecStatusType copytype)
 	}
 
 	/* Success! */
+
+	/* Supersede any pending error result. */
+	pqClearAsyncResult(conn);
 	conn->result = result;
 	return 0;
 
