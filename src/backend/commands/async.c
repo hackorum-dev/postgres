@@ -616,6 +616,7 @@ static void asyncQueueReadAllNotifications(void);
 static bool asyncQueueProcessPageEntries(QueuePosition *current,
 										 QueuePosition stop,
 										 Snapshot snapshot);
+static QueuePosition asyncQueueComputeTail(void);
 static void asyncQueueAdvanceTail(void);
 static void ProcessIncomingNotify(bool flush);
 static bool AsyncExistsPendingNotify(Notification *n);
@@ -1333,6 +1334,30 @@ PreCommit_Notify(void)
 			{
 				queueHeadBeforeWrite = QUEUE_HEAD;
 				firstIteration = false;
+			}
+			if (asyncQueueIsFull() &&
+				LWLockConditionalAcquire(NotifyQueueTailLock, LW_EXCLUSIVE))
+			{
+				/*
+				 * The global tail is only advanced every few pages of queue
+				 * writes (see asyncQueueAddEntries()), so it may lag behind.
+				 * Once the queue is full, nobody can write to it anymore, and
+				 * the lag would never be made up for: the queue would stay
+				 * full even after whatever held the tail back is gone.  So
+				 * advance the tail now, before giving up.
+				 *
+				 * Changing the tail requires NotifyQueueTailLock, which is
+				 * normally acquired before NotifyQueueLock.  We can't wait
+				 * for it here, but if someone else holds it, they are either
+				 * advancing the tail themselves or need it to stay put for
+				 * now, and a later attempt will find the queue in better
+				 * shape.  We can't remove the pages the tail moves past while
+				 * holding NotifyQueueLock, so leave that to
+				 * asyncQueueAdvanceTail() at our commit.
+				 */
+				QUEUE_TAIL = asyncQueueComputeTail();
+				LWLockRelease(NotifyQueueTailLock);
+				tryAdvanceTail = true;
 			}
 			asyncQueueFillWarning();
 			if (asyncQueueIsFull())
@@ -2862,6 +2887,27 @@ asyncQueueProcessPageEntries(QueuePosition *current,
 }
 
 /*
+ * Compute the position that the shared queue tail can be advanced to: the
+ * oldest position that any listening backend still has to read from.
+ *
+ * Caller must hold NotifyQueueLock exclusively, and must also hold
+ * NotifyQueueTailLock exclusively to store the result in QUEUE_TAIL.
+ */
+static QueuePosition
+asyncQueueComputeTail(void)
+{
+	QueuePosition min = QUEUE_HEAD;
+
+	for (ProcNumber i = QUEUE_FIRST_LISTENER; i != INVALID_PROC_NUMBER; i = QUEUE_NEXT_LISTENER(i))
+	{
+		Assert(QUEUE_BACKEND_PID(i) != InvalidPid);
+		min = QUEUE_POS_MIN(min, QUEUE_BACKEND_POS(i));
+	}
+
+	return min;
+}
+
+/*
  * Advance the shared queue tail variable to the minimum of all the
  * per-backend tail pointers.  Truncate pg_notify space if possible.
  *
@@ -2897,12 +2943,7 @@ asyncQueueAdvanceTail(void)
 	 * to access the pages we are in the midst of truncating.
 	 */
 	LWLockAcquire(NotifyQueueLock, LW_EXCLUSIVE);
-	min = QUEUE_HEAD;
-	for (ProcNumber i = QUEUE_FIRST_LISTENER; i != INVALID_PROC_NUMBER; i = QUEUE_NEXT_LISTENER(i))
-	{
-		Assert(QUEUE_BACKEND_PID(i) != InvalidPid);
-		min = QUEUE_POS_MIN(min, QUEUE_BACKEND_POS(i));
-	}
+	min = asyncQueueComputeTail();
 	QUEUE_TAIL = min;
 	oldtailpage = QUEUE_STOP_PAGE;
 	LWLockRelease(NotifyQueueLock);
