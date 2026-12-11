@@ -110,6 +110,25 @@ is( $node_primary->safe_psql(
 	't',
 	'commit with origin does not get the timestamp of an earlier commit');
 
+# Values set by pg_replication_origin_xact_setup() are for one transaction
+# only. The next commit must get its own local commit time.
+$node_primary->safe_psql(
+	'postgres', qq[
+	SELECT pg_replication_origin_session_setup('test_origin');
+	BEGIN;
+	SELECT pg_replication_origin_xact_setup('0/1000', '2020-01-01 00:00:00+00');
+	INSERT INTO committs_origin VALUES (5);
+	COMMIT;
+	INSERT INTO committs_origin VALUES (6);
+]);
+
+is( $node_primary->safe_psql(
+		'postgres', qq[
+	SELECT pg_xact_commit_timestamp(xmin) = '2020-01-01 00:00:00+00'
+	FROM committs_origin WHERE x IN (5, 6) ORDER BY x]),
+	"t\nf",
+	'origin timestamp from xact_setup is not used by the next transaction');
+
 my $origin_query = qq[
 	SELECT c.timestamp IS NOT NULL, c.timestamp, c.roident
 	FROM committs_origin, pg_xact_commit_timestamp_origin(xmin) c

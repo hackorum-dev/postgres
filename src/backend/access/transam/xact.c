@@ -2438,6 +2438,9 @@ CommitTransaction(void)
 		ParallelWorkerReportLastRecEnd(XactLastRecEnd);
 	}
 
+	/* The origin LSN and timestamp are only for this transaction */
+	replorigin_xact_clear(false);
+
 	TRACE_POSTGRESQL_TRANSACTION_COMMIT(MyProc->vxid.lxid);
 
 	/*
@@ -2743,6 +2746,9 @@ PrepareTransaction(void)
 	 */
 	EndPrepare(gxact);
 
+	/* The origin LSN and timestamp are only for this transaction */
+	replorigin_xact_clear(false);
+
 	/*
 	 * Now we clean up backend-internal state and release internal resources.
 	 */
@@ -3010,6 +3016,9 @@ AbortTransaction(void)
 		 */
 		XLogSetAsyncXactLSN(XactLastRecEnd);
 	}
+
+	/* The origin LSN and timestamp are only for this transaction */
+	replorigin_xact_clear(false);
 
 	TRACE_POSTGRESQL_TRANSACTION_ABORT(MyProc->vxid.lxid);
 

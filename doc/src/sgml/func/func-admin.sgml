@@ -1402,6 +1402,8 @@ postgres=# SELECT '0/0'::pg_lsn + pd.segment_number * ps.setting::int + :offset 
         committed at the given <acronym>LSN</acronym> and timestamp. Can
         only be called when a replication origin has been selected
         using <function>pg_replication_origin_session_setup</function>.
+        The values are cleared when the current transaction ends, so they
+        must be set again in each transaction that replays a remote one.
        </para></entry>
       </row>
 
