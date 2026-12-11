@@ -7245,7 +7245,7 @@ local0.*    /var/log/postgresql
         cluster data directory.
         This parameter can only be set in the <filename>postgresql.conf</filename>
         file or on the server command line.
-        The default is <literal>log</literal>.
+        The default is <literal>log</literal>. This value cannot be empty.
        </para>
       </listitem>
      </varlistentry>
