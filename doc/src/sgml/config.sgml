@@ -766,8 +766,9 @@ include_dir 'conf.d'
        <para>
         The default value is zero connections.  The value must be less than
         <varname>max_connections</varname> minus
-        <varname>superuser_reserved_connections</varname>.  This parameter can
-        only be set at server start.
+        <varname>superuser_reserved_connections</varname>.
+        This parameter can only be set in the <filename>postgresql.conf</filename>
+        file or on the server command line.
        </para>
       </listitem>
      </varlistentry>
@@ -799,7 +800,8 @@ include_dir 'conf.d'
         The default value is three connections. The value must be less
         than <varname>max_connections</varname> minus
         <varname>reserved_connections</varname>.
-        This parameter can only be set at server start.
+        This parameter can only be set in the <filename>postgresql.conf</filename>
+        file or on the server command line.
        </para>
       </listitem>
      </varlistentry>

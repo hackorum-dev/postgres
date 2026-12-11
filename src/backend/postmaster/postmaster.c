@@ -2028,9 +2028,38 @@ process_pm_reload_request(void)
 
 	if (Shutdown <= SmartShutdown)
 	{
+		int			old_superuser_reserved_connections = SuperuserReservedConnections;
+		int			old_reserved_connections = ReservedConnections;
+
 		ereport(LOG,
 				(errmsg("received SIGHUP, reloading configuration files")));
 		ProcessConfigFile(PGC_SIGHUP);
+
+		/*
+		 * Re-check the combination of the reserved connection parameters,
+		 * which is also verified at startup.  max_connections cannot change
+		 * here, so if the new values don't fit, restore the previous ones
+		 * rather than leaving the server in a state where no regular
+		 * connections can be accepted.
+		 */
+		if (SuperuserReservedConnections + ReservedConnections >= MaxConnections)
+		{
+			char		buf[32];
+
+			ereport(WARNING,
+					(errmsg("\"superuser_reserved_connections\" (%d) plus \"reserved_connections\" (%d) must be less than \"max_connections\" (%d)",
+							SuperuserReservedConnections, ReservedConnections,
+							MaxConnections),
+					 errdetail("The previous values are being restored.")));
+
+			snprintf(buf, sizeof(buf), "%d", old_superuser_reserved_connections);
+			SetConfigOption("superuser_reserved_connections", buf,
+							PGC_SIGHUP, PGC_S_FILE);
+			snprintf(buf, sizeof(buf), "%d", old_reserved_connections);
+			SetConfigOption("reserved_connections", buf,
+							PGC_SIGHUP, PGC_S_FILE);
+		}
+
 		SignalChildren(SIGHUP, btmask_all_except(B_DEAD_END_BACKEND));
 
 		/* Reload authentication config files too */

@@ -2561,7 +2561,7 @@
   boot_val => 'true',
 },
 
-{ name => 'reserved_connections', type => 'int', context => 'PGC_POSTMASTER', group => 'CONN_AUTH_SETTINGS',
+{ name => 'reserved_connections', type => 'int', context => 'PGC_SIGHUP', group => 'CONN_AUTH_SETTINGS',
   short_desc => 'Sets the number of connection slots reserved for roles with privileges of pg_use_reserved_connections.',
   variable => 'ReservedConnections',
   boot_val => '0',
@@ -2950,7 +2950,7 @@
 },
 
 # see max_connections
-{ name => 'superuser_reserved_connections', type => 'int', context => 'PGC_POSTMASTER', group => 'CONN_AUTH_SETTINGS',
+{ name => 'superuser_reserved_connections', type => 'int', context => 'PGC_SIGHUP', group => 'CONN_AUTH_SETTINGS',
   short_desc => 'Sets the number of connection slots reserved for superusers.',
   variable => 'SuperuserReservedConnections',
   boot_val => '3',
