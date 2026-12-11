@@ -125,6 +125,15 @@ typedef struct
  * This function accepts BOXes as input.  They are not casted to
  * RangeBoxes, yet.  All 4 bits are set by comparing a corner of the box.
  * This makes 16 quadrants in total.
+ *
+ * A clear bit for an upper corner makes nextRectBox() cap that coordinate
+ * at the centroid's, and the KNN bound in pointToRectBoxDistance() relies
+ * on the cap.  A NaN compares false with everything, so it would clear the
+ * bit, and the cap would then hide the finite vertices of a polygon whose
+ * bounding box has the NaN.  Test for "not at most" instead, which sets the
+ * bit and only bounds that coordinate from below.  Without a NaN this is
+ * the same test.  A set bit for a lower corner bounds that coordinate from
+ * below for the KNN bound, so the lower corners keep the plain comparison.
  */
 static uint8
 getQuadrant(BOX *centroid, BOX *inBox)
@@ -134,13 +143,13 @@ getQuadrant(BOX *centroid, BOX *inBox)
 	if (inBox->low.x > centroid->low.x)
 		quadrant |= 0x8;
 
-	if (inBox->high.x > centroid->high.x)
+	if (!(inBox->high.x <= centroid->high.x))
 		quadrant |= 0x4;
 
 	if (inBox->low.y > centroid->low.y)
 		quadrant |= 0x2;
 
-	if (inBox->high.y > centroid->high.y)
+	if (!(inBox->high.y <= centroid->high.y))
 		quadrant |= 0x1;
 
 	return quadrant;
