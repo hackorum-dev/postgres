@@ -2964,6 +2964,25 @@ ReorderBufferSkipPrepare(ReorderBuffer *rb, TransactionId xid)
 }
 
 /*
+ * Discard the changes of a transaction whose PREPARE was skipped and that
+ * COMMIT PREPARED won't need to replay.  The transaction itself is kept, with
+ * its base snapshot and invalidations, until COMMIT/ROLLBACK PREPARED.
+ */
+void
+ReorderBufferDiscardSkippedPrepare(ReorderBuffer *rb, TransactionId xid)
+{
+	ReorderBufferTXN *txn;
+
+	txn = ReorderBufferTXNByXid(rb, xid, false, NULL, InvalidXLogRecPtr, false);
+
+	if (txn == NULL)
+		return;
+
+	Assert(rbtxn_skip_prepared(txn));
+	ReorderBufferTruncateTXN(rb, txn, true);
+}
+
+/*
  * Prepare a two-phase transaction.
  *
  * See comments for ReorderBufferReplay().
