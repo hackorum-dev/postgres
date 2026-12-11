@@ -720,6 +720,11 @@ reset search_path;
 ALTER SYSTEM SET log_directory = '';
 ERROR:  invalid value for parameter "log_directory": ""
 --
+-- Test validation of log_filename
+--
+ALTER SYSTEM SET log_filename = '';
+ERROR:  invalid value for parameter "log_filename": ""
+--
 -- Test parsing of log_min_messages
 --
 SET log_min_messages TO foo;  -- fail
