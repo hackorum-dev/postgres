@@ -245,6 +245,27 @@ CALL clean_emp();
     the function (see <xref linkend="sql-syntax-strings"/>).
    </para>
 
+   <para>
+    Unless an SQL function is inlined into the calling query, each
+    statement in its body is parsed and planned when it is first executed
+    within a session, and the results are cached and reused by later calls
+    of the function in the same session, much as
+    <application>PL/pgSQL</application> does (see
+    <xref linkend="plpgsql-plan-caching"/>).  A cached statement is parsed
+    again only if it is invalidated, for example by a change to a table it
+    uses.  For a function whose body is written in the SQL-standard form
+    (<literal>BEGIN ATOMIC</literal> or <literal>RETURN</literal>), parse
+    analysis happens when the function is created and is not repeated.
+    As a result, literal input whose meaning depends on when it is
+    converted, such as the special date/time input strings
+    <literal>now</literal> and <literal>today</literal> (see
+    <xref linkend="datatype-datetime-special-values"/>), is converted when
+    the statement is parsed, and later calls reuse that value until the
+    statement is parsed again.  Use the corresponding SQL functions, such
+    as <function>now()</function> or <literal>CURRENT_DATE</literal>, in
+    function bodies instead.
+   </para>
+
    <sect2 id="xfunc-sql-function-arguments">
     <title>Arguments for <acronym>SQL</acronym> Functions</title>
 
@@ -1685,7 +1706,7 @@ CREATE FUNCTION test(int, int) RETURNS int
     planning, resulting in a stale value being re-used during subsequent uses
     of the plan.  This is a hazard when using prepared statements or when
     using function languages that cache plans (such as
-    <application>PL/pgSQL</application>).
+    <acronym>SQL</acronym> and <application>PL/pgSQL</application>).
    </para>
 
    <para>
