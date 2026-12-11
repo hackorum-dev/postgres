@@ -5908,25 +5908,6 @@ run_apply_worker(void)
 }
 
 /*
- * Transaction callback that clears the replication origin LSN and timestamp on
- * commit, abort and prepare. The origin itself stays set.
- */
-static void
-logicalrep_xact_callback(XactEvent event, void *arg)
-{
-	switch (event)
-	{
-		case XACT_EVENT_COMMIT:
-		case XACT_EVENT_ABORT:
-		case XACT_EVENT_PREPARE:
-			replorigin_xact_clear(false);
-			break;
-		default:
-			break;
-	}
-}
-
-/*
  * Common initialization for leader apply worker, parallel apply worker,
  * tablesync worker and sequencesync worker.
  *
@@ -5962,14 +5943,6 @@ InitializeLogRepWorker(void)
 	ApplyContext = AllocSetContextCreate(TopMemoryContext,
 										 "ApplyContext",
 										 ALLOCSET_DEFAULT_SIZES);
-
-	/*
-	 * The apply handlers set the origin LSN and timestamp only for the remote
-	 * transaction they apply. Clear them at the end of each transaction, so
-	 * that a later commit by this worker, such as a table state update,
-	 * doesn't get the values of the last applied transaction.
-	 */
-	RegisterXactCallback(logicalrep_xact_callback, NULL);
 
 	StartTransactionCommand();
 
