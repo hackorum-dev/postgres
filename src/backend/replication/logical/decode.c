@@ -841,6 +841,13 @@ DecodePrepare(LogicalDecodingContext *ctx, XLogRecordBuffer *buf,
 	{
 		ReorderBufferSkipPrepare(ctx->reorder, xid);
 		ReorderBufferInvalidate(ctx->reorder, xid, buf->origptr);
+
+		/*
+		 * COMMIT PREPARED replays the transaction only if it was prepared
+		 * before two_phase_at, so otherwise its changes are no longer needed.
+		 */
+		if (buf->origptr >= SnapBuildGetTwoPhaseAt(builder))
+			ReorderBufferDiscardSkippedPrepare(ctx->reorder, xid);
 		return;
 	}
 
