@@ -715,6 +715,11 @@ select current_schemas(false);
 
 reset search_path;
 --
+-- Test validation of log_directory
+--
+ALTER SYSTEM SET log_directory = '';
+ERROR:  invalid value for parameter "log_directory": ""
+--
 -- Test parsing of log_min_messages
 --
 SET log_min_messages TO foo;  -- fail

@@ -49,6 +49,7 @@
 #include "storage/pg_shmem.h"
 #include "tcop/tcopprot.h"
 #include "utils/guc.h"
+#include "utils/guc_hooks.h"
 #include "utils/memutils.h"
 #include "utils/ps_status.h"
 #include "utils/wait_event.h"
@@ -163,6 +164,19 @@ typedef struct
 	int			csvlogFile;
 	int			jsonlogFile;
 } SysloggerStartupData;
+
+/*
+ * GUC check_hook for log_directory
+ */
+bool
+check_log_directory(char **newval, void **extra, GucSource source)
+{
+	/* An empty log_directory has proven to be problematic, so disallow it */
+	if (*newval && (*newval)[0] == '\0')
+		return false;
+
+	return check_canonical_path(newval, extra, source);
+}
 
 /*
  * Main entry point for syslogger process

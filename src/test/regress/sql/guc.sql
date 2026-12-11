@@ -236,6 +236,12 @@ select current_schemas(false);
 reset search_path;
 
 --
+-- Test validation of log_directory
+--
+
+ALTER SYSTEM SET log_directory = '';
+
+--
 -- Test parsing of log_min_messages
 --
 
