@@ -554,7 +554,9 @@ static ObjectAddress ATExecDropIdentity(Relation rel, const char *colName, bool 
 										bool recurse, bool recursing);
 static ObjectAddress ATExecSetExpression(AlteredTableInfo *tab, Relation rel, const char *colName,
 										 Node *newExpr, LOCKMODE lockmode);
-static void ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recursing, LOCKMODE lockmode);
+static void ATPrepDropExpression(List **wqueue, Relation rel, AlterTableCmd *cmd,
+								 bool recurse, bool recursing, LOCKMODE lockmode,
+								 AlterTableUtilityContext *context);
 static ObjectAddress ATExecDropExpression(Relation rel, const char *colName, bool missing_ok, LOCKMODE lockmode);
 static ObjectAddress ATExecSetStatistics(Relation rel, const char *colName, int16 colNum,
 										 Node *newValue, LOCKMODE lockmode);
@@ -5102,8 +5104,8 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 		case AT_DropExpression: /* ALTER COLUMN DROP EXPRESSION */
 			ATSimplePermissions(cmd->subtype, rel,
 								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE);
-			ATSimpleRecursion(wqueue, rel, cmd, recurse, lockmode, context);
-			ATPrepDropExpression(rel, cmd, recurse, recursing, lockmode);
+			ATPrepDropExpression(wqueue, rel, cmd, recurse, recursing, lockmode,
+								 context);
 			pass = AT_PASS_DROP;
 			break;
 		case AT_SetStatistics:	/* ALTER COLUMN SET STATISTICS */
@@ -7817,6 +7819,35 @@ ATPrepAddColumn(List **wqueue, Relation rel, bool recurse, bool recursing,
 }
 
 /*
+ * The child column is generated exactly when the parent column is, and
+ * both are the same kind. A mismatch cannot be dumped and restored.
+ */
+static void
+CheckGeneratedInheritance(const char *attname, char parent_generated,
+						  char child_generated)
+{
+	if (parent_generated && !child_generated)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("column \"%s\" in child table must be a generated column",
+						attname)));
+	if (child_generated && !parent_generated)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("column \"%s\" in child table must not be a generated column",
+						attname)));
+	if (parent_generated && child_generated &&
+		parent_generated != child_generated)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("column \"%s\" inherits from generated column of different kind",
+						attname),
+				 errdetail("Parent column is %s, child column is %s.",
+						   parent_generated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL",
+						   child_generated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL")));
+}
+
+/*
  * Add a column to a table.  The return value is the address of the
  * new column in the parent relation.
  *
@@ -7897,6 +7928,9 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 						 errdetail("\"%s\" versus \"%s\"",
 								   get_collation_name(ccollid),
 								   get_collation_name(childatt->attcollation))));
+
+			CheckGeneratedInheritance(colDef->colname, colDef->generated,
+									  childatt->attgenerated);
 
 			/* Bump the existing child att's inhcount */
 			if (pg_add_s16_overflow(childatt->attinhcount, 1,
@@ -9422,10 +9456,135 @@ ATExecSetExpression(AlteredTableInfo *tab, Relation rel, const char *colName,
 }
 
 /*
+ * True when a parent of relid outside inhoids still has colName generated.
+ * A plain column on that parent does not count. Dropping the expression
+ * then leaves every table plain.
+ */
+static bool
+outside_parent_generated(Oid relid, const char *colName, List *inhoids)
+{
+	bool		generated = false;
+	Relation	inhrel;
+	SysScanDesc scan;
+	ScanKeyData skey;
+	HeapTuple	inheritsTuple;
+
+	inhrel = table_open(InheritsRelationId, AccessShareLock);
+	ScanKeyInit(&skey,
+				Anum_pg_inherits_inhrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	scan = systable_beginscan(inhrel, InheritsRelidSeqnoIndexId,
+							  true, NULL, 1, &skey);
+
+	while (HeapTupleIsValid(inheritsTuple = systable_getnext(scan)))
+	{
+		Oid			parentOid = ((Form_pg_inherits) GETSTRUCT(inheritsTuple))->inhparent;
+		HeapTuple	atttuple;
+		Form_pg_attribute att;
+
+		if (list_member_oid(inhoids, parentOid))
+			continue;
+
+		atttuple = SearchSysCacheAttName(parentOid, colName);
+		if (!HeapTupleIsValid(atttuple))
+			continue;
+
+		att = (Form_pg_attribute) GETSTRUCT(atttuple);
+		if (att->attgenerated != '\0')
+			generated = true;
+		ReleaseSysCache(atttuple);
+		if (generated)
+			break;
+	}
+
+	systable_endscan(scan);
+	table_close(inhrel, AccessShareLock);
+	return generated;
+}
+
+/*
+ * Refuse the drop when a parent outside this tree still has the column
+ * generated. attinhcount counts every parent, and numparents counts only
+ * the ones find_all_inheritors already found inside the tree. A higher
+ * count means some other parent has the column. If that column is plain,
+ * the drop is what brings the tables into agreement.
+ */
+static void
+ATPrepDropExpressionChild(Relation childrel, const char *colName,
+						  int numparents, List *inhoids)
+{
+	HeapTuple	tuple;
+	Form_pg_attribute attTup;
+
+	tuple = SearchSysCacheAttName(RelationGetRelid(childrel), colName);
+	if (!HeapTupleIsValid(tuple))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_COLUMN),
+				 errmsg("column \"%s\" of relation \"%s\" does not exist",
+						colName, RelationGetRelationName(childrel))));
+
+	attTup = (Form_pg_attribute) GETSTRUCT(tuple);
+	if (attTup->attinhcount > numparents &&
+		outside_parent_generated(RelationGetRelid(childrel), colName, inhoids))
+	{
+		ReleaseSysCache(tuple);
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("cannot drop generation expression from inherited column \"%s\" of relation \"%s\"",
+						colName, RelationGetRelationName(childrel))));
+	}
+	ReleaseSysCache(tuple);
+}
+
+/*
+ * Queue DROP EXPRESSION on each descendant, using find_all_inheritors so
+ * each child comes with a count of the parents that lie inside this tree.
+ * ATSimpleRecursion cannot supply that count. A virtual column skips the
+ * count and is rejected later by ATExecDropExpression.
+ */
+static void
+ATPrepDropExpressionRecurse(List **wqueue, Relation rel, AlterTableCmd *cmd,
+							char attgenerated, LOCKMODE lockmode,
+							AlterTableUtilityContext *context)
+{
+	Oid			relid = RelationGetRelid(rel);
+	List	   *child_oids;
+	List	   *child_numparents;
+	ListCell   *lo;
+	ListCell   *li;
+
+	child_oids = find_all_inheritors(relid, lockmode, &child_numparents);
+
+	forboth(lo, child_oids, li, child_numparents)
+	{
+		Oid			childrelid = lfirst_oid(lo);
+		int			numparents = lfirst_int(li);
+		Relation	childrel;
+
+		if (childrelid == relid)
+			continue;
+
+		/* find_all_inheritors already got lock */
+		childrel = relation_open(childrelid, NoLock);
+		CheckAlterTableIsSafe(childrel);
+
+		if (attgenerated == ATTRIBUTE_GENERATED_STORED)
+			ATPrepDropExpressionChild(childrel, cmd->name, numparents,
+									  child_oids);
+
+		ATPrepCmd(wqueue, childrel, cmd, false, true, lockmode, context);
+		relation_close(childrel, NoLock);
+	}
+}
+
+/*
  * ALTER TABLE ALTER COLUMN DROP EXPRESSION
  */
 static void
-ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recursing, LOCKMODE lockmode)
+ATPrepDropExpression(List **wqueue, Relation rel, AlterTableCmd *cmd,
+					 bool recurse, bool recursing, LOCKMODE lockmode,
+					 AlterTableUtilityContext *context)
 {
 	/*
 	 * Reject ONLY if there are child tables -- but only, of course, at the
@@ -9459,6 +9618,10 @@ ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recurs
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
 					 errmsg("cannot drop generation expression from inherited column")));
+
+		if (recurse && rel->rd_rel->relhassubclass)
+			ATPrepDropExpressionRecurse(wqueue, rel, cmd, attTup->attgenerated,
+										lockmode, context);
 	}
 }
 
@@ -18946,25 +19109,8 @@ MergeAttributesIntoExisting(Relation child_rel, Relation parent_rel, bool ispart
 								   parent_attname, RelationGetRelationName(child_rel)));
 			}
 
-			/*
-			 * Child column must be generated if and only if parent column is.
-			 */
-			if (parent_att->attgenerated && !child_att->attgenerated)
-				ereport(ERROR,
-						(errcode(ERRCODE_DATATYPE_MISMATCH),
-						 errmsg("column \"%s\" in child table must be a generated column", parent_attname)));
-			if (child_att->attgenerated && !parent_att->attgenerated)
-				ereport(ERROR,
-						(errcode(ERRCODE_DATATYPE_MISMATCH),
-						 errmsg("column \"%s\" in child table must not be a generated column", parent_attname)));
-
-			if (parent_att->attgenerated && child_att->attgenerated && child_att->attgenerated != parent_att->attgenerated)
-				ereport(ERROR,
-						(errcode(ERRCODE_DATATYPE_MISMATCH),
-						 errmsg("column \"%s\" inherits from generated column of different kind", parent_attname),
-						 errdetail("Parent column is %s, child column is %s.",
-								   parent_att->attgenerated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL",
-								   child_att->attgenerated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL")));
+			CheckGeneratedInheritance(parent_attname, parent_att->attgenerated,
+									  child_att->attgenerated);
 
 			/*
 			 * Regular inheritance children are independent enough not to
