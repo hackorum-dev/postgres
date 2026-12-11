@@ -554,7 +554,9 @@ static ObjectAddress ATExecDropIdentity(Relation rel, const char *colName, bool 
 										bool recurse, bool recursing);
 static ObjectAddress ATExecSetExpression(AlteredTableInfo *tab, Relation rel, const char *colName,
 										 Node *newExpr, LOCKMODE lockmode);
-static void ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recursing, LOCKMODE lockmode);
+static void ATPrepDropExpression(List **wqueue, Relation rel, AlterTableCmd *cmd,
+								 bool recurse, bool recursing, LOCKMODE lockmode,
+								 AlterTableUtilityContext *context);
 static ObjectAddress ATExecDropExpression(Relation rel, const char *colName, bool missing_ok, LOCKMODE lockmode);
 static ObjectAddress ATExecSetStatistics(Relation rel, const char *colName, int16 colNum,
 										 Node *newValue, LOCKMODE lockmode);
@@ -5102,8 +5104,8 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 		case AT_DropExpression: /* ALTER COLUMN DROP EXPRESSION */
 			ATSimplePermissions(cmd->subtype, rel,
 								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE);
-			ATSimpleRecursion(wqueue, rel, cmd, recurse, lockmode, context);
-			ATPrepDropExpression(rel, cmd, recurse, recursing, lockmode);
+			ATPrepDropExpression(wqueue, rel, cmd, recurse, recursing, lockmode,
+								 context);
 			pass = AT_PASS_DROP;
 			break;
 		case AT_SetStatistics:	/* ALTER COLUMN SET STATISTICS */
@@ -9422,10 +9424,83 @@ ATExecSetExpression(AlteredTableInfo *tab, Relation rel, const char *colName,
 }
 
 /*
+ * Refuse the drop if this child still inherits the column from a parent
+ * outside the tree being altered. attinhcount counts every parent of the
+ * column, and numparents counts only the ones find_all_inheritors already
+ * found inside that tree.
+ */
+static void
+ATPrepDropExpressionChild(Relation childrel, const char *colName, int numparents)
+{
+	HeapTuple	tuple;
+	Form_pg_attribute attTup;
+
+	tuple = SearchSysCacheAttName(RelationGetRelid(childrel), colName);
+	if (!HeapTupleIsValid(tuple))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_COLUMN),
+				 errmsg("column \"%s\" of relation \"%s\" does not exist",
+						colName, RelationGetRelationName(childrel))));
+
+	attTup = (Form_pg_attribute) GETSTRUCT(tuple);
+	if (attTup->attinhcount > numparents)
+	{
+		ReleaseSysCache(tuple);
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("cannot drop generation expression from inherited column \"%s\" of relation \"%s\"",
+						colName, RelationGetRelationName(childrel))));
+	}
+	ReleaseSysCache(tuple);
+}
+
+/*
+ * Queue DROP EXPRESSION on each descendant, using find_all_inheritors so
+ * each child comes with a count of the parents that lie inside this tree.
+ * ATSimpleRecursion cannot supply that count. A virtual column skips the
+ * count and is rejected later by ATExecDropExpression.
+ */
+static void
+ATPrepDropExpressionRecurse(List **wqueue, Relation rel, AlterTableCmd *cmd,
+							char attgenerated, LOCKMODE lockmode,
+							AlterTableUtilityContext *context)
+{
+	Oid			relid = RelationGetRelid(rel);
+	List	   *child_oids;
+	List	   *child_numparents;
+	ListCell   *lo;
+	ListCell   *li;
+
+	child_oids = find_all_inheritors(relid, lockmode, &child_numparents);
+
+	forboth(lo, child_oids, li, child_numparents)
+	{
+		Oid			childrelid = lfirst_oid(lo);
+		int			numparents = lfirst_int(li);
+		Relation	childrel;
+
+		if (childrelid == relid)
+			continue;
+
+		/* find_all_inheritors already got lock */
+		childrel = relation_open(childrelid, NoLock);
+		CheckAlterTableIsSafe(childrel);
+
+		if (attgenerated == ATTRIBUTE_GENERATED_STORED)
+			ATPrepDropExpressionChild(childrel, cmd->name, numparents);
+
+		ATPrepCmd(wqueue, childrel, cmd, false, true, lockmode, context);
+		relation_close(childrel, NoLock);
+	}
+}
+
+/*
  * ALTER TABLE ALTER COLUMN DROP EXPRESSION
  */
 static void
-ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recursing, LOCKMODE lockmode)
+ATPrepDropExpression(List **wqueue, Relation rel, AlterTableCmd *cmd,
+					 bool recurse, bool recursing, LOCKMODE lockmode,
+					 AlterTableUtilityContext *context)
 {
 	/*
 	 * Reject ONLY if there are child tables -- but only, of course, at the
@@ -9459,6 +9534,10 @@ ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recurs
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
 					 errmsg("cannot drop generation expression from inherited column")));
+
+		if (recurse && rel->rd_rel->relhassubclass)
+			ATPrepDropExpressionRecurse(wqueue, rel, cmd, attTup->attgenerated,
+										lockmode, context);
 	}
 }
 

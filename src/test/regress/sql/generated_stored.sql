@@ -686,6 +686,15 @@ ALTER TABLE gtest30 ALTER COLUMN b DROP EXPRESSION;
 \d gtest30_1_1
 ROLLBACK;
 
+-- drop expression with another inherited parent
+BEGIN;
+CREATE TABLE gtest30p (a int, b int GENERATED ALWAYS AS (a * 3) STORED);
+CREATE TABLE gtest30c (a int, b int GENERATED ALWAYS AS (a * 4) STORED) INHERITS (gtest30, gtest30p);
+\d+ gtest30p
+\d+ gtest30c
+ALTER TABLE gtest30 ALTER COLUMN b DROP EXPRESSION;  -- error
+ROLLBACK;
+
 -- test drop expression with subpartitions
 CREATE TABLE gtest_root (a int, b int, c int GENERATED ALWAYS AS (a + b) STORED) PARTITION BY LIST (a);
 CREATE TABLE gtest_node PARTITION OF gtest_root FOR VALUES IN (1) PARTITION BY LIST (b);
