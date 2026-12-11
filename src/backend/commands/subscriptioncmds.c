@@ -1196,6 +1196,7 @@ AlterSubscription_refresh(Subscription *sub, bool copy_data,
 	int			off;
 	int			tbl_count = 0;
 	int			seq_count = 0;
+	bool		seq_removed = false;
 	Relation	rel = NULL;
 	typedef struct SubRemoveRels
 	{
@@ -1411,13 +1412,8 @@ AlterSubscription_refresh(Subscription *sub, bool copy_data,
 					rel = table_open(SubscriptionRelRelationId, AccessExclusiveLock);
 
 				RemoveSubscriptionRel(sub->oid, relid);
+				seq_removed = true;
 
-				/*
-				 * A sequence sync worker may already be running with this
-				 * sequence in its to-do list. It does not have to be stopped.
-				 * It notices that the sequence is no longer part of the
-				 * subscription and skips it, see copy_sequence().
-				 */
 				ereport(DEBUG1,
 						errmsg_internal("sequence \"%s.%s\" removed from subscription \"%s\"",
 										get_namespace_name(get_rel_namespace(relid)),
@@ -1425,6 +1421,24 @@ AlterSubscription_refresh(Subscription *sub, bool copy_data,
 										sub->name));
 			}
 		}
+
+		/*
+		 * A sequence sync worker may have a removed sequence in its to-do
+		 * list, along with the value previously fetched from the publisher.
+		 * If a later command adds the sequence again, the worker could
+		 * mistake the new entry for the one it originally processed, apply
+		 * the stale value, and mark the new entry READY, thereby losing
+		 * synchronization. Stop the worker to prevent this. The apply worker
+		 * will start a new one if sequences still need synchronization.
+		 *
+		 * This is race-free for the reason described in
+		 * AlterSubscription_refresh_seq(): AlterSubscription() holds
+		 * AccessExclusiveLock on the subscription, which the worker must
+		 * acquire before updating a sequence's state.
+		 */
+		if (seq_removed)
+			logicalrep_worker_stop(WORKERTYPE_SEQUENCESYNC, sub->oid,
+								   InvalidOid);
 
 		/*
 		 * Drop the tablesync slots associated with removed tables. This has
