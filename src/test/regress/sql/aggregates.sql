@@ -547,6 +547,190 @@ select f1, (select distinct min(t1.f1) from int4_tbl t1 where t1.f1 = t0.f1)
 from int4_tbl t0;
 rollback;
 
+--
+-- MIN/MAX with FILTER
+--
+
+-- Report whether a query is planned with the MIN/MAX index-endpoint path
+create function minmax_filter_endpoints(q text) returns bool
+language plpgsql as $$
+declare r text;
+begin
+  for r in execute 'explain (costs off) ' || q loop
+    if r like '%Replaces: MinMaxAggregate%' then return true; end if;
+  end loop;
+  return false;
+end $$;
+
+create table minmax_filter_ev (tenant int, status text, ts int, d int)
+  with (autovacuum_enabled = off);
+insert into minmax_filter_ev values
+  (7, 'ok', 4, 1), (7, 'ok', 91, 0), (7, 'ok', null, 1),
+  (7, 'fail', 42, 1), (7, 'fail', null, 1),
+  (7, 'other', 150, 1), (7, 'nullonly', null, 1), (7, null, 149, 1),
+  (6, 'ok', 4, 1), (6, 'ok', 91, 1), (6, 'fail', null, 1),
+  (8, 'ok', 999, 1), (8, 'fail', 888, 1);
+-- make the probed tenants big enough that probing an index is attractive
+insert into minmax_filter_ev
+  select 7, 'bulk', g % 3, 1 from generate_series(1, 10000) g;
+insert into minmax_filter_ev
+  select 6, 'bulk', g % 3, 1 from generate_series(1, 10000) g;
+insert into minmax_filter_ev
+  select 9, 'pending', g, 1 from generate_series(1, 10000) g;
+create index minmax_filter_ev_sts on minmax_filter_ev (tenant, status, ts);
+create index minmax_filter_ev_ts on minmax_filter_ev (tenant, ts);
+vacuum analyze minmax_filter_ev;
+
+-- one endpoint per distinct FILTER, with a repeated filter, an unfiltered
+-- sibling and a different aggregate; each gets its own result
+explain (costs off)
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail,
+       max(ts) filter (where status = 'ok') as ok2,
+       max(ts) as any,
+       min(ts) filter (where status = 'ok') as min_ok
+from minmax_filter_ev where tenant = 7;
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail,
+       max(ts) filter (where status = 'ok') as ok2,
+       max(ts) as any,
+       min(ts) filter (where status = 'ok') as min_ok
+from minmax_filter_ev where tenant = 7;
+-- the same in the opposite order
+select min(ts) filter (where status = 'ok') as min_ok,
+       max(ts) as any,
+       max(ts) filter (where status = 'ok') as ok2,
+       max(ts) filter (where status = 'fail') as fail,
+       max(ts) filter (where status = 'ok') as ok
+from minmax_filter_ev where tenant = 7;
+
+-- one arm has no non-null value: it is NULL, the other is unaffected
+explain (costs off)
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 6;
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 6;
+-- absent, NULL-only and NULL-status groups
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'nullonly') as nullonly,
+       max(ts) filter (where status = 'absent') as absent
+from minmax_filter_ev where tenant = 7;
+select max(ts) filter (where status is null) as nullstatus
+from minmax_filter_ev where tenant = 7;
+-- constant FALSE and NULL filters give NULL (these use ordinary aggregation)
+select max(ts) filter (where false) as f, max(ts) filter (where null) as n,
+       max(ts) filter (where true) as t
+from minmax_filter_ev where tenant = 7;
+-- no input rows still gives one row
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 99;
+
+-- the common WHERE applies to every arm; tenant 8 has larger values
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 7;
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 8;
+
+-- an aggregate used only in HAVING
+explain (costs off)
+select max(ts) filter (where status = 'ok') from minmax_filter_ev
+where tenant = 7 having max(ts) filter (where status = 'fail') = 42;
+select max(ts) filter (where status = 'ok') from minmax_filter_ev
+where tenant = 7 having max(ts) filter (where status = 'fail') = 42;
+-- two different aggregates that happen to be equal
+select max(ts) filter (where status = 'fail') from minmax_filter_ev
+where tenant = 7 having max(ts) filter (where status = 'ok') =
+                        max(ts) filter (where status = 'fail');
+-- upper-level consumers
+begin;
+set local enable_groupagg = off;
+set local enable_sort = off;
+select minmax_filter_endpoints($$
+  select distinct max(ts) filter (where status = 'ok'),
+                  max(ts) filter (where status = 'fail')
+  from minmax_filter_ev where tenant = 7 $$);
+select distinct max(ts) filter (where status = 'ok'),
+                max(ts) filter (where status = 'fail')
+from minmax_filter_ev where tenant = 7;
+rollback;
+select max(ts) filter (where status = 'ok') + 1 as ok_plus_one,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 7;
+
+-- external parameters
+prepare minmax_filter_p(text, text) as
+  select max(ts) filter (where status = $1), max(ts) filter (where status = $2)
+  from minmax_filter_ev where tenant = 7;
+set plan_cache_mode = force_generic_plan;
+explain (costs off) execute minmax_filter_p('ok', 'fail');
+execute minmax_filter_p('ok', 'fail');
+execute minmax_filter_p('fail', 'ok');
+execute minmax_filter_p(null, 'ok');
+reset plan_cache_mode;
+deallocate minmax_filter_p;
+
+-- queries that keep ordinary aggregation (no endpoint path); the values
+-- must be those of ordinary aggregation
+select minmax_filter_endpoints($$
+  select max(ts) filter (where status = 'ok'), count(*)
+  from minmax_filter_ev where tenant = 7 $$) as endpoints,
+  max(ts) filter (where status = 'ok'), count(*)
+from minmax_filter_ev where tenant = 7;
+-- the division is protected by the FILTER
+select minmax_filter_endpoints($$
+  select max(100 / d) filter (where d <> 0)
+  from minmax_filter_ev where tenant = 7 $$) as endpoints,
+  max(100 / d) filter (where d <> 0)
+from minmax_filter_ev where tenant = 7;
+-- volatile FILTER or WHERE
+select minmax_filter_endpoints($$
+  select max(ts) filter (where random() < 2)
+  from minmax_filter_ev where tenant = 7 $$) as filter_endpoints,
+  minmax_filter_endpoints($$
+  select max(ts) filter (where status = 'ok')
+  from minmax_filter_ev where tenant = 7 and random() < 2 $$) as where_endpoints;
+-- non-simple filter, correlated input
+select minmax_filter_endpoints($$
+  select max(ts) filter (where status = 'ok' or status = 'fail')
+  from minmax_filter_ev where tenant = 7 $$) as or_endpoints,
+  minmax_filter_endpoints($$
+  select (select max(ts) filter (where status = 'ok')
+          from minmax_filter_ev where tenant = s.t)
+  from (values (7), (8)) s(t) $$) as correlated_endpoints;
+select s.t, (select max(ts) filter (where status = 'ok')
+             from minmax_filter_ev where tenant = s.t)
+from (values (7), (8), (99)) s(t) order by 1;
+select s.st, (select max(ts) filter (where status = s.st)
+              from minmax_filter_ev where tenant = 7)
+from (values ('ok'), ('fail')) s(st) order by 1;
+-- grouping is not handled
+select tenant, max(ts) filter (where status = 'ok'),
+       max(ts) filter (where status = 'fail')
+from minmax_filter_ev group by tenant order by 1;
+
+-- partial indexes that imply the filters; drop both ordinary indexes so that
+-- only the partial ones can supply the order
+drop index minmax_filter_ev_sts;
+drop index minmax_filter_ev_ts;
+create index minmax_filter_ev_ok on minmax_filter_ev (tenant, ts desc nulls first)
+  where status = 'ok';
+create index minmax_filter_ev_fail on minmax_filter_ev (tenant, ts desc nulls first)
+  where status = 'fail';
+vacuum analyze minmax_filter_ev;
+explain (costs off)
+select max(ts) filter (where status = 'ok'), max(ts) filter (where status = 'fail')
+from minmax_filter_ev where tenant = 7;
+select max(ts) filter (where status = 'ok'), max(ts) filter (where status = 'fail')
+from minmax_filter_ev where tenant = 7;
+
+drop table minmax_filter_ev;
+drop function minmax_filter_endpoints(text);
+
 -- check for correct detection of nested-aggregate errors
 select max(min(unique1)) from tenk1;
 select (select max(min(unique1)) from int8_tbl) from tenk1;

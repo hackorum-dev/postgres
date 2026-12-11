@@ -3488,6 +3488,13 @@ typedef struct MinMaxAggInfo
 	Expr	   *target;
 
 	/*
+	 * the aggregate's FILTER expression as it appears in the parent query
+	 * (not a copy that has been adjusted for the subquery), or NULL if none.
+	 * Together with aggfnoid and target, this identifies the result Param.
+	 */
+	Expr	   *filter;
+
+	/*
 	 * modified "root" for planning the subquery; not printed, too large, not
 	 * interesting enough
 	 */
