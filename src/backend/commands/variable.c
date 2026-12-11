@@ -1068,6 +1068,22 @@ check_canonical_path(char **newval, void **extra, GucSource source)
 	return true;
 }
 
+/*
+ * GUC check_hook for log_directory
+ */
+bool
+check_log_directory(char **newval, void **extra, GucSource source)
+{
+	/* An empty log_directory has proven to be problematic, so disallow it */
+	if (*newval && (*newval)[0] == '\0')
+	{
+		GUC_check_errmsg("%s cannot be empty", "log_directory");
+		return false;
+	}
+
+	return check_canonical_path(newval, extra, source);
+}
+
 
 /*
  * MISCELLANEOUS
