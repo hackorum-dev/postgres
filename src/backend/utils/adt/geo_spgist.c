@@ -125,6 +125,15 @@ typedef struct
  * This function accepts BOXes as input.  They are not casted to
  * RangeBoxes, yet.  All 4 bits are set by comparing a corner of the box.
  * This makes 16 quadrants in total.
+ *
+ * A clear bit for an upper corner makes nextRectBox() cap that coordinate
+ * at the centroid's, and the KNN bound in pointToRectBoxDistance() relies
+ * on the cap.  A NaN compares false with everything, so it would clear the
+ * bit, and the cap would then hide the finite vertices of a polygon whose
+ * bounding box has the NaN.  Test for "not at most" instead, which sets the
+ * bit and only bounds that coordinate from below.  Without a NaN this is
+ * the same test.  A set bit for a lower corner bounds that coordinate from
+ * below for the KNN bound, so the lower corners keep the plain comparison.
  */
 static uint8
 getQuadrant(BOX *centroid, BOX *inBox)
@@ -134,13 +143,13 @@ getQuadrant(BOX *centroid, BOX *inBox)
 	if (inBox->low.x > centroid->low.x)
 		quadrant |= 0x8;
 
-	if (inBox->high.x > centroid->high.x)
+	if (!(inBox->high.x <= centroid->high.x))
 		quadrant |= 0x4;
 
 	if (inBox->low.y > centroid->low.y)
 		quadrant |= 0x2;
 
-	if (inBox->high.y > centroid->high.y)
+	if (!(inBox->high.y <= centroid->high.y))
 		quadrant |= 0x1;
 
 	return quadrant;
@@ -208,22 +217,35 @@ nextRectBox(RectBox *rect_box, RangeBox *centroid, uint8 quadrant)
 
 	memcpy(next_rect_box, rect_box, sizeof(RectBox));
 
-	if (quadrant & 0x8)
+	/*
+	 * A NaN in the centroid separates nothing, so it can't bound the boxes
+	 * below: with it as a bound, the searches would skip children that hold
+	 * matching boxes.
+	 */
+	if (isnan(centroid->left.low))
+		 /* no bound */ ;
+	else if (quadrant & 0x8)
 		next_rect_box->range_box_x.left.low = centroid->left.low;
 	else
 		next_rect_box->range_box_x.left.high = centroid->left.low;
 
-	if (quadrant & 0x4)
+	if (isnan(centroid->left.high))
+		 /* no bound */ ;
+	else if (quadrant & 0x4)
 		next_rect_box->range_box_x.right.low = centroid->left.high;
 	else
 		next_rect_box->range_box_x.right.high = centroid->left.high;
 
-	if (quadrant & 0x2)
+	if (isnan(centroid->right.low))
+		 /* no bound */ ;
+	else if (quadrant & 0x2)
 		next_rect_box->range_box_y.left.low = centroid->right.low;
 	else
 		next_rect_box->range_box_y.left.high = centroid->right.low;
 
-	if (quadrant & 0x1)
+	if (isnan(centroid->right.high))
+		 /* no bound */ ;
+	else if (quadrant & 0x1)
 		next_rect_box->range_box_y.right.low = centroid->right.high;
 	else
 		next_rect_box->range_box_y.right.high = centroid->right.high;

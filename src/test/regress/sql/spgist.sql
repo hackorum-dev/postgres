@@ -153,3 +153,73 @@ reset enable_seqscan;
 reset enable_bitmapscan;
 drop table spgist_nan_knn_tbl;
 drop table spgist_nan_poly_tbl;
+
+-- KNN over keys whose upper corner has a NaN, below inner nodes
+create table spgist_nan_upper_tbl (b box, p polygon);
+insert into spgist_nan_upper_tbl
+  select b, polygon(b)
+  from (select box(point(i, j), point(i + 1, j + 1)) as b
+        from generate_series(0, 44) i, generate_series(0, 44) j) s;
+insert into spgist_nan_upper_tbl
+  select box(point(g, g), point(g + 1, 'NaN')),
+         format('((%s,%s),(%s,NaN),(%s,%s))', g, g, g + 1, g + 1, g + 1)::polygon
+  from generate_series(1, 2000) i, lateral (select i % 45 as g) s;
+insert into spgist_nan_upper_tbl
+  select box(point(g, g), point('NaN', g + 1)),
+         format('((%s,%s),(NaN,%s),(%s,%s))', g, g, g + 1, g + 1, g + 1)::polygon
+  from generate_series(1, 2000) i, lateral (select i % 45 as g) s;
+create index spgist_nan_upper_tbl_b on spgist_nan_upper_tbl using spgist (b);
+create index spgist_nan_upper_tbl_p on spgist_nan_upper_tbl using spgist (p);
+set enable_seqscan = off;
+set enable_bitmapscan = off;
+-- rows that the index returns after a farther row: none
+select q, count(*) filter (where d < prev) as out_of_order, count(*)
+  from (values ('(99,99)'), ('(22.5,22.5)'), ('(99,-50)')) v(q),
+  lateral (select d, lag(d) over (order by n) as prev
+           from (select row_number() over () as n, d
+                 from (select b <-> q::point as d from spgist_nan_upper_tbl
+                       order by b <-> q::point) s1) s2) s3
+  group by q order by q;
+select q, count(*) filter (where d < prev) as out_of_order, count(*)
+  from (values ('(99,99)'), ('(22.5,22.5)'), ('(99,-50)')) v(q),
+  lateral (select d, lag(d) over (order by n) as prev
+           from (select row_number() over () as n, d
+                 from (select p <-> q::point as d from spgist_nan_upper_tbl
+                       order by p <-> q::point) s1) s2) s3
+  group by q order by q;
+reset enable_seqscan;
+reset enable_bitmapscan;
+drop table spgist_nan_upper_tbl;
+
+-- Searches where most keys have a NaN, so that the centroids have it too.
+-- The index has to find the same rows as a sequential scan.
+create table spgist_nan_centroid_tbl (b box);
+insert into spgist_nan_centroid_tbl
+  select case when i % 3 = 0 then box(point(x, y), point(x + 1, y + 1))
+              else box(point(x, y), point('NaN', 'NaN')) end
+  from generate_series(1, 3000) i,
+       lateral (select i % 50 as x, i % 47 as y) s;
+create index spgist_nan_centroid_idx on spgist_nan_centroid_tbl using spgist (b);
+set enable_indexscan = off;
+set enable_bitmapscan = off;
+set enable_indexonlyscan = off;
+select count(*) filter (where b << box '(20,20),(30,30)') as l,
+       count(*) filter (where b >> box '(20,20),(30,30)') as r,
+       count(*) filter (where b <<| box '(20,20),(30,30)') as below,
+       count(*) filter (where b |>> box '(20,20),(30,30)') as above,
+       count(*) filter (where b && box '(20,20),(30,30)') as over,
+       count(*) filter (where b <@ box '(20,20),(30,30)') as within
+  from spgist_nan_centroid_tbl;
+reset enable_indexscan;
+reset enable_bitmapscan;
+reset enable_indexonlyscan;
+set enable_seqscan = off;
+select (select count(*) from spgist_nan_centroid_tbl where b << q) as l,
+       (select count(*) from spgist_nan_centroid_tbl where b >> q) as r,
+       (select count(*) from spgist_nan_centroid_tbl where b <<| q) as below,
+       (select count(*) from spgist_nan_centroid_tbl where b |>> q) as above,
+       (select count(*) from spgist_nan_centroid_tbl where b && q) as over,
+       (select count(*) from spgist_nan_centroid_tbl where b <@ q) as within
+  from (values (box '(20,20),(30,30)')) v(q);
+reset enable_seqscan;
+drop table spgist_nan_centroid_tbl;
