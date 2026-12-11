@@ -1692,7 +1692,7 @@
   flags => 'GUC_SUPERUSER_ONLY',
   variable => 'Log_directory',
   boot_val => '"log"',
-  check_hook => 'check_canonical_path',
+  check_hook => 'check_log_directory',
 },
 
 { name => 'log_disconnections', type => 'bool', context => 'PGC_SU_BACKEND', group => 'LOGGING_WHAT',
