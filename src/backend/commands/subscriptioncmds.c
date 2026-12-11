@@ -1196,6 +1196,7 @@ AlterSubscription_refresh(Subscription *sub, bool copy_data,
 	int			off;
 	int			tbl_count = 0;
 	int			seq_count = 0;
+	bool		init_seq_removed = false;
 	Relation	rel = NULL;
 	typedef struct SubRemoveRels
 	{
@@ -1403,6 +1404,9 @@ AlterSubscription_refresh(Subscription *sub, bool copy_data,
 			if (!bsearch(&relid, pubrel_local_oids,
 						 list_length(pubrels), sizeof(Oid), oid_cmp))
 			{
+				char		state;
+				XLogRecPtr	statelsn;
+
 				/*
 				 * This locking ensures that the state of rels won't change
 				 * till we are done with this refresh operation.
@@ -1410,14 +1414,18 @@ AlterSubscription_refresh(Subscription *sub, bool copy_data,
 				if (!rel)
 					rel = table_open(SubscriptionRelRelationId, AccessExclusiveLock);
 
+				/* Last known sequence state. */
+				state = GetSubscriptionRelState(sub->oid, relid, &statelsn);
+
 				RemoveSubscriptionRel(sub->oid, relid);
 
 				/*
-				 * A sequence sync worker may already be running with this
-				 * sequence in its to-do list. It does not have to be stopped.
-				 * It notices that the sequence is no longer part of the
-				 * subscription and skips it, see copy_sequence().
+				 * The sequence sync worker only has sequences in the INIT
+				 * state in its to-do list.
 				 */
+				if (state == SUBREL_STATE_INIT)
+					init_seq_removed = true;
+
 				ereport(DEBUG1,
 						errmsg_internal("sequence \"%s.%s\" removed from subscription \"%s\"",
 										get_namespace_name(get_rel_namespace(relid)),
@@ -1425,6 +1433,38 @@ AlterSubscription_refresh(Subscription *sub, bool copy_data,
 										sub->name));
 			}
 		}
+
+		/*
+		 * A sequence sync worker may have a removed sequence in its to-do
+		 * list, along with the value previously fetched from the publisher.
+		 * Only sequences in the INIT state are in the list, so a sequence
+		 * that was already READY does not matter.  If a later command adds
+		 * the sequence again, the worker could mistake the new entry for the
+		 * one it originally processed, apply the stale value, and mark the
+		 * new entry READY, thereby losing synchronization.  The worker cannot
+		 * tell the old entry from the new one, as both exist and are INIT.
+		 * Stop the worker to prevent this.  The apply worker will start a new
+		 * one if sequences still need synchronization.
+		 *
+		 * This is race-free.  We hold AccessExclusiveLock on the
+		 * subscription, and the worker takes the same lock in copy_sequence()
+		 * before it changes a sequence.  So the worker cannot apply a fetched
+		 * value before it is stopped.
+		 *
+		 * XXX: Another option that avoids stopping the worker is to record
+		 * the xmin and TID of the sequence's pg_subscription_rel row when
+		 * collecting sequences to synchronize, and compare them with the
+		 * current row in copy_sequence() after acquiring the subscription
+		 * lock. However, the same xmin and TID could theoretically recur
+		 * after transaction ID wraparound and TID reuse following VACUUM.
+		 * Since removing an unsynchronized sequence is rare, we keep the
+		 * implementation simple by stopping the worker for now, following
+		 * AlterSubscription_refresh_seq(). We can revisit this in the future
+		 * if needed.
+		 */
+		if (init_seq_removed)
+			logicalrep_worker_stop(WORKERTYPE_SEQUENCESYNC, sub->oid,
+								   InvalidOid);
 
 		/*
 		 * Drop the tablesync slots associated with removed tables. This has
