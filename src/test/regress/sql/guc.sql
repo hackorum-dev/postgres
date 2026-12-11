@@ -242,6 +242,12 @@ reset search_path;
 ALTER SYSTEM SET log_directory = '';
 
 --
+-- Test validation of log_filename
+--
+
+ALTER SYSTEM SET log_filename = '';
+
+--
 -- Test parsing of log_min_messages
 --
 
