@@ -1736,6 +1736,7 @@
   flags => 'GUC_SUPERUSER_ONLY',
   variable => 'Log_filename',
   boot_val => '"postgresql-%Y-%m-%d_%H%M%S.log"',
+  check_hook => 'check_log_filename',
 },
 
 { name => 'log_hostname', type => 'bool', context => 'PGC_SIGHUP', group => 'LOGGING_WHAT',

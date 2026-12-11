@@ -7273,6 +7273,7 @@ local0.*    /var/log/postgresql
         Note that the system's <function>strftime</function> is not used
         directly, so platform-specific (nonstandard) extensions do not work.
         The default is <literal>postgresql-%Y-%m-%d_%H%M%S.log</literal>.
+        This value cannot be empty.
        </para>
        <para>
         If you specify a file name without escapes, you should plan to

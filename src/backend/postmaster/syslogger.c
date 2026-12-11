@@ -179,6 +179,19 @@ check_log_directory(char **newval, void **extra, GucSource source)
 }
 
 /*
+ * GUC check_hook for log_filename
+ */
+bool
+check_log_filename(char **newval, void **extra, GucSource source)
+{
+	/* An empty log_filename has proven to be problematic, so disallow it */
+	if (*newval && (*newval)[0] == '\0')
+		return false;
+
+	return true;
+}
+
+/*
  * Main entry point for syslogger process
  * argc/argv parameters are valid only in EXEC_BACKEND case.
  */
