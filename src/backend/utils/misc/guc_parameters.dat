@@ -2054,7 +2054,7 @@
   max => 'MAX_BACKENDS',
 },
 
-{ name => 'max_notify_queue_pages', type => 'int', context => 'PGC_POSTMASTER', group => 'RESOURCES_DISK',
+{ name => 'max_notify_queue_pages', type => 'int', context => 'PGC_SIGHUP', group => 'RESOURCES_DISK',
   short_desc => 'Sets the maximum number of allocated pages for NOTIFY / LISTEN queue.',
   variable => 'max_notify_queue_pages',
   boot_val => '1048576',
