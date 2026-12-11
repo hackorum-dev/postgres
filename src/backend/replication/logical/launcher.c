@@ -875,13 +875,13 @@ logicalrep_launcher_onexit(int code, Datum arg)
 
 /*
  * Reset the last_seqsync_start_time of the sequencesync worker in the
- * subscription's apply worker.
+ * apply worker of the given subscription.
  *
  * Note that this value is not stored in the sequencesync worker, because that
- * has finished already and is about to exit.
+ * has finished already and is about to exit, or has been stopped on purpose.
  */
 void
-logicalrep_reset_seqsync_start_time(void)
+logicalrep_reset_seqsync_start_time(Oid subid)
 {
 	LogicalRepWorker *worker;
 
@@ -891,9 +891,7 @@ logicalrep_reset_seqsync_start_time(void)
 	 */
 	LWLockAcquire(LogicalRepWorkerLock, LW_SHARED);
 
-	worker = logicalrep_worker_find(WORKERTYPE_APPLY,
-									MyLogicalRepWorker->subid, InvalidOid,
-									true);
+	worker = logicalrep_worker_find(WORKERTYPE_APPLY, subid, InvalidOid, true);
 	if (worker)
 		worker->last_seqsync_start_time = 0;
 
