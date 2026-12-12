@@ -3615,15 +3615,16 @@ ProcessInterrupts(void)
 			lock_timeout_occurred = false;	/* report stmt timeout */
 
 		/*
-		 * If we must process an interrupt, either a cancel request or a
-		 * timeout, but we're in the state of reading a command from the
-		 * client, that means we were too slow to process that interrupt.
-		 * There's nothing we can do about that query now, and canceling the
-		 * next one would be a mistake; sending an extra error message would
-		 * accomplish nothing.  Do nothing in that case.  Otherwise, throw an
-		 * appropriate error.
+		 * While reading a command, ignore a user's cancel request, as there's
+		 * no query to cancel, and a lock timeout, as it can only be left over
+		 * from a lock granted just as it fired.  A statement timeout can fire
+		 * between the messages of an extended protocol statement though, and
+		 * stale ones were already discarded by discard_statement_timeouts().
 		 */
-		if (!DoingCommandRead)
+		if (DoingCommandRead)
+			lock_timeout_occurred = false;
+
+		if (!DoingCommandRead || stmt_timeout_occurred)
 		{
 			LockErrorCleanup();
 
