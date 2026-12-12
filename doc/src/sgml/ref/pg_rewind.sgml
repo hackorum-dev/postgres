@@ -195,7 +195,8 @@ PostgreSQL documentation
        <para>
         Specifies the file system path to the data directory of the source
         server to synchronize the target with. This option requires the
-        source server to be cleanly shut down.
+        source server to be cleanly shut down.  If it was shut down during
+        recovery, it must have reached a consistent state first.
        </para>
       </listitem>
      </varlistentry>
