@@ -1408,11 +1408,17 @@ JoinCostWorkspace
 JoinDomain
 JoinExpr
 JoinHashEntry
+JoinMCVFilter
 JoinPath
 JoinPathExtraData
+JoinSampleColumn
+JoinStatRel
 JoinState
 JoinTreeItem
 JoinType
+JoinValueGroup
+JoinValueTable_hash
+JoinValueTable_iterator
 JsObject
 JsValue
 JsonAggConstructor
