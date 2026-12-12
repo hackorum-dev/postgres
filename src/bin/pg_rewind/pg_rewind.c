@@ -911,6 +911,24 @@ sanityChecks(void)
 		ControlFile_source.state != DB_SHUTDOWNED &&
 		ControlFile_source.state != DB_SHUTDOWNED_IN_RECOVERY)
 		pg_fatal("source data directory must be shut down cleanly");
+
+	/*
+	 * A source shut down in recovery must have reached a consistent state
+	 * first.  Before that, its data files can be newer than anything its
+	 * control file records, so we could not tell how far the target needs to
+	 * replay.  This is the case when it was stopped during crash recovery or
+	 * before reaching the end of a base backup.
+	 */
+	if (datadir_source &&
+		ControlFile_source.state == DB_SHUTDOWNED_IN_RECOVERY &&
+		(!XLogRecPtrIsValid(ControlFile_source.minRecoveryPoint) ||
+		 XLogRecPtrIsValid(ControlFile_source.backupStartPoint) ||
+		 ControlFile_source.backupEndRequired))
+	{
+		pg_log_error("source data directory was shut down before reaching a consistent state");
+		pg_log_error_hint("Start the source server, let it reach a consistent state, and shut it down cleanly.");
+		exit(1);
+	}
 }
 
 /*
