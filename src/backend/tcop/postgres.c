@@ -3189,6 +3189,15 @@ StatementCancelHandler(SIGNAL_ARGS)
 	 */
 	if (!proc_exit_inprogress)
 	{
+		/*
+		 * The statement and lock timeout handlers send SIGINT to ourselves,
+		 * right after setting their indicator.  Don't count those as user
+		 * cancels.  The sender is unknown (0) without SA_SIGINFO.
+		 */
+		if ((pg_siginfo->pid != 0 && pg_siginfo->pid != MyProcPid) ||
+			!(get_timeout_indicator(STATEMENT_TIMEOUT, false) ||
+			  get_timeout_indicator(LOCK_TIMEOUT, false)))
+			UserCancelPending = true;
 		InterruptPending = true;
 		QueryCancelPending = true;
 	}
@@ -3606,8 +3615,17 @@ ProcessInterrupts(void)
 	{
 		bool		lock_timeout_occurred;
 		bool		stmt_timeout_occurred;
+		bool		user_cancel_occurred;
 
 		QueryCancelPending = false;
+
+		/*
+		 * Only reset UserCancelPending if it was set, so that we can't lose
+		 * the flag of a user cancel that arrives right after reading it.
+		 */
+		user_cancel_occurred = UserCancelPending;
+		if (user_cancel_occurred)
+			UserCancelPending = false;
 
 		/*
 		 * If LOCK_TIMEOUT and STATEMENT_TIMEOUT indicators are both set, we
@@ -3632,11 +3650,15 @@ ProcessInterrupts(void)
 		 * from a lock granted just as it fired.  A statement timeout can fire
 		 * between the messages of an extended protocol statement though, and
 		 * stale ones were already discarded by discard_statement_timeouts().
+		 * A cancel with neither a user cancel nor a timeout indicator is
+		 * stale too, so ignore it.
 		 */
 		if (DoingCommandRead)
 			lock_timeout_occurred = false;
 
-		if (!DoingCommandRead || stmt_timeout_occurred)
+		if (lock_timeout_occurred || stmt_timeout_occurred ||
+			(!DoingCommandRead &&
+			 (user_cancel_occurred || AmAutoVacuumWorkerProcess())))
 		{
 			LockErrorCleanup();
 
@@ -4624,6 +4646,7 @@ PostgresMain(const char *dbname, const char *username)
 		 */
 		disable_all_timeouts(false);	/* do first to avoid race condition */
 		QueryCancelPending = false;
+		UserCancelPending = false;
 		idle_in_transaction_timeout_enabled = false;
 		idle_session_timeout_enabled = false;
 
@@ -5450,9 +5473,9 @@ disable_statement_timeout(void)
  * If the statement timeout has already fired, but the statement completed
  * without reaching a CHECK_FOR_INTERRUPTS() afterwards, the query cancel
  * request sent by the timeout is still pending.  Discard it, as otherwise it
- * would cancel whatever we do next.  This also discards a cancel request from
- * the user that arrived at about the same time, since we can't tell them
- * apart, but that seems acceptable: the statement has completed anyway.
+ * would cancel whatever we do next.  A cancel request from a user is kept
+ * though, e.g. so that it still cancels the remaining statements of a
+ * multi-statement query string.
  */
 static void
 discard_statement_timeouts(void)
@@ -5471,6 +5494,14 @@ discard_statement_timeouts(void)
 	lock_timeout_occurred = get_timeout_indicator(LOCK_TIMEOUT, true);
 	stmt_timeout_occurred = get_timeout_indicator(STATEMENT_TIMEOUT, true);
 
-	if (lock_timeout_occurred || stmt_timeout_occurred)
+	/*
+	 * The recheck catches a user cancel arriving in between, since
+	 * StatementCancelHandler() sets UserCancelPending first.
+	 */
+	if ((lock_timeout_occurred || stmt_timeout_occurred) && !UserCancelPending)
+	{
 		QueryCancelPending = false;
+		if (UserCancelPending)
+			QueryCancelPending = true;
+	}
 }

@@ -31,6 +31,9 @@ ProtocolVersion FrontendProtocol;
 
 volatile sig_atomic_t InterruptPending = false;
 volatile sig_atomic_t QueryCancelPending = false;
+
+/* set along with QueryCancelPending, unless it's a timeout's cancel */
+volatile sig_atomic_t UserCancelPending = false;
 volatile sig_atomic_t ProcDiePending = false;
 volatile sig_atomic_t CheckClientConnectionPending = false;
 volatile sig_atomic_t ClientConnectionLost = false;
