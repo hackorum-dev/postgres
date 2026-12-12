@@ -4182,6 +4182,70 @@ run_target('cpluspluscheck',
 
 
 ###############################################################
+# clang-tidy
+###############################################################
+
+# Meson generates its own clang-tidy target when .clang-tidy exists, but it
+# doesn't build generated files first, and older meson versions check every
+# file known to git.  A target with the same name replaces meson's.
+clang_tidy = find_program('clang-tidy', required: false, native: true)
+run_clang_tidy = find_program('run-clang-tidy', 'run-clang-tidy.py',
+  required: false, native: true)
+clang_apply = find_program('clang-apply-replacements', required: false, native: true)
+
+if clang_tidy.found() and run_clang_tidy.found()
+  # Check the source files that are part of the build, except for generated
+  # ones and norm_test.c, which needs downloaded Unicode data.
+  clang_tidy_cmd = [run_clang_tidy,
+    '-clang-tidy-binary', clang_tidy,
+    '-config-file', meson.project_source_root() / '.clang-tidy',
+    '-p', meson.project_build_root(),
+    '-quiet',
+  ]
+
+  clang_tidy_files = '^(?!@0@/)@1@/(?!src/common/unicode/norm_test[.]c$)'.format(
+    meson.project_build_root(), meson.project_source_root())
+
+  # The compile commands may come from another compiler, so they can have
+  # warning options clang doesn't know, and lack the suppressions added
+  # above for clang.
+  if cc.get_id() != 'clang'
+    clang_tidy_cmd += '-extra-arg=-Wno-unknown-warning-option'
+    foreach w : negative_warning_flags
+      clang_tidy_cmd += '-extra-arg=-Wno-' + w
+    endforeach
+  endif
+
+  generated_sources_stamp = custom_target('generated-sources-stamp',
+    output: 'generated-sources-stamp',
+    input: generated_sources,
+    command: stamp_cmd,
+  )
+
+  clang_tidy_depends = [
+    generated_headers_stamp,
+    generated_backend_headers_stamp,
+    generated_sources_stamp,
+  ]
+
+  run_target('clang-tidy',
+    command: clang_tidy_cmd + [clang_tidy_files],
+    depends: clang_tidy_depends,
+  )
+
+  if clang_apply.found()
+    run_target('clang-tidy-fix',
+      command: clang_tidy_cmd + ['-fix',
+        '-clang-apply-replacements-binary', clang_apply,
+        clang_tidy_files],
+      depends: clang_tidy_depends,
+    )
+  endif
+endif
+
+
+
+###############################################################
 # Pseudo targets
 ###############################################################
 
