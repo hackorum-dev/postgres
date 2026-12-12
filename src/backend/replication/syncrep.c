@@ -339,6 +339,7 @@ SyncRepWaitForLSN(XLogRecPtr lsn, bool commit)
 			bool		stmt_timeout_occurred;
 
 			QueryCancelPending = false;
+			UserCancelPending = false;
 			lock_timeout_occurred = get_timeout_indicator(LOCK_TIMEOUT, true);
 			stmt_timeout_occurred = get_timeout_indicator(STATEMENT_TIMEOUT, true);
 

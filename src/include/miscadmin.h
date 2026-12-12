@@ -89,6 +89,7 @@
 /* these are marked volatile because they are set by signal handlers: */
 extern PGDLLIMPORT volatile sig_atomic_t InterruptPending;
 extern PGDLLIMPORT volatile sig_atomic_t QueryCancelPending;
+extern PGDLLIMPORT volatile sig_atomic_t UserCancelPending;
 extern PGDLLIMPORT volatile sig_atomic_t ProcDiePending;
 extern PGDLLIMPORT volatile int ProcDieSenderPid;
 extern PGDLLIMPORT volatile int ProcDieSenderUid;
