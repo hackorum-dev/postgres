@@ -1908,6 +1908,8 @@ ProcLockWakeup(LockMethod lockMethodTable, LOCK *lock)
 			 * later checks.
 			 */
 			aheadRequests |= LOCKBIT_ON(lockmode);
+			if (lockmode == AccessExclusiveLock)
+				break;
 		}
 	}
 }
