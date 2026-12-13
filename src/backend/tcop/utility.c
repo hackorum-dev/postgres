@@ -861,7 +861,8 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 			break;
 
 		case T_RepackStmt:
-			ExecRepack(pstate, (RepackStmt *) parsetree, isTopLevel);
+			ExecRepack(pstate, (RepackStmt *) parsetree, isTopLevel,
+					   isAtomicContext);
 			break;
 
 		case T_ExplainStmt:
