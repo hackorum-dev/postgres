@@ -69,3 +69,32 @@ regress_um_r1|{user=altered}
 regress_um_r2|{user=new2}   
 (2 rows)
 
+
+starting permutation: s1_begin s1_alter_srv s2_dropsrv s1_dropum_pub s1_commit
+step s1_begin: BEGIN;
+step s1_alter_srv: ALTER SERVER srv_um1 VERSION '2.0';
+step s2_dropsrv: DROP SERVER srv_um1 CASCADE; <waiting ...>
+s1: NOTICE:  user mapping for "public" does not exist for server "srv_um1", skipping
+step s1_dropum_pub: DROP USER MAPPING IF EXISTS FOR PUBLIC SERVER srv_um1;
+step s1_commit: COMMIT;
+s2: NOTICE:  drop cascades to user mapping for regress_um_r1 on server srv_um1
+step s2_dropsrv: <... completed>
+
+starting permutation: s1_begin s1_owner s2_dropsrv s1_dropum_pub s1_commit
+step s1_begin: BEGIN;
+step s1_owner: ALTER SERVER srv_um1 OWNER TO regress_um_r1;
+step s2_dropsrv: DROP SERVER srv_um1 CASCADE; <waiting ...>
+s1: NOTICE:  user mapping for "public" does not exist for server "srv_um1", skipping
+step s1_dropum_pub: DROP USER MAPPING IF EXISTS FOR PUBLIC SERVER srv_um1;
+step s1_commit: COMMIT;
+s2: NOTICE:  drop cascades to user mapping for regress_um_r1 on server srv_um1
+step s2_dropsrv: <... completed>
+
+starting permutation: s1_begin s1_reassign s2_dropsrv3 s1_dropum_pub3 s1_commit
+step s1_begin: BEGIN;
+step s1_reassign: REASSIGN OWNED BY regress_um_old TO regress_um_r1;
+step s2_dropsrv3: DROP SERVER srv_um3; <waiting ...>
+s1: NOTICE:  user mapping for "public" does not exist for server "srv_um3", skipping
+step s1_dropum_pub3: DROP USER MAPPING IF EXISTS FOR PUBLIC SERVER srv_um3;
+step s1_commit: COMMIT;
+step s2_dropsrv3: <... completed>
