@@ -52,6 +52,8 @@ static void import_error_callback(void *arg);
 static ForeignServer *GetForeignServerForCommand(const char *servername,
 												 LOCKMODE lockmode,
 												 bool missing_ok);
+static Oid	GetUserMappingOidForCommand(Oid useId, Oid serverid,
+										LOCKMODE lockmode);
 
 
 /*
@@ -972,6 +974,36 @@ GetForeignServerForCommand(const char *servername, LOCKMODE lockmode,
 }
 
 /*
+ * Look up the user mapping for a user and a server, and lock it.
+ *
+ * Returns InvalidOid if there is no such mapping.  If the mapping is dropped
+ * while we wait for the lock, look it up again, since it may have been
+ * replaced by a new one.
+ */
+static Oid
+GetUserMappingOidForCommand(Oid useId, Oid serverid, LOCKMODE lockmode)
+{
+	for (;;)
+	{
+		Oid			umId;
+
+		umId = GetSysCacheOid2(USERMAPPINGUSERSERVER, Anum_pg_user_mapping_oid,
+							   ObjectIdGetDatum(useId),
+							   ObjectIdGetDatum(serverid));
+		if (!OidIsValid(umId))
+			return InvalidOid;
+
+		LockDatabaseObject(UserMappingRelationId, umId, 0, lockmode);
+
+		if (SearchSysCacheExists1(USERMAPPINGOID, ObjectIdGetDatum(umId)))
+			return umId;
+
+		/* Dropped while we waited, so release the lock and try again */
+		UnlockDatabaseObject(UserMappingRelationId, umId, 0, lockmode);
+	}
+}
+
+/*
  * Create a foreign server
  */
 ObjectAddress
@@ -1405,9 +1437,9 @@ AlterUserMapping(AlterUserMappingStmt *stmt)
 	else
 		useId = get_rolespec_oid(stmt->user, false);
 
-	umId = GetSysCacheOid2(USERMAPPINGUSERSERVER, Anum_pg_user_mapping_oid,
-						   ObjectIdGetDatum(useId),
-						   ObjectIdGetDatum(srv->serverid));
+	/* Lock the mapping, so that a concurrent DROP waits for us. */
+	umId = GetUserMappingOidForCommand(useId, srv->serverid,
+									   ShareUpdateExclusiveLock);
 	if (!OidIsValid(umId))
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_OBJECT),
@@ -1526,9 +1558,12 @@ RemoveUserMapping(DropUserMappingStmt *stmt)
 		}
 	}
 
-	umId = GetSysCacheOid2(USERMAPPINGUSERSERVER, Anum_pg_user_mapping_oid,
-						   ObjectIdGetDatum(useId),
-						   ObjectIdGetDatum(srv->serverid));
+	/*
+	 * Lock the mapping before deleting it, so that a concurrent DROP or ALTER
+	 * of the same mapping is done before we look at it.
+	 */
+	umId = GetUserMappingOidForCommand(useId, srv->serverid,
+									   AccessExclusiveLock);
 
 	if (!OidIsValid(umId))
 	{
