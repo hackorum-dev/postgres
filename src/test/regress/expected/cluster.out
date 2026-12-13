@@ -857,6 +857,69 @@ DO $$ BEGIN EXECUTE 'REPACK (ANALYZE) clstr_tst'; END $$;
 ERROR:  REPACK (ANALYZE) cannot be executed from a function or procedure
 CONTEXT:  SQL statement "REPACK (ANALYZE) clstr_tst"
 PL/pgSQL function inline_code_block line 1 at EXECUTE
+-- REPACK (ANALYZE) is allowed in a top-level procedure.
+CREATE PROCEDURE repack_analyze_test()
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    EXECUTE 'REPACK (ANALYZE) clstr_tst';
+END
+$$;
+-- REPACK (ANALYZE) is not allowed inside an explicit transaction block.
+BEGIN;
+CALL repack_analyze_test();
+ERROR:  REPACK (ANALYZE) cannot run inside a transaction block
+CONTEXT:  SQL statement "REPACK (ANALYZE) clstr_tst"
+PL/pgSQL function repack_analyze_test() line 3 at EXECUTE
+ROLLBACK;
+-- REPACK (ANALYZE) is allowed in a nested procedure call.
+CREATE PROCEDURE repack_analyze_inner()
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    EXECUTE 'REPACK (ANALYZE) clstr_tst';
+END
+$$;
+CREATE PROCEDURE repack_analyze_outer()
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    CALL repack_analyze_inner();
+END
+$$;
+CALL repack_analyze_outer();
+-- REPACK (ANALYZE) is not allowed inside an exception block.
+CREATE PROCEDURE repack_analyze_exception()
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    BEGIN
+        EXECUTE 'REPACK (ANALYZE) clstr_tst';
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '%', SQLERRM;
+    END;
+END
+$$;
+CALL repack_analyze_exception();
+NOTICE:  REPACK (ANALYZE) cannot run inside a transaction block
+DROP PROCEDURE repack_analyze_exception();
+-- REPACK (ANALYZE) is not allowed in a function.
+CREATE FUNCTION repack_analyze_function_test()
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    EXECUTE 'REPACK (ANALYZE) clstr_tst';
+END
+$$;
+SELECT repack_analyze_function_test();
+ERROR:  REPACK (ANALYZE) cannot be executed from a function or procedure
+CONTEXT:  SQL statement "REPACK (ANALYZE) clstr_tst"
+PL/pgSQL function repack_analyze_function_test() line 3 at EXECUTE
+DROP FUNCTION repack_analyze_function_test();
+DROP PROCEDURE repack_analyze_outer();
+DROP PROCEDURE repack_analyze_inner();
+DROP PROCEDURE repack_analyze_test();
 REPACK (VERBOSE) clstr_tst (a);
 ERROR:  ANALYZE option must be specified when a column list is provided
 -- REPACK w/o argument performs no ordering, so we can only check which tables

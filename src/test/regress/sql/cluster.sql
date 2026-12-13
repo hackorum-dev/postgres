@@ -430,6 +430,75 @@ CLUSTER pg_database USING pg_database_oid_index;
 DO $$ BEGIN EXECUTE 'REPACK clstr_tst'; END $$;
 DO $$ BEGIN EXECUTE 'REPACK (ANALYZE) clstr_tst'; END $$;
 
+-- REPACK (ANALYZE) is allowed in a top-level procedure.
+CREATE PROCEDURE repack_analyze_test()
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    EXECUTE 'REPACK (ANALYZE) clstr_tst';
+END
+$$;
+
+-- REPACK (ANALYZE) is not allowed inside an explicit transaction block.
+BEGIN;
+CALL repack_analyze_test();
+ROLLBACK;
+
+-- REPACK (ANALYZE) is allowed in a nested procedure call.
+CREATE PROCEDURE repack_analyze_inner()
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    EXECUTE 'REPACK (ANALYZE) clstr_tst';
+END
+$$;
+
+CREATE PROCEDURE repack_analyze_outer()
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    CALL repack_analyze_inner();
+END
+$$;
+
+CALL repack_analyze_outer();
+
+-- REPACK (ANALYZE) is not allowed inside an exception block.
+CREATE PROCEDURE repack_analyze_exception()
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    BEGIN
+        EXECUTE 'REPACK (ANALYZE) clstr_tst';
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '%', SQLERRM;
+    END;
+END
+$$;
+
+CALL repack_analyze_exception();
+
+DROP PROCEDURE repack_analyze_exception();
+
+-- REPACK (ANALYZE) is not allowed in a function.
+CREATE FUNCTION repack_analyze_function_test()
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    EXECUTE 'REPACK (ANALYZE) clstr_tst';
+END
+$$;
+
+SELECT repack_analyze_function_test();
+
+DROP FUNCTION repack_analyze_function_test();
+
+DROP PROCEDURE repack_analyze_outer();
+DROP PROCEDURE repack_analyze_inner();
+
+DROP PROCEDURE repack_analyze_test();
+
 REPACK (VERBOSE) clstr_tst (a);
 
 -- REPACK w/o argument performs no ordering, so we can only check which tables
