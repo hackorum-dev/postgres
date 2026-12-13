@@ -38,7 +38,8 @@ typedef struct ClusterParams
 extern PGDLLIMPORT volatile sig_atomic_t RepackMessagePending;
 
 
-extern void ExecRepack(ParseState *pstate, RepackStmt *stmt, bool isTopLevel);
+extern void ExecRepack(ParseState *pstate, RepackStmt *stmt,
+					   bool isTopLevel, bool isAtomicContext);
 
 extern void cluster_rel(RepackCommand cmd, Relation OldHeap, Oid indexOid,
 						ClusterParams *params, bool isTopLevel);

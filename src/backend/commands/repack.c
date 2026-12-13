@@ -60,6 +60,7 @@
 #include "commands/tablecmds.h"
 #include "commands/vacuum.h"
 #include "executor/executor.h"
+#include "executor/spi.h"
 #include "libpq/pqformat.h"
 #include "libpq/pqmq.h"
 #include "miscadmin.h"
@@ -258,7 +259,8 @@ static const char *RepackCommandAsString(RepackCommand cmd);
  * looked up, and an ERROR will be thrown if no so-marked index is found.
  */
 void
-ExecRepack(ParseState *pstate, RepackStmt *stmt, bool isTopLevel)
+ExecRepack(ParseState *pstate, RepackStmt *stmt, bool isTopLevel,
+		   bool isAtomicContext)
 {
 	ClusterParams params = {0};
 	Relation	rel = NULL;
@@ -327,13 +329,15 @@ ExecRepack(ParseState *pstate, RepackStmt *stmt, bool isTopLevel)
 	else if ((params.options & CLUOPT_ANALYZE) != 0)
 	{
 		/*
-		 * With ANALYZE, process_single_relation() would commit the current
-		 * transaction and start a new one, which would break our state if
-		 * we're in a transaction block or PL-execution environment.  Reject
-		 * the option in that case.  It may be possible to remove this
-		 * restriction in the future.
+		 * ANALYZE requires a transaction boundary so that the stronger
+		 * lock acquired for repacking can be released before analyzing.
+		 * Reject execution in atomic contexts, where committing the
+		 * current transaction is not permitted.
 		 */
-		PreventInTransactionBlock(isTopLevel, "REPACK (ANALYZE)");
+		if (isAtomicContext)
+		{
+			PreventInTransactionBlock(isTopLevel, "REPACK (ANALYZE)");
+		}
 	}
 
 	/*
@@ -2655,18 +2659,25 @@ process_single_relation(RepackStmt *stmt, LOCKMODE lockmode, bool isTopLevel,
 		/*
 		 * Do an analyze, if requested.  We close the transaction and start a
 		 * new one, so that we don't hold the stronger lock for longer than
-		 * needed.
+		 * needed. In a non-atomic SPI context, use SPI_commit() so that SPI
+		 * can handle the transaction boundary and maintain its portal and
+		 * snapshot state.
 		 */
 		if (params->options & CLUOPT_ANALYZE)
 		{
 			VacuumParams vac_params = {0};
 
-			PopActiveSnapshot();
-			CommitTransactionCommand();
-
-			StartTransactionCommand();
+			if (isTopLevel)
+			{
+				PopActiveSnapshot();
+				CommitTransactionCommand();
+				StartTransactionCommand();
+			}
+			else
+			{
+				SPI_commit();
+			}
 			PushActiveSnapshot(GetTransactionSnapshot());
-
 			vac_params.options |= VACOPT_ANALYZE;
 			if (params->options & CLUOPT_VERBOSE)
 				vac_params.options |= VACOPT_VERBOSE;
