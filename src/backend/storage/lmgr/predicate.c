@@ -3412,6 +3412,26 @@ ReleasePredicateLocks(bool isCommit, bool isReadOnlySafe)
 	{
 		RWConflict	conflict =
 			dlist_container(RWConflictData, inLink, iter.cur);
+		SERIALIZABLEXACT *reader = conflict->sxactOut;
+
+		/*
+		 * A reader that committed after we prepared has a conflict out to a
+		 * transaction that committed first for SSI's purposes: a snapshot
+		 * taken between our becoming visible and its may see us and not it.
+		 * Its own commit kept the conflict rather than flag it, as we had not
+		 * committed then; releasing the conflict here must not lose it, so
+		 * flag the reader the way its outConflicts loop would have.
+		 */
+		if (isCommit
+			&& SxactIsCommitted(reader)
+			&& !SxactIsReadOnly(reader)
+			&& MySerializableXact->prepareSeqNo < reader->commitSeqNo)
+		{
+			if (!SxactHasConflictOut(reader)
+				|| MySerializableXact->prepareSeqNo < reader->SeqNo.earliestOutConflictCommit)
+				reader->SeqNo.earliestOutConflictCommit = MySerializableXact->prepareSeqNo;
+			reader->flags |= SXACT_FLAG_CONFLICT_OUT;
+		}
 
 		if (!isCommit
 			|| SxactIsCommitted(conflict->sxactOut)
