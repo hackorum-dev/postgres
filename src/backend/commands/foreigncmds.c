@@ -433,16 +433,20 @@ AlterForeignServerOwner(const char *name, Oid newOwnerId)
 	HeapTuple	tup;
 	Relation	rel;
 	ObjectAddress address;
+	ForeignServer *srv;
 	Form_pg_foreign_server form;
 
 	rel = table_open(ForeignServerRelationId, RowExclusiveLock);
 
-	tup = SearchSysCacheCopy1(FOREIGNSERVERNAME, CStringGetDatum(name));
+	/* Lock the server before updating it, as in AlterForeignServer. */
+	srv = GetForeignServerForCommand(name, ShareUpdateExclusiveLock, false);
+
+	tup = SearchSysCacheCopy1(FOREIGNSERVEROID,
+							  ObjectIdGetDatum(srv->serverid));
 
 	if (!HeapTupleIsValid(tup))
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_OBJECT),
-				 errmsg("server \"%s\" does not exist", name)));
+		elog(ERROR, "cache lookup failed for foreign server %u",
+			 srv->serverid);
 
 	form = (Form_pg_foreign_server) GETSTRUCT(tup);
 	servOid = form->oid;
@@ -468,6 +472,10 @@ AlterForeignServerOwner_oid(Oid srvId, Oid newOwnerId)
 	Relation	rel;
 
 	rel = table_open(ForeignServerRelationId, RowExclusiveLock);
+
+	/* Lock the server before updating it, as in AlterForeignServer. */
+	LockDatabaseObject(ForeignServerRelationId, srvId, 0,
+					   ShareUpdateExclusiveLock);
 
 	tup = SearchSysCacheCopy1(FOREIGNSERVEROID, ObjectIdGetDatum(srvId));
 
@@ -1116,17 +1124,28 @@ AlterForeignServer(AlterForeignServerStmt *stmt)
 	bool		repl_repl[Natts_pg_foreign_server];
 	Oid			srvId;
 	Form_pg_foreign_server srvForm;
+	ForeignServer *srv;
 	ObjectAddress address;
 
 	rel = table_open(ForeignServerRelationId, RowExclusiveLock);
 
-	tp = SearchSysCacheCopy1(FOREIGNSERVERNAME,
-							 CStringGetDatum(stmt->servername));
+	/*
+	 * Lock the server before updating it, so that a concurrent DROP SERVER
+	 * waits for our lock instead of for our row update.  Otherwise, we could
+	 * deadlock with it if we later lock the server again, for example in DROP
+	 * USER MAPPING.  ShareUpdateExclusiveLock is enough for that, and it does
+	 * not conflict with the AccessShareLock taken by commands that only use
+	 * the server.
+	 */
+	srv = GetForeignServerForCommand(stmt->servername,
+									 ShareUpdateExclusiveLock, false);
+
+	tp = SearchSysCacheCopy1(FOREIGNSERVEROID,
+							 ObjectIdGetDatum(srv->serverid));
 
 	if (!HeapTupleIsValid(tp))
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_OBJECT),
-				 errmsg("server \"%s\" does not exist", stmt->servername)));
+		elog(ERROR, "cache lookup failed for foreign server %u",
+			 srv->serverid);
 
 	srvForm = (Form_pg_foreign_server) GETSTRUCT(tp);
 	srvId = srvForm->oid;
