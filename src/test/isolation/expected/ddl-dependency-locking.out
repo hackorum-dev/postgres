@@ -126,7 +126,7 @@ step s2_drop_fdw_wrapper: DROP FOREIGN DATA WRAPPER fdw_wrapper RESTRICT;
 step s1_create_server_with_fdw_wrapper: CREATE SERVER srv_fdw_wrapper FOREIGN DATA WRAPPER fdw_wrapper; <waiting ...>
 step s2_commit: COMMIT;
 step s1_create_server_with_fdw_wrapper: <... completed>
-ERROR:  referenced foreign-data wrapper was concurrently dropped
+ERROR:  foreign-data wrapper "fdw_wrapper" does not exist
 
 starting permutation: s1_begin s1_alter_function_owner s2_drop_role s1_commit
 step s1_begin: BEGIN;

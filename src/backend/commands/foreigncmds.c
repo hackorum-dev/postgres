@@ -32,6 +32,7 @@
 #include "foreign/foreign.h"
 #include "miscadmin.h"
 #include "parser/parse_func.h"
+#include "storage/lmgr.h"
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -48,6 +49,9 @@ typedef struct
 
 /* Internal functions */
 static void import_error_callback(void *arg);
+static ForeignServer *GetForeignServerForCommand(const char *servername,
+												 LOCKMODE lockmode,
+												 bool missing_ok);
 
 
 /*
@@ -938,6 +942,28 @@ AlterForeignDataWrapper(ParseState *pstate, AlterFdwStmt *stmt)
 
 
 /*
+ * Look up a foreign server by name and lock it.
+ *
+ * The lock is held until the end of the transaction, unless the caller
+ * releases it, so the server cannot be dropped while we use it.  Returns NULL
+ * if missing_ok and there is no such server.
+ */
+static ForeignServer *
+GetForeignServerForCommand(const char *servername, LOCKMODE lockmode,
+						   bool missing_ok)
+{
+	ObjectAddress address;
+
+	address = get_object_address(OBJECT_FOREIGN_SERVER,
+								 (Node *) makeString(pstrdup(servername)),
+								 NULL, lockmode, missing_ok);
+	if (!OidIsValid(address.objectId))
+		return NULL;
+
+	return GetForeignServer(address.objectId);
+}
+
+/*
  * Create a foreign server
  */
 ObjectAddress
@@ -953,6 +979,7 @@ CreateForeignServer(CreateForeignServerStmt *stmt)
 	AclResult	aclresult;
 	ObjectAddress myself;
 	ObjectAddress referenced;
+	ObjectAddress fdwaddr;
 	ForeignDataWrapper *fdw;
 
 	rel = table_open(ForeignServerRelationId, RowExclusiveLock);
@@ -995,7 +1022,10 @@ CreateForeignServer(CreateForeignServerStmt *stmt)
 	 * Check that the FDW exists and that we have USAGE on it. Also get the
 	 * actual FDW for option validation etc.
 	 */
-	fdw = GetForeignDataWrapperByName(stmt->fdwname, false);
+	fdwaddr = get_object_address(OBJECT_FDW,
+								 (Node *) makeString(stmt->fdwname),
+								 NULL, AccessShareLock, false);
+	fdw = GetForeignDataWrapper(fdwaddr.objectId);
 
 	aclresult = object_aclcheck(ForeignDataWrapperRelationId, fdw->fdwid, ownerId, ACL_USAGE);
 	if (aclresult != ACLCHECK_OK)
@@ -1220,13 +1250,17 @@ CreateUserMapping(CreateUserMappingStmt *stmt)
 
 	rel = table_open(UserMappingRelationId, RowExclusiveLock);
 
+	/*
+	 * Check that the server exists, and lock it.  Do this before resolving
+	 * the role, since we might wait for the lock and the role could change
+	 * meanwhile.
+	 */
+	srv = GetForeignServerForCommand(stmt->servername, AccessShareLock, false);
+
 	if (role->roletype == ROLESPEC_PUBLIC)
 		useId = ACL_ID_PUBLIC;
 	else
 		useId = get_rolespec_oid(stmt->user, false);
-
-	/* Check that the server exists. */
-	srv = GetForeignServerByName(stmt->servername, false);
 
 	user_mapping_ddl_aclcheck(useId, srv->serverid, stmt->servername);
 
@@ -1344,12 +1378,13 @@ AlterUserMapping(AlterUserMappingStmt *stmt)
 
 	rel = table_open(UserMappingRelationId, RowExclusiveLock);
 
+	/* Lock the server before resolving the role, as in CreateUserMapping. */
+	srv = GetForeignServerForCommand(stmt->servername, AccessShareLock, false);
+
 	if (role->roletype == ROLESPEC_PUBLIC)
 		useId = ACL_ID_PUBLIC;
 	else
 		useId = get_rolespec_oid(stmt->user, false);
-
-	srv = GetForeignServerByName(stmt->servername, false);
 
 	umId = GetSysCacheOid2(USERMAPPINGUSERSERVER, Anum_pg_user_mapping_oid,
 						   ObjectIdGetDatum(useId),
@@ -1435,24 +1470,8 @@ RemoveUserMapping(DropUserMappingStmt *stmt)
 	ForeignServer *srv;
 	RoleSpec   *role = (RoleSpec *) stmt->user;
 
-	if (role->roletype == ROLESPEC_PUBLIC)
-		useId = ACL_ID_PUBLIC;
-	else
-	{
-		useId = get_rolespec_oid(stmt->user, stmt->missing_ok);
-		if (!OidIsValid(useId))
-		{
-			/*
-			 * IF EXISTS specified, role not found and not public. Notice this
-			 * and leave.
-			 */
-			elog(NOTICE, "role \"%s\" does not exist, skipping",
-				 role->rolename);
-			return InvalidOid;
-		}
-	}
-
-	srv = GetForeignServerByName(stmt->servername, true);
+	/* Lock the server before resolving the role, as in CreateUserMapping. */
+	srv = GetForeignServerForCommand(stmt->servername, AccessShareLock, true);
 
 	if (!srv)
 	{
@@ -1468,6 +1487,26 @@ RemoveUserMapping(DropUserMappingStmt *stmt)
 		return InvalidOid;
 	}
 
+	if (role->roletype == ROLESPEC_PUBLIC)
+		useId = ACL_ID_PUBLIC;
+	else
+	{
+		useId = get_rolespec_oid(stmt->user, stmt->missing_ok);
+		if (!OidIsValid(useId))
+		{
+			/*
+			 * IF EXISTS specified, role not found and not public. Notice this
+			 * and leave.  There is nothing to protect, so release the server
+			 * lock rather than blocking DDL on the server.
+			 */
+			elog(NOTICE, "role \"%s\" does not exist, skipping",
+				 role->rolename);
+			UnlockDatabaseObject(ForeignServerRelationId, srv->serverid, 0,
+								 AccessShareLock);
+			return InvalidOid;
+		}
+	}
+
 	umId = GetSysCacheOid2(USERMAPPINGUSERSERVER, Anum_pg_user_mapping_oid,
 						   ObjectIdGetDatum(useId),
 						   ObjectIdGetDatum(srv->serverid));
@@ -1480,10 +1519,12 @@ RemoveUserMapping(DropUserMappingStmt *stmt)
 					 errmsg("user mapping for \"%s\" does not exist for server \"%s\"",
 							MappingUserName(useId), stmt->servername)));
 
-		/* IF EXISTS specified, just note it */
+		/* IF EXISTS specified, just note it, and release the server lock */
 		ereport(NOTICE,
 				(errmsg("user mapping for \"%s\" does not exist for server \"%s\", skipping",
 						MappingUserName(useId), stmt->servername)));
+		UnlockDatabaseObject(ForeignServerRelationId, srv->serverid, 0,
+							 AccessShareLock);
 		return InvalidOid;
 	}
 
@@ -1538,7 +1579,8 @@ CreateForeignTable(CreateForeignTableStmt *stmt, Oid relid)
 	 * Check that the foreign server exists and that we have USAGE on it. Also
 	 * get the actual FDW for option validation etc.
 	 */
-	server = GetForeignServerByName(stmt->servername, false);
+	server = GetForeignServerForCommand(stmt->servername, AccessShareLock,
+										false);
 	aclresult = object_aclcheck(ForeignServerRelationId, server->serverid, ownerId, ACL_USAGE);
 	if (aclresult != ACLCHECK_OK)
 		aclcheck_error(aclresult, OBJECT_FOREIGN_SERVER, server->servername);
@@ -1597,7 +1639,8 @@ ImportForeignSchema(ImportForeignSchemaStmt *stmt)
 	ListCell   *lc;
 
 	/* Check that the foreign server exists and that we have USAGE on it */
-	server = GetForeignServerByName(stmt->server_name, false);
+	server = GetForeignServerForCommand(stmt->server_name, AccessShareLock,
+										false);
 	aclresult = object_aclcheck(ForeignServerRelationId, server->serverid, GetUserId(), ACL_USAGE);
 	if (aclresult != ACLCHECK_OK)
 		aclcheck_error(aclresult, OBJECT_FOREIGN_SERVER, server->servername);
