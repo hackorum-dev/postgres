@@ -837,10 +837,15 @@ CreateSubscription(ParseState *pstate, CreateSubscriptionStmt *stmt,
 	if (stmt->servername)
 	{
 		ForeignServer *server;
+		ObjectAddress srvaddr;
 
 		Assert(!stmt->conninfo);
 
-		server = GetForeignServerByName(stmt->servername, false);
+		/* Lock the server, so that it cannot be dropped concurrently. */
+		srvaddr = get_object_address(OBJECT_FOREIGN_SERVER,
+									 (Node *) makeString(stmt->servername),
+									 NULL, AccessShareLock, false);
+		server = GetForeignServer(srvaddr.objectId);
 		serverid = server->serverid;
 
 		/* check USAGE privileges on server */
@@ -2346,6 +2351,7 @@ AlterSubscription(ParseState *pstate, AlterSubscriptionStmt *stmt,
 		case ALTER_SUBSCRIPTION_SERVER:
 			{
 				ForeignServer *new_server;
+				ObjectAddress srvaddr;
 				ObjectAddress referenced;
 				AclResult	aclresult;
 
@@ -2369,7 +2375,10 @@ AlterSubscription(ParseState *pstate, AlterSubscriptionStmt *stmt,
 				 * Check that the subscription owner has USAGE privileges on
 				 * the server.
 				 */
-				new_server = GetForeignServerByName(stmt->servername, false);
+				srvaddr = get_object_address(OBJECT_FOREIGN_SERVER,
+											 (Node *) makeString(stmt->servername),
+											 NULL, AccessShareLock, false);
+				new_server = GetForeignServer(srvaddr.objectId);
 				aclresult = object_aclcheck(ForeignServerRelationId,
 											new_server->serverid,
 											form->subowner, ACL_USAGE);
