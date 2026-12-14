@@ -273,12 +273,26 @@ SELECT lastval();
 
 -- unlogged sequences
 -- (more tests in src/test/recovery/)
+\getenv libdir PG_LIBDIR
+\getenv dlsuffix PG_DLSUFFIX
+
+\set regresslib :libdir '/regress' :dlsuffix
+
+CREATE FUNCTION test_table_relation_size(regclass) RETURNS bigint
+    AS :'regresslib' LANGUAGE C STRICT;
+
+-- An unlogged sequence has a nonempty init fork and no FSM or VM.
 CREATE UNLOGGED SEQUENCE sequence_test_unlogged;
+SELECT test_table_relation_size('sequence_test_unlogged') =
+       pg_table_size('sequence_test_unlogged') AS size_ok;
 ALTER SEQUENCE sequence_test_unlogged SET LOGGED;
+SELECT test_table_relation_size('sequence_test_unlogged') =
+       pg_table_size('sequence_test_unlogged') AS size_ok;
 \d sequence_test_unlogged
 ALTER SEQUENCE sequence_test_unlogged SET UNLOGGED;
 \d sequence_test_unlogged
 DROP SEQUENCE sequence_test_unlogged;
+DROP FUNCTION test_table_relation_size(regclass);
 
 -- Test sequences in read-only transactions
 CREATE TEMPORARY SEQUENCE sequence_test_temp1;

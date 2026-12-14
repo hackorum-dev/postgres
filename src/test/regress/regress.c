@@ -21,6 +21,8 @@
 
 #include "access/detoast.h"
 #include "access/htup_details.h"
+#include "access/table.h"
+#include "access/tableam.h"
 #include "catalog/catalog.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_operator.h"
@@ -1391,6 +1393,22 @@ binary_coercible(PG_FUNCTION_ARGS)
 	Oid			targettype = PG_GETARG_OID(1);
 
 	PG_RETURN_BOOL(IsBinaryCoercible(srctype, targettype));
+}
+
+/* Return the overall size reported by the table AM. */
+PG_FUNCTION_INFO_V1(test_table_relation_size);
+Datum
+test_table_relation_size(PG_FUNCTION_ARGS)
+{
+	Relation	rel = table_open(PG_GETARG_OID(0), AccessShareLock);
+	uint64		size;
+
+	if (rel->rd_tableam == NULL)
+		elog(ERROR, "relation does not have a table access method");
+	size = table_relation_size(rel, InvalidForkNumber);
+	table_close(rel, AccessShareLock);
+
+	PG_RETURN_INT64(size);
 }
 
 /*
