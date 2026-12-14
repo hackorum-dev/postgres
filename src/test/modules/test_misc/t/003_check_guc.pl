@@ -1,8 +1,7 @@
 
 # Copyright (c) 2024-2026, PostgreSQL Global Development Group
 
-# Tests to cross-check the consistency of GUC parameters with
-# postgresql.conf.sample.
+# Tests for GUC configuration files and postgresql.conf.sample.
 
 use strict;
 use warnings FATAL => 'all';
@@ -131,5 +130,13 @@ foreach my $param (@lines_with_tabs)
 {
 	print("found tab in line $param in postgresql.conf.sample\n");
 }
+
+# Even an invalid value should be ignored if a later entry overrides it.
+$node->append_conf('postgresql.conf', "work_mem = invalid\nWORK_MEM = 8MB");
+is($node->safe_psql(
+		'postgres',
+		q{SELECT setting, applied, error IS NULL FROM pg_file_settings
+			WHERE lower(name) = 'work_mem' ORDER BY seqno DESC LIMIT 2}),
+	"8MB|t|t\ninvalid|f|t", 'configuration file overrides are case-insensitive');
 
 done_testing();

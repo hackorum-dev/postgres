@@ -414,7 +414,7 @@ ProcessConfigFileInternal(GucContext context, bool applySettings, int elevel)
 				for (ConfigVariable *pitem = head; pitem != item; pitem = pitem->next)
 				{
 					if (!pitem->ignore &&
-						strcmp(pitem->name, item->name) == 0)
+						guc_name_compare(pitem->name, item->name) == 0)
 						pitem->ignore = true;
 				}
 			}
