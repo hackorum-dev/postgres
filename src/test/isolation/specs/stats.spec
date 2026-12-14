@@ -102,6 +102,7 @@ step s1_table_delete_k1 { DELETE FROM test_stat_tab WHERE key = 'k1';}
 step s1_table_truncate { TRUNCATE test_stat_tab; }
 step s1_table_drop { DROP TABLE test_stat_tab; }
 step s1_trunc_insert_five { INSERT INTO test_stat_trunc SELECT generate_series(1, 5); }
+step s1_trunc_insert_one { INSERT INTO test_stat_trunc VALUES (1); }
 step s1_trunc_truncate { TRUNCATE test_stat_trunc; }
 
 step s1_table_stats {
@@ -640,6 +641,20 @@ permutation
   s2_rollback_prepared_a
   s1_ff s2_ff
   s1_table_stats
+
+# A prepared truncate reset precedes later transactions
+permutation
+  s1_trunc_insert_five
+  s1_ff
+  s1_begin
+  s1_trunc_truncate
+  s1_prepare_a
+  s2_commit_prepared_a
+  s1_trunc_insert_one
+  s1_ff
+  s2_ff
+  s1_trunc_live_tuples
+  s1_trunc_ins_since_vacuum
 
 
 ### 2PC: rolled back drop maintains live / dead counters

@@ -41,9 +41,22 @@ typedef struct TwoPhasePgStatRecord
 	bool		truncdropped;	/* was the relation truncated/dropped? */
 } TwoPhasePgStatRecord;
 
+/*
+ * Extended 2PC state for the pending live/dead tuple deltas. Keep the
+ * existing record as the prefix so that prepared transactions created by an
+ * older binary remain readable after a minor-version update.
+ */
+typedef struct TwoPhasePgStatRecordV2
+{
+	TwoPhasePgStatRecord base;
+	PgStat_Counter delta_live_tuples;
+	PgStat_Counter delta_dead_tuples;
+} TwoPhasePgStatRecordV2;
+
 
 static PgStat_RelationStatus *pgstat_prep_relation_pending(PgStat_Kind kind,
-														   Oid rel_id, bool isshared);
+														   Oid rel_id, bool isshared,
+														   PgStat_EntryRef **entry_ref_p);
 static void add_tabstat_xact_level(PgStat_RelationStatus *pgstat_info, int nest_level);
 static void ensure_tabstat_xact_level(PgStat_RelationStatus *pgstat_info);
 static void save_truncdrop_counters(PgStat_TableXactStatus *trans, bool is_drop);
@@ -181,7 +194,8 @@ pgstat_assoc_relation(Relation rel)
 	/* find or make the PgStat_RelationStatus entry, and update link */
 	rel->pgstat_info = pgstat_prep_relation_pending(kind,
 													RelationGetRelid(rel),
-													rel->rd_rel->relisshared);
+													rel->rd_rel->relisshared,
+													NULL);
 
 	/* don't allow link a stats to multiple relcache entries */
 	Assert(rel->pgstat_info->relation == NULL);
@@ -821,26 +835,28 @@ AtPrepare_PgStat_Relations(PgStat_SubXactStatus *xact_state)
 
 	for (trans = xact_state->first; trans != NULL; trans = trans->next)
 	{
-		PgStat_RelationStatus *relstat PG_USED_FOR_ASSERTS_ONLY;
-		TwoPhasePgStatRecord record;
+		PgStat_RelationStatus *relstat;
+		TwoPhasePgStatRecordV2 record;
 
 		Assert(trans->nest_level == 1);
 		Assert(trans->upper == NULL);
 		relstat = trans->parent;
 		Assert(relstat->tab.trans == trans);
 
-		record.tuples_inserted = trans->tuples_inserted;
-		record.tuples_updated = trans->tuples_updated;
-		record.tuples_deleted = trans->tuples_deleted;
-		record.inserted_pre_truncdrop = trans->inserted_pre_truncdrop;
-		record.updated_pre_truncdrop = trans->updated_pre_truncdrop;
-		record.deleted_pre_truncdrop = trans->deleted_pre_truncdrop;
-		record.id = relstat->tab.id;
-		record.shared = relstat->tab.shared;
-		record.truncdropped = trans->truncdropped;
+		record.base.tuples_inserted = trans->tuples_inserted;
+		record.base.tuples_updated = trans->tuples_updated;
+		record.base.tuples_deleted = trans->tuples_deleted;
+		record.base.inserted_pre_truncdrop = trans->inserted_pre_truncdrop;
+		record.base.updated_pre_truncdrop = trans->updated_pre_truncdrop;
+		record.base.deleted_pre_truncdrop = trans->deleted_pre_truncdrop;
+		record.base.id = relstat->tab.id;
+		record.base.shared = relstat->tab.shared;
+		record.base.truncdropped = trans->truncdropped;
+		record.delta_live_tuples = relstat->tab.counts_xact.delta_live_tuples;
+		record.delta_dead_tuples = relstat->tab.counts_xact.delta_dead_tuples;
 
 		RegisterTwoPhaseRecord(TWOPHASE_RM_PGSTAT_ID, 0,
-							   &record, sizeof(TwoPhasePgStatRecord));
+							   &record, sizeof(TwoPhasePgStatRecordV2));
 	}
 }
 
@@ -869,6 +885,11 @@ PostPrepare_PgStat_Relations(PgStat_SubXactStatus *xact_state)
 			trans->tuples_hot_updated;
 		relstat->tab.counts_xact.tuples_newpage_updated +=
 			trans->tuples_newpage_updated;
+		if (trans->truncdropped)
+		{
+			relstat->tab.counts_xact.delta_live_tuples = 0;
+			relstat->tab.counts_xact.delta_dead_tuples = 0;
+		}
 		relstat->tab.trans = NULL;
 	}
 }
@@ -876,23 +897,29 @@ PostPrepare_PgStat_Relations(PgStat_SubXactStatus *xact_state)
 /*
  * 2PC processing routine for COMMIT PREPARED case.
  *
- * Load the saved counts into our local pgstats state.
+ * Load the saved counts into our local pgstats state. Apply any truncate/drop
+ * reset before the prepared transaction releases its relation locks.
  */
 void
 pgstat_twophase_postcommit(FullTransactionId fxid, uint16 info,
 						   void *recdata, uint32 len)
 {
 	TwoPhasePgStatRecord *rec = (TwoPhasePgStatRecord *) recdata;
+	PgStat_EntryRef *entry_ref;
 	PgStat_RelationStatus *pgstat_info;
 
-	/* Find or create a relstat entry for the rel */
-	pgstat_info = pgstat_prep_relation_pending(PGSTAT_KIND_RELATION, rec->id, rec->shared);
+	Assert(len == sizeof(TwoPhasePgStatRecord) || len >= sizeof(TwoPhasePgStatRecordV2));
+
+	pgstat_info = pgstat_prep_relation_pending(PGSTAT_KIND_RELATION, rec->id,
+											   rec->shared, &entry_ref);
+
+	if (rec->truncdropped)
+		reset_truncdrop_shared_counters(entry_ref);
 
 	/* Same math as in AtEOXact_PgStat, commit case */
 	pgstat_info->tab.counts_xact.tuples_inserted += rec->tuples_inserted;
 	pgstat_info->tab.counts_xact.tuples_updated += rec->tuples_updated;
 	pgstat_info->tab.counts_xact.tuples_deleted += rec->tuples_deleted;
-	pgstat_info->tab.truncdropped = rec->truncdropped;
 	if (rec->truncdropped)
 	{
 		/* forget live/dead stats seen by backend thus far */
@@ -919,10 +946,15 @@ pgstat_twophase_postabort(FullTransactionId fxid, uint16 info,
 						  void *recdata, uint32 len)
 {
 	TwoPhasePgStatRecord *rec = (TwoPhasePgStatRecord *) recdata;
+	TwoPhasePgStatRecordV2 *rec_v2 = (TwoPhasePgStatRecordV2 *) recdata;
 	PgStat_RelationStatus *pgstat_info;
+	bool		has_v2_fields = len >= sizeof(TwoPhasePgStatRecordV2);
+
+	Assert(len == sizeof(TwoPhasePgStatRecord) || has_v2_fields);
 
 	/* Find or create a relstat entry for the rel */
-	pgstat_info = pgstat_prep_relation_pending(PGSTAT_KIND_RELATION, rec->id, rec->shared);
+	pgstat_info = pgstat_prep_relation_pending(PGSTAT_KIND_RELATION, rec->id,
+											   rec->shared, NULL);
 
 	/* Same math as in AtEOXact_PgStat, abort case */
 	if (rec->truncdropped)
@@ -930,6 +962,13 @@ pgstat_twophase_postabort(FullTransactionId fxid, uint16 info,
 		rec->tuples_inserted = rec->inserted_pre_truncdrop;
 		rec->tuples_updated = rec->updated_pre_truncdrop;
 		rec->tuples_deleted = rec->deleted_pre_truncdrop;
+		if (has_v2_fields)
+		{
+			pgstat_info->tab.counts_xact.delta_live_tuples +=
+				rec_v2->delta_live_tuples;
+			pgstat_info->tab.counts_xact.delta_dead_tuples +=
+				rec_v2->delta_dead_tuples;
+		}
 	}
 	pgstat_info->tab.counts_xact.tuples_inserted += rec->tuples_inserted;
 	pgstat_info->tab.counts_xact.tuples_updated += rec->tuples_updated;
@@ -960,14 +999,8 @@ pgstat_relation_flush_cb(PgStat_EntryRef *entry_ref, bool nowait)
 	lstats = (PgStat_RelationStatus *) entry_ref->pending;
 	shtabstats = (PgStatShared_Relation *) entry_ref->shared_stats;
 
-	/*
-	 * Ignore entries that didn't accumulate any actual counts.  If the table
-	 * was truncated, we still need to flush the entry to reset the live/dead
-	 * counters and ins_since_vacuum even when no other counts were
-	 * accumulated.
-	 */
-	if (!lstats->tab.truncdropped &&
-		pg_memory_is_all_zeros(&lstats->tab.counts,
+	/* ignore entries that didn't accumulate any actual counts. */
+	if (pg_memory_is_all_zeros(&lstats->tab.counts,
 							   sizeof(struct PgStat_TableCounts)) &&
 		pg_memory_is_all_zeros(&lstats->tab.counts_xact,
 							   sizeof(struct PgStat_TableCountsXact)))
@@ -994,16 +1027,6 @@ pgstat_relation_flush_cb(PgStat_EntryRef *entry_ref, bool nowait)
 	tabentry->tuples_deleted += lstats->tab.counts_xact.tuples_deleted;
 	tabentry->tuples_hot_updated += lstats->tab.counts_xact.tuples_hot_updated;
 	tabentry->tuples_newpage_updated += lstats->tab.counts_xact.tuples_newpage_updated;
-
-	/*
-	 * If table was truncated/dropped, first reset the live/dead counters.
-	 */
-	if (lstats->tab.truncdropped)
-	{
-		tabentry->live_tuples = 0;
-		tabentry->dead_tuples = 0;
-		tabentry->ins_since_vacuum = 0;
-	}
 
 	tabentry->live_tuples += lstats->tab.counts_xact.delta_live_tuples;
 	tabentry->dead_tuples += lstats->tab.counts_xact.delta_dead_tuples;
@@ -1059,9 +1082,13 @@ pgstat_relation_reset_timestamp_cb(PgStatShared_Common *header, TimestampTz ts)
 /*
  * Find or create a PgStat_RelationStatus entry for rel. New entry is created and
  * initialized if not exists.
+ *
+ * If entry_ref_p is not NULL, set *entry_ref_p to the associated entry
+ * reference.
  */
 static PgStat_RelationStatus *
-pgstat_prep_relation_pending(PgStat_Kind kind, Oid rel_id, bool isshared)
+pgstat_prep_relation_pending(PgStat_Kind kind, Oid rel_id, bool isshared,
+							 PgStat_EntryRef **entry_ref_p)
 {
 	PgStat_EntryRef *entry_ref;
 	PgStat_RelationStatus *pending;
@@ -1069,6 +1096,8 @@ pgstat_prep_relation_pending(PgStat_Kind kind, Oid rel_id, bool isshared)
 	entry_ref = pgstat_prep_pending_entry(kind,
 										  isshared ? InvalidOid : MyDatabaseId,
 										  rel_id, NULL);
+	if (entry_ref_p != NULL)
+		*entry_ref_p = entry_ref;
 	pending = entry_ref->pending;
 	pending->kind = kind;
 	if (kind != PGSTAT_KIND_INDEX)
