@@ -111,6 +111,11 @@ step s1_table_stats {
     FROM test_stat_oid AS tso
     WHERE tso.name = 'test_stat_tab'
 }
+step s1_table_ins_since_vacuum {
+    SELECT pg_stat_get_ins_since_vacuum(tso.oid) AS n_ins_since_vacuum
+    FROM test_stat_oid AS tso
+    WHERE tso.name = 'test_stat_tab'
+}
 
 # SLRU stats steps
 step s1_slru_save_stats {
@@ -573,6 +578,7 @@ permutation
   s2_commit_prepared_a
   s2_ff
   s1_table_stats
+  s1_table_ins_since_vacuum
 
 # S1 prepares, S1 aborts prepared
 permutation
