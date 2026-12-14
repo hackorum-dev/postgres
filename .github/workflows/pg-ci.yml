@@ -889,6 +889,7 @@ jobs:
       # Avoid port conflicts between concurrent tap tests
       PG_TEST_USE_UNIX_SOCKETS: 1
       TAR: "c:/windows/system32/tar.exe"
+      TEMP: "D:/temp"
 
       MESON_FEATURES: >-
         -Dauto_features=disabled
@@ -904,6 +905,10 @@ jobs:
         shell: cmd
 
     steps:
+      - name: Set TEMP
+        run: |
+           mkdir "D:\\Temp"
+
       - &windows_disable_defender_step
         name: Disable Windows Defender
         shell: pwsh
