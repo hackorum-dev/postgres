@@ -264,6 +264,10 @@ pgstat_drop_relation(Relation rel)
 	if (pgstat_info->tab.trans &&
 		pgstat_info->tab.trans->nest_level == nest_level)
 	{
+		if (!pgstat_info->tab.trans->truncdropped)
+			pgstat_info->tab.trans->ins_since_vacuum_pre_truncdrop =
+				pgstat_info->tab.counts_xact.ins_since_vacuum +
+				pgstat_info->tab.trans->tuples_inserted;
 		save_truncdrop_counters(pgstat_info->tab.trans, true);
 		pgstat_info->tab.trans->tuples_inserted = 0;
 		pgstat_info->tab.trans->tuples_updated = 0;
@@ -516,10 +520,21 @@ pgstat_count_truncate(Relation rel)
 		Assert(pgstat_info->kind == PGSTAT_KIND_RELATION);
 
 		ensure_tabstat_xact_level(pgstat_info);
+		if (!pgstat_info->tab.trans->truncdropped)
+			pgstat_info->tab.trans->ins_since_vacuum_pre_truncdrop =
+				pgstat_info->tab.counts_xact.ins_since_vacuum +
+				pgstat_info->tab.trans->tuples_inserted;
 		save_truncdrop_counters(pgstat_info->tab.trans, false);
 		pgstat_info->tab.trans->tuples_inserted = 0;
 		pgstat_info->tab.trans->tuples_updated = 0;
 		pgstat_info->tab.trans->tuples_deleted = 0;
+
+		/*
+		 * ins_since_vacuum lives in the pending entry, which may already hold
+		 * counts from aborted subtransactions or earlier transactions not yet
+		 * flushed. It was saved above, so an abort can restore it.
+		 */
+		pgstat_info->tab.counts_xact.ins_since_vacuum = 0;
 	}
 }
 
@@ -728,6 +743,10 @@ AtEOXact_PgStat_Relations(PgStat_SubXactStatus *xact_state, bool isCommit)
 				trans->tuples_inserted + trans->tuples_updated;
 			/* an aborted xact generates no changed_tuple events */
 		}
+
+		if (isCommit || !trans->truncdropped)
+			relstat->tab.counts_xact.ins_since_vacuum += trans->tuples_inserted;
+
 		relstat->tab.trans = NULL;
 	}
 }
@@ -761,6 +780,10 @@ AtEOSubXact_PgStat_Relations(PgStat_SubXactStatus *xact_state, bool isCommit, in
 				if (trans->truncdropped)
 				{
 					/* propagate the truncate/drop status one level up */
+					if (!trans->upper->truncdropped)
+						trans->upper->ins_since_vacuum_pre_truncdrop =
+							trans->ins_since_vacuum_pre_truncdrop +
+							trans->upper->tuples_inserted;
 					save_truncdrop_counters(trans->upper, false);
 					/* replace upper xact stats with ours */
 					trans->upper->tuples_inserted = trans->tuples_inserted;
@@ -818,6 +841,9 @@ AtEOSubXact_PgStat_Relations(PgStat_SubXactStatus *xact_state, bool isCommit, in
 			/* inserted tuples are dead, deleted tuples are unaffected */
 			relstat->tab.counts_xact.delta_dead_tuples +=
 				trans->tuples_inserted + trans->tuples_updated;
+			if (!trans->truncdropped)
+				relstat->tab.counts_xact.ins_since_vacuum +=
+					trans->tuples_inserted;
 			relstat->tab.trans = trans->upper;
 			pfree(trans);
 		}
@@ -1033,13 +1059,10 @@ pgstat_relation_flush_cb(PgStat_EntryRef *entry_ref, bool nowait)
 	tabentry->mod_since_analyze += lstats->tab.counts_xact.changed_tuples;
 
 	/*
-	 * Using tuples_inserted to update ins_since_vacuum does mean that we'll
-	 * track aborted inserts too.  This isn't ideal, but otherwise probably
-	 * not worth adding an extra field for.  It may just amount to autovacuums
-	 * triggering for inserts more often than they maybe should, which is
-	 * probably not going to be common enough to be too concerned about here.
+	 * Count aborted inserts when their tuples remain in the relation, since
+	 * vacuum must process them.
 	 */
-	tabentry->ins_since_vacuum += lstats->tab.counts_xact.tuples_inserted;
+	tabentry->ins_since_vacuum += lstats->tab.counts_xact.ins_since_vacuum;
 
 	tabentry->blocks_fetched += lstats->tab.counts.blocks_fetched;
 	tabentry->blocks_hit += lstats->tab.counts.blocks_hit;
@@ -1150,9 +1173,9 @@ ensure_tabstat_xact_level(PgStat_RelationStatus *pgstat_info)
 }
 
 /*
- * Whenever a table is truncated/dropped, we save its i/u/d counters so that
- * they can be cleared, and if the (sub)xact that executed the truncate/drop
- * later aborts, the counters can be restored to the saved (pre-truncate/drop)
+ * Whenever a table is truncated/dropped, we save its counters so that they
+ * can be cleared, and if the (sub)xact that executed the truncate/drop later
+ * aborts, the counters can be restored to the saved (pre-truncate/drop)
  * values.
  *
  * Note that for truncate we do this on the first truncate in any particular
@@ -1181,6 +1204,8 @@ restore_truncdrop_counters(PgStat_TableXactStatus *trans)
 		trans->tuples_inserted = trans->inserted_pre_truncdrop;
 		trans->tuples_updated = trans->updated_pre_truncdrop;
 		trans->tuples_deleted = trans->deleted_pre_truncdrop;
+		trans->parent->tab.counts_xact.ins_since_vacuum =
+			trans->ins_since_vacuum_pre_truncdrop;
 	}
 }
 
