@@ -34,6 +34,26 @@ static PgStat_SubXactStatus *pgStatXactStack = NULL;
 
 
 /*
+ * Apply committed relation statistics resets before transaction locks are
+ * released. This prevents a later transaction from reporting changes before
+ * the reset becomes visible.
+ */
+void
+AtEOXact_PgStat_PreLocks(void)
+{
+	PgStat_SubXactStatus *xact_state = pgStatXactStack;
+
+	if (xact_state != NULL)
+	{
+		Assert(xact_state->nest_level == 1);
+		Assert(xact_state->prev == NULL);
+
+		AtEOXact_PgStat_Relations_PreLocks(xact_state);
+	}
+}
+
+
+/*
  * Called from access/transam/xact.c at top-level transaction commit/abort.
  */
 void
