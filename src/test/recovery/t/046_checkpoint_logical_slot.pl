@@ -118,7 +118,8 @@ $node->safe_psql('postgres',
 # Generate a long WAL record, spawning at least two pages for the follow-up
 # post-recovery check.
 $node->safe_psql('postgres',
-	q{select pg_logical_emit_message(false, '', repeat('123456789', 1000))});
+	q{select pg_logical_emit_message(false, '',
+		repeat('x', current_setting('wal_block_size')::int))});
 
 # Continue the checkpoint and wait for its completion.
 my $log_offset = -s $node->logfile;
