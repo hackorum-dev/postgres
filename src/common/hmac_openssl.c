@@ -67,6 +67,7 @@ struct pg_hmac_ctx
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
 	EVP_MAC    *mac;
 	EVP_MAC_CTX *hmacctx;
+	bool		digest_set;		/* has hmacctx been given its digest? */
 #else
 	HMAC_CTX   *hmacctx;
 #endif
@@ -186,6 +187,33 @@ pg_hmac_create(pg_cryptohash_type type)
 	return ctx;
 }
 
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L && defined(USE_ASSERT_CHECKING)
+/*
+ * Size of the MAC computed with the given digest type, to check that an
+ * EVP_MAC_CTX still carries the digest it was given.
+ */
+static inline size_t
+hmac_digest_size(pg_cryptohash_type type)
+{
+	switch (type)
+	{
+		case PG_MD5:
+			return MD5_DIGEST_LENGTH;
+		case PG_SHA1:
+			return SHA1_DIGEST_LENGTH;
+		case PG_SHA224:
+			return PG_SHA224_DIGEST_LENGTH;
+		case PG_SHA256:
+			return PG_SHA256_DIGEST_LENGTH;
+		case PG_SHA384:
+			return PG_SHA384_DIGEST_LENGTH;
+		case PG_SHA512:
+			return PG_SHA512_DIGEST_LENGTH;
+	}
+	return 0;					/* cannot be reached */
+}
+#endif
+
 /*
  * pg_hmac_init
  *
@@ -226,11 +254,32 @@ pg_hmac_init(pg_hmac_ctx *ctx, const uint8 *key, size_t len)
 			break;
 	}
 
-	params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,
-												 unconstify(char *, digest), 0);
-	params[1] = OSSL_PARAM_construct_end();
+	/*
+	 * Giving the digest to EVP_MAC_init() makes OpenSSL look the algorithm
+	 * up, and that lookup takes locks shared by all the threads of the
+	 * process.  The digest of a context never changes, so pass it only the
+	 * first time; later calls keep it and only set the key.
+	 */
+	if (!ctx->digest_set)
+	{
+		params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,
+													 unconstify(char *, digest), 0);
+		params[1] = OSSL_PARAM_construct_end();
 
-	status = EVP_MAC_init(ctx->hmacctx, key, len, params);
+		status = EVP_MAC_init(ctx->hmacctx, key, len, params);
+	}
+	else
+	{
+		/*
+		 * OpenSSL does not give the name of the digest back, but it gives
+		 * the size of the MAC, which is enough to check that the context
+		 * still carries the digest of ctx->type.
+		 */
+		Assert(EVP_MAC_CTX_get_mac_size(ctx->hmacctx) ==
+			   hmac_digest_size(ctx->type));
+
+		status = EVP_MAC_init(ctx->hmacctx, key, len, NULL);
+	}
 #else
 	switch (ctx->type)
 	{
@@ -262,6 +311,10 @@ pg_hmac_init(pg_hmac_ctx *ctx, const uint8 *key, size_t len)
 		ctx->error = PG_HMAC_ERROR_OPENSSL;
 		return -1;
 	}
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+	ctx->digest_set = true;
+#endif
 
 	return 0;
 }
