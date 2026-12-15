@@ -1,4 +1,4 @@
-Parsed test spec with 2 sessions
+Parsed test spec with 3 sessions
 
 starting permutation: s2snitch s1b s1s s2detach s1cancel s1c s1describe s1alter
 step s2snitch: INSERT INTO d3_pid SELECT pg_backend_pid();
@@ -529,3 +529,103 @@ step s2detachfinal: ALTER TABLE d3_listp DETACH PARTITION d3_listp1 FINALIZE;
 step s1insertpart: INSERT INTO d3_listp1 VALUES (1); <waiting ...>
 step s2commit: COMMIT;
 step s1insertpart: <... completed>
+
+starting permutation: s3insertid1 s1b s1identity s2detachid1 s3insertid1 s3explicitid1 s1c s3selectid1
+step s3insertid1: INSERT INTO d3_identity1 (a) VALUES (1);
+step s1b: BEGIN;
+step s1identity: SELECT count(*) FROM d3_identity;
+count
+-----
+    1
+(1 row)
+
+step s2detachid1: ALTER TABLE d3_identity DETACH PARTITION d3_identity1 CONCURRENTLY; <waiting ...>
+step s3insertid1: INSERT INTO d3_identity1 (a) VALUES (1);
+ERROR:  no owned sequence found
+step s3explicitid1: INSERT INTO d3_identity1 (id, a) OVERRIDING SYSTEM VALUE VALUES (42, 1);
+step s1c: COMMIT;
+step s2detachid1: <... completed>
+step s3selectid1: SELECT id, a FROM d3_identity1 ORDER BY id;
+id|a
+--+-
+ 1|1
+42|1
+(2 rows)
+
+
+starting permutation: s2snitch s3insertid1 s1b s1identity s2detachid1 s1cancel s1c s3insertid1 s3explicitid1 s2finalizeid1 s3selectid1
+step s2snitch: INSERT INTO d3_pid SELECT pg_backend_pid();
+step s3insertid1: INSERT INTO d3_identity1 (a) VALUES (1);
+step s1b: BEGIN;
+step s1identity: SELECT count(*) FROM d3_identity;
+count
+-----
+    1
+(1 row)
+
+step s2detachid1: ALTER TABLE d3_identity DETACH PARTITION d3_identity1 CONCURRENTLY; <waiting ...>
+step s1cancel: SELECT pg_cancel_backend(pid) FROM d3_pid; <waiting ...>
+step s2detachid1: <... completed>
+ERROR:  canceling statement due to user request
+step s1cancel: <... completed>
+pg_cancel_backend
+-----------------
+t                
+(1 row)
+
+step s1c: COMMIT;
+step s3insertid1: INSERT INTO d3_identity1 (a) VALUES (1);
+ERROR:  no owned sequence found
+step s3explicitid1: INSERT INTO d3_identity1 (id, a) OVERRIDING SYSTEM VALUE VALUES (42, 1);
+step s2finalizeid1: ALTER TABLE d3_identity DETACH PARTITION d3_identity1 FINALIZE;
+step s3selectid1: SELECT id, a FROM d3_identity1 ORDER BY id;
+id|a
+--+-
+ 1|1
+42|1
+(2 rows)
+
+
+starting permutation: s3insertid21 s1b s1identity s2detachid21 s3insertid21 s1c s3selectid21
+step s3insertid21: INSERT INTO d3_identity21 (a) VALUES (2);
+step s1b: BEGIN;
+step s1identity: SELECT count(*) FROM d3_identity;
+count
+-----
+    1
+(1 row)
+
+step s2detachid21: ALTER TABLE d3_identity2 DETACH PARTITION d3_identity21 CONCURRENTLY; <waiting ...>
+step s3insertid21: INSERT INTO d3_identity21 (a) VALUES (2);
+ERROR:  no owned sequence found
+step s1c: COMMIT;
+step s2detachid21: <... completed>
+step s3selectid21: SELECT id, a FROM d3_identity21 ORDER BY id;
+id|a
+--+-
+ 1|2
+(1 row)
+
+
+starting permutation: s3insertid21 s1b s1identity s2detachid2 s3insertid2 s3insertid21 s1c s3selectid21
+step s3insertid21: INSERT INTO d3_identity21 (a) VALUES (2);
+step s1b: BEGIN;
+step s1identity: SELECT count(*) FROM d3_identity;
+count
+-----
+    1
+(1 row)
+
+step s2detachid2: ALTER TABLE d3_identity DETACH PARTITION d3_identity2 CONCURRENTLY; <waiting ...>
+step s3insertid2: INSERT INTO d3_identity2 (a) VALUES (2);
+ERROR:  no owned sequence found
+step s3insertid21: INSERT INTO d3_identity21 (a) VALUES (2);
+ERROR:  no owned sequence found
+step s1c: COMMIT;
+step s2detachid2: <... completed>
+step s3selectid21: SELECT id, a FROM d3_identity21 ORDER BY id;
+id|a
+--+-
+ 1|2
+(1 row)
+

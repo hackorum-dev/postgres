@@ -1160,6 +1160,14 @@ getIdentitySequence(Relation rel, AttrNumber attnum, bool missing_ok)
 		List	   *ancestors = get_partition_ancestors(relid);
 		const char *attname = get_attname(relid, attnum, false);
 
+		/* A partition pending concurrent detach has no ancestors. */
+		if (ancestors == NIL)
+		{
+			if (missing_ok)
+				return InvalidOid;
+			elog(ERROR, "no owned sequence found");
+		}
+
 		relid = llast_oid(ancestors);
 		attnum = get_attnum(relid, attname);
 		if (attnum == InvalidAttrNumber)
