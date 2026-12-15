@@ -1921,8 +1921,18 @@ GlobalVisHorizonKindForRel(Relation rel)
 	if (rel == NULL || rel->rd_rel->relisshared || RecoveryInProgress())
 		return VISHORIZON_SHARED;
 	else if (IsCatalogRelation(rel) ||
-			 RelationIsAccessibleInLogicalDecoding(rel))
+			 (RelationNeedsWAL(rel) && RelationIsUsedAsCatalogTable(rel)))
+	{
+		/*
+		 * Use the catalog horizon for user catalog tables even while logical
+		 * decoding is disabled.  Logical decoding can be enabled at any time,
+		 * and VACUUM chooses the horizon only once per relation.  If it had
+		 * chosen the data horizon, it could remove tuples required by a
+		 * logical slot created while it is running.  The two horizons differ
+		 * only when a slot has catalog_xmin, so this has no effect otherwise.
+		 */
 		return VISHORIZON_CATALOG;
+	}
 	else if (!RELATION_IS_LOCAL(rel))
 		return VISHORIZON_DATA;
 	else
