@@ -2316,6 +2316,9 @@ LogicalSlotAdvanceAndCheckSnapState(XLogRecPtr moveto,
 		if (found_consistent_snapshot && DecodingContextReady(ctx))
 			*found_consistent_snapshot = true;
 
+		/* Allow a test to interrupt the advance before candidates are applied. */
+		INJECTION_POINT("logical-slot-advance-before-confirm", NULL);
+
 		if (XLogRecPtrIsValid(ctx->reader->EndRecPtr))
 		{
 			LogicalConfirmReceivedLocation(moveto);
