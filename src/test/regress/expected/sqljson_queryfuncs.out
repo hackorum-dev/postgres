@@ -548,6 +548,33 @@ FROM (VALUES ('1'::jsonb), (NULL), ('1'::jsonb)) v(x);
  f       | f
 (3 rows)
 
+-- An invalid .datetime() template must honor ON ERROR (bug #20045).
+SELECT JSON_VALUE(jsonb '"12:34"', '$.datetime("aaa")');
+ json_value 
+------------
+ 
+(1 row)
+
+SELECT JSON_VALUE(jsonb '"12:34"', '$.datetime("aaa")' DEFAULT 'bad' ON ERROR);
+ json_value 
+------------
+ bad
+(1 row)
+
+SELECT JSON_VALUE(jsonb '"12:34"', '$.datetime("aaa")' ERROR ON ERROR);
+ERROR:  invalid datetime format separator: "a"
+SELECT JSON_QUERY(jsonb '"12:34"', '$.datetime("aaa")' EMPTY ARRAY ON ERROR);
+ json_query 
+------------
+ []
+(1 row)
+
+SELECT JSON_EXISTS(jsonb '"12:34"', '$.datetime("aaa")');
+ json_exists 
+-------------
+ f
+(1 row)
+
 SELECT JSON_VALUE(jsonb 'null', '$a' PASSING point ' (1, 2 )' AS a);
  json_value 
 ------------

@@ -1703,6 +1703,7 @@ select jsonb_path_query('[null, 1, "a\b", "a\\b", "^a\\b$"]', 'lax $[*] ? (@ lik
  "a\b"
 (1 row)
 
+-- Test .datetime()
 select jsonb_path_query('null', '$.datetime()');
 ERROR:  jsonpath item method .datetime() can only be applied to a string
 select jsonb_path_query('true', '$.datetime()');
@@ -1726,6 +1727,17 @@ ERROR:  invalid datetime format separator: "a"
 select jsonb_path_query('"aaaa"', '$.datetime("HH24")');
 ERROR:  invalid value "aa" for "HH24"
 DETAIL:  Value must be an integer.
+select jsonb_path_query('"12:34"', '$.datetime("aaa")', silent => true);
+ jsonb_path_query 
+------------------
+(0 rows)
+
+select jsonb_path_query('"12:34"', '$ ? ((@.datetime("aaa") == "x") is unknown)');
+ jsonb_path_query 
+------------------
+ "12:34"
+(1 row)
+
 select jsonb '"10-03-2017"' @? '$.datetime("dd-mm-yyyy")';
  ?column? 
 ----------
@@ -1803,6 +1815,19 @@ select to_char(timestamp '2000-01-01 12:34:00', 'HH24zMI');
 (1 row)
 
 select jsonb_path_query('"12z34"', '$.datetime("HH24zMI")');
+ERROR:  invalid datetime format separator: "z"
+-- A failed format parse must not leave a usable cache entry behind.
+select jsonb_path_query('"12"', '$.datetime("HH24zMI")', silent => true);
+ jsonb_path_query 
+------------------
+(0 rows)
+
+select jsonb_path_query('"12"', '$.datetime("HH24zMI")', silent => true);
+ jsonb_path_query 
+------------------
+(0 rows)
+
+select jsonb_path_query('"12"', '$.datetime("HH24zMI")');
 ERROR:  invalid datetime format separator: "z"
 -- Test .bigint()
 select jsonb_path_query('null', '$.bigint()');
