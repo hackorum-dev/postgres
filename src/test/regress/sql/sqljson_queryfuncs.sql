@@ -157,6 +157,13 @@ SELECT x IS NULL AS is_null,
        json_exists(x, 'strict $.a') AS je
 FROM (VALUES ('1'::jsonb), (NULL), ('1'::jsonb)) v(x);
 
+-- An invalid .datetime() template must honor ON ERROR (bug #20045).
+SELECT JSON_VALUE(jsonb '"12:34"', '$.datetime("aaa")');
+SELECT JSON_VALUE(jsonb '"12:34"', '$.datetime("aaa")' DEFAULT 'bad' ON ERROR);
+SELECT JSON_VALUE(jsonb '"12:34"', '$.datetime("aaa")' ERROR ON ERROR);
+SELECT JSON_QUERY(jsonb '"12:34"', '$.datetime("aaa")' EMPTY ARRAY ON ERROR);
+SELECT JSON_EXISTS(jsonb '"12:34"', '$.datetime("aaa")');
+
 SELECT JSON_VALUE(jsonb 'null', '$a' PASSING point ' (1, 2 )' AS a);
 SELECT JSON_VALUE(jsonb 'null', '$a' PASSING point ' (1, 2 )' AS a RETURNING point);
 SELECT JSON_VALUE(jsonb 'null', '$a' PASSING point ' (1, 2 )' AS a RETURNING point ERROR ON ERROR);
