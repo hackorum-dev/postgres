@@ -1072,8 +1072,9 @@ static const KeyWord *index_seq_search(const char *str, const KeyWord *kw,
 static const KeySuffix *suff_search(const char *str, const KeySuffix *suf, enum KeySuffixType type);
 static bool is_separator_char(const char *str);
 static void NUMDesc_prepare(NUMDesc *num, FormatNode *n);
-static void parse_format(FormatNode *node, const char *str, const KeyWord *kw,
-						 const KeySuffix *suf, const int *index, uint32 flags, NUMDesc *Num);
+static bool parse_format(FormatNode *node, const char *str, const KeyWord *kw,
+						 const KeySuffix *suf, const int *index, uint32 flags, NUMDesc *Num,
+						 Node *escontext);
 
 static void DCH_to_char(const FormatNode *node, bool is_interval, Oid collid,
 						const TmToChar *in, StringInfo out);
@@ -1124,7 +1125,7 @@ static void NUM_processor_to_char(const FormatNode *node, NUMDesc *Num,
 								  int out_pre_spaces, int sign, Oid collid);
 static DCHCacheEntry *DCH_cache_getnew(const char *str, bool std);
 static DCHCacheEntry *DCH_cache_search(const char *str, bool std);
-static DCHCacheEntry *DCH_cache_fetch(const char *str, bool std);
+static DCHCacheEntry *DCH_cache_fetch(const char *str, bool std, Node *escontext);
 static NUMCacheEntry *NUM_cache_getnew(const char *str);
 static NUMCacheEntry *NUM_cache_search(const char *str);
 static NUMCacheEntry *NUM_cache_fetch(const char *str);
@@ -1370,10 +1371,15 @@ NUMDesc_prepare(NUMDesc *num, FormatNode *n)
  * format-node tree.
  *
  * for DATE-TIME & NUMBER version
+ *
+ * Returns true on success. On failure, returns false if escontext points to an
+ * ErrorSaveContext (otherwise, an error is thrown); the node array is still
+ * terminated, but its contents are partial.
  */
-static void
+static bool
 parse_format(FormatNode *node, const char *str, const KeyWord *kw,
-			 const KeySuffix *suf, const int *index, uint32 flags, NUMDesc *Num)
+			 const KeySuffix *suf, const int *index, uint32 flags, NUMDesc *Num,
+			 Node *escontext)
 {
 	FormatNode *n;
 
@@ -1440,10 +1446,14 @@ parse_format(FormatNode *node, const char *str, const KeyWord *kw,
 				 * (see below).  This is our extension of standard mode.
 				 */
 				if (strchr("-./,':; ", *str) == NULL)
-					ereport(ERROR,
+				{
+					n->type = NODE_TYPE_END;
+					n->suffix = 0;
+					ereturn(escontext, false,
 							(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
 							 errmsg("invalid datetime format separator: \"%s\"",
 									pnstrdup(str, pg_mblen_cstr(str)))));
+				}
 
 				if (*str == ' ')
 					n->type = NODE_TYPE_SPACE;
@@ -1512,6 +1522,8 @@ parse_format(FormatNode *node, const char *str, const KeyWord *kw,
 
 	n->type = NODE_TYPE_END;
 	n->suffix = 0;
+
+	return true;
 }
 
 /*
@@ -3835,12 +3847,14 @@ DCH_cache_search(const char *str, bool std)
 
 /* Find or create a DCHCacheEntry for the given format picture */
 static DCHCacheEntry *
-DCH_cache_fetch(const char *str, bool std)
+DCH_cache_fetch(const char *str, bool std, Node *escontext)
 {
 	DCHCacheEntry *ent;
 
 	if ((ent = DCH_cache_search(str, std)) == NULL)
 	{
+		bool		parsed;
+
 		/*
 		 * Not in the cache, must run parser and save a new format-picture to
 		 * the cache.  Do not mark the cache entry valid until parsing
@@ -3848,8 +3862,10 @@ DCH_cache_fetch(const char *str, bool std)
 		 */
 		ent = DCH_cache_getnew(str, std);
 
-		parse_format(ent->format, str, DCH_keywords, DCH_suff, DCH_index,
-					 DCH_FLAG | (std ? STD_FLAG : 0), NULL);
+		parsed = parse_format(ent->format, str, DCH_keywords, DCH_suff, DCH_index,
+							  DCH_FLAG | (std ? STD_FLAG : 0), NULL, escontext);
+		if (!parsed)
+			return NULL;
 
 		ent->valid = true;
 	}
@@ -3900,14 +3916,14 @@ datetime_to_char_body(const TmToChar *tmtc, const text *fmt,
 		format = palloc_array(FormatNode, fmt_len + 1);
 
 		parse_format(format, fmt_str, DCH_keywords,
-					 DCH_suff, DCH_index, DCH_FLAG, NULL);
+					 DCH_suff, DCH_index, DCH_FLAG, NULL, NULL);
 	}
 	else
 	{
 		/*
 		 * Use cache buffers
 		 */
-		DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, false);
+		DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, false, NULL);
 
 		incache = true;
 		format = ent->format;
@@ -4314,14 +4330,14 @@ datetime_format_has_tz(const char *fmt_str)
 		format = palloc_array(FormatNode, fmt_len + 1);
 
 		parse_format(format, fmt_str, DCH_keywords,
-					 DCH_suff, DCH_index, DCH_FLAG, NULL);
+					 DCH_suff, DCH_index, DCH_FLAG, NULL, NULL);
 	}
 	else
 	{
 		/*
 		 * Use cache buffers
 		 */
-		DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, false);
+		DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, false, NULL);
 
 		incache = true;
 		format = ent->format;
@@ -4348,8 +4364,7 @@ datetime_format_has_tz(const char *fmt_str)
  * if that is not NULL.
  *
  * Returns true on success, false on failure (if escontext points to an
- * ErrorSaveContext; otherwise errors are thrown).  Note that currently,
- * soft-error behavior is provided for bad data but not bad format.
+ * ErrorSaveContext; otherwise errors are thrown).
  *
  * We parse 'fmt' into a list of FormatNodes, which is then passed to
  * DCH_from_char to populate a TmFromChar with the parsed contents of
@@ -4394,21 +4409,34 @@ do_to_timestamp(const text *date_txt, const text *fmt, Oid collid, bool std,
 
 		if (fmt_len > DCH_CACHE_SIZE)
 		{
+			bool		parsed;
+
 			/*
 			 * Allocate new memory if format picture is bigger than static
 			 * cache and do not use cache (call parser always)
 			 */
 			format = palloc_array(FormatNode, fmt_len + 1);
 
-			parse_format(format, fmt_str, DCH_keywords, DCH_suff, DCH_index,
-						 DCH_FLAG | (std ? STD_FLAG : 0), NULL);
+			parsed = parse_format(format, fmt_str, DCH_keywords, DCH_suff, DCH_index,
+								  DCH_FLAG | (std ? STD_FLAG : 0), NULL, escontext);
+			if (!parsed)
+			{
+				pfree(fmt_str);
+				goto fail;
+			}
 		}
 		else
 		{
 			/*
 			 * Use cache buffers
 			 */
-			DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, std);
+			DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, std, escontext);
+
+			if (!ent)
+			{
+				pfree(fmt_str);
+				goto fail;
+			}
 
 			incache = true;
 			format = ent->format;
@@ -4910,7 +4938,7 @@ NUM_cache_fetch(const char *str)
 		memset(&ent->Num, 0, sizeof ent->Num);
 
 		parse_format(ent->format, str, NUM_keywords,
-					 NULL, NUM_index, NUM_FLAG, &ent->Num);
+					 NULL, NUM_index, NUM_FLAG, &ent->Num, NULL);
 
 		ent->valid = true;
 	}
@@ -4941,7 +4969,7 @@ NUM_cache(int len, NUMDesc *Num, const text *pars_str, bool *shouldFree)
 		memset(Num, 0, sizeof *Num);
 
 		parse_format(format, str, NUM_keywords,
-					 NULL, NUM_index, NUM_FLAG, Num);
+					 NULL, NUM_index, NUM_FLAG, Num, NULL);
 	}
 	else
 	{

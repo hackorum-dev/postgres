@@ -358,6 +358,7 @@ select jsonb_path_query('[null, 1, "a\b", "a\\b", "^a\\b$"]', 'lax $[*] ? (@ lik
 select jsonb_path_query('[null, 1, "a\b", "a\\b", "^a\\b$"]', 'lax $[*] ? (@ like_regex "^a\\B$" flag "iq")');
 select jsonb_path_query('[null, 1, "a\b", "a\\b", "^a\\b$"]', 'lax $[*] ? (@ like_regex "^a\\b$" flag "")');
 
+-- Test .datetime()
 select jsonb_path_query('null', '$.datetime()');
 select jsonb_path_query('true', '$.datetime()');
 select jsonb_path_query('1', '$.datetime()');
@@ -367,6 +368,8 @@ select jsonb_path_query('{}', '$.datetime()');
 select jsonb_path_query('"bogus"', '$.datetime()');
 select jsonb_path_query('"12:34"', '$.datetime("aaa")');
 select jsonb_path_query('"aaaa"', '$.datetime("HH24")');
+select jsonb_path_query('"12:34"', '$.datetime("aaa")', silent => true);
+select jsonb_path_query('"12:34"', '$ ? ((@.datetime("aaa") == "x") is unknown)');
 
 select jsonb '"10-03-2017"' @? '$.datetime("dd-mm-yyyy")';
 select jsonb_path_query('"10-03-2017"', '$.datetime("dd-mm-yyyy")');
@@ -394,6 +397,11 @@ from (
 ) s;
 select to_char(timestamp '2000-01-01 12:34:00', 'HH24zMI');
 select jsonb_path_query('"12z34"', '$.datetime("HH24zMI")');
+
+-- A failed format parse must not leave a usable cache entry behind.
+select jsonb_path_query('"12"', '$.datetime("HH24zMI")', silent => true);
+select jsonb_path_query('"12"', '$.datetime("HH24zMI")', silent => true);
+select jsonb_path_query('"12"', '$.datetime("HH24zMI")');
 
 -- Test .bigint()
 select jsonb_path_query('null', '$.bigint()');
