@@ -4306,6 +4306,21 @@ XLogFileRead(XLogSegNo segno, TimeLineID tli,
 	fd = BasicOpenFile(path, O_RDONLY | PG_BINARY);
 	if (fd >= 0)
 	{
+#if defined(USE_POSIX_FADVISE) && defined(POSIX_FADV_DONTNEED)
+		/*
+		 * In crash recovery, replay what is on disk, not what the kernel has
+		 * cached.  After a failed write the kernel can keep WAL that never
+		 * reached disk in its page cache, marked clean, so no later flush will
+		 * write it, including the one in SyncDataDirectory().  Replaying it
+		 * would apply changes whose WAL does not exist on disk, and the
+		 * end-of-recovery checkpoint would write their data pages ahead of
+		 * their WAL.  SyncDataDirectory() has already flushed everything that
+		 * was legitimately dirty, so drop this segment from the cache first.
+		 */
+		if (!ArchiveRecoveryRequested && source == XLOG_FROM_PG_WAL)
+			(void) posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+#endif
+
 		/* Success! */
 		curFileTLI = tli;
 
