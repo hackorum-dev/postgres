@@ -5019,21 +5019,14 @@ show_modifytable_info(ModifyTableState *mtstate, List *ancestors,
 		/* EXPLAIN ANALYZE display of actual outcome for each tuple proposed */
 		if (es->analyze && mtstate->ps.instrument)
 		{
-			double		total;
-			double		insert_path;
-			double		other_path;
-
-			InstrEndLoop(outerPlanState(mtstate)->instrument);
-
-			/* count the number of source rows */
-			total = outerPlanState(mtstate)->instrument->ntuples;
-			other_path = mtstate->ps.instrument->ntuples2;
-			insert_path = total - other_path;
-
+			/*
+			 * These needn't add up to the number of source rows, since a
+			 * trigger or FDW can skip a row without reporting a conflict.
+			 */
 			ExplainPropertyFloat("Tuples Inserted", NULL,
-								 insert_path, 0, es);
+								 mtstate->mt_inserted, 0, es);
 			ExplainPropertyFloat("Conflicting Tuples", NULL,
-								 other_path, 0, es);
+								 mtstate->ps.instrument->ntuples2, 0, es);
 		}
 	}
 	else if (node->operation == CMD_MERGE)
