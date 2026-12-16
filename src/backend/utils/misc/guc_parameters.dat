@@ -2455,6 +2455,15 @@
   max => 'DBL_MAX',
 },
 
+{ name => 'read_stream_hints', type => 'enum', context => 'PGC_USERSET', group => 'DEVELOPER_OPTIONS',
+  short_desc => 'Prefetches buffer mapping entries and descriptors for upcoming read stream blocks.',
+  long_desc => 'Applies to streams started afterwards.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'read_stream_hints',
+  boot_val => 'READ_STREAM_HINTS_PIN',
+  options => 'read_stream_hints_options',
+},
+
 { name => 'recovery_end_command', type => 'string', context => 'PGC_SIGHUP', group => 'WAL_ARCHIVE_RECOVERY',
   short_desc => 'Sets the shell command that will be executed once at the end of recovery.',
   variable => 'recoveryEndCommand',
