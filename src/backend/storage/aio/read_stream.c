@@ -36,6 +36,11 @@
  * I/Os that have been started with StartReadBuffers(), and for which
  * WaitReadBuffers() must be called before returning the buffer.
  *
+ * A stream opened with READ_STREAM_HIT_HINTS has a small ring of block
+ * numbers in front of all that, see ReadStreamHints.  It takes blocks from
+ * the callback a few calls before the rest of the stream asks for them, and
+ * uses the time to prefetch what a buffer mapping lookup and pin will touch.
+ *
  * For example, if the callback returns block numbers 10, 42, 43, 44, 60 in
  * successive calls, then these data structures might appear as follows:
  *
@@ -83,6 +88,40 @@
 #include "utils/rel.h"
 #include "utils/spccache.h"
 
+/* Depth of the hint ring, and ring offsets of its later prefetch stages */
+#define READ_STREAM_HINT_RING_SIZE 12
+#define READ_STREAM_HINT_ENTRY 6
+#define READ_STREAM_HINT_DESC 3
+
+StaticAssertDecl(READ_STREAM_HINT_DESC < READ_STREAM_HINT_ENTRY &&
+				 READ_STREAM_HINT_ENTRY < READ_STREAM_HINT_RING_SIZE,
+				 "hint ring stages out of order");
+
+/* GUC, a ReadStreamHintsMode */
+int			read_stream_hints = READ_STREAM_HINTS_PIN;
+
+/*
+ * State of a stream opened with READ_STREAM_HIT_HINTS: a ring of blocks
+ * taken from the callback before they are needed, so that their buffer
+ * mapping entries and descriptors can be prefetched while earlier blocks are
+ * pinned.  A block's peeked buffer may be stale; it is checked when it is
+ * pinned.
+ */
+typedef struct ReadStreamHints
+{
+	bool		pin;			/* pass peeked buffers to StartReadBuffers() */
+	bool		end;			/* callback returned InvalidBlockNumber */
+	bool		pause_pending;	/* read_stream_pause() awaits the ring */
+	int16		head;
+	int16		count;
+	BlockNumber last_block;		/* block last returned from the ring */
+	Buffer		last_buffer;	/* its peeked buffer, or InvalidBuffer */
+	BlockNumber blocks[READ_STREAM_HINT_RING_SIZE];
+	Buffer		buffers[READ_STREAM_HINT_RING_SIZE];
+	uint32		hashes[READ_STREAM_HINT_RING_SIZE];
+	char	   *data;			/* per-buffer data of the ring's blocks */
+} ReadStreamHints;
+
 typedef struct InProgressIO
 {
 	int16		buffer_index;
@@ -123,6 +162,7 @@ struct ReadStream
 	bool		batch_mode;		/* READ_STREAM_USE_BATCHING */
 	bool		advice_enabled;
 	bool		temporary;
+	bool		pause_called;	/* read_stream_pause() since last cleared */
 
 	/* scan stats counters */
 	IOStats    *stats;
@@ -133,12 +173,18 @@ struct ReadStream
 	 */
 	BlockNumber buffered_blocknum;
 
+	/* Buffer to try for the pending read's first block, or InvalidBuffer. */
+	Buffer		pending_read_hint;
+
 	/*
 	 * The callback that will tell us which block numbers to read, and an
 	 * opaque pointer that will be pass to it for its own purposes.
 	 */
 	ReadStreamBlockNumberCB callback;
 	void	   *callback_private_data;
+
+	/* Hint ring, or NULL.  See ReadStreamHints. */
+	ReadStreamHints *hints;
 
 	/* Next expected block, for detecting sequential access. */
 	BlockNumber seq_blocknum;
@@ -261,6 +307,122 @@ read_stream_enable_stats(ReadStream *stream, IOStats *stats)
 		stream->stats->distance_capacity = stream->max_pinned_buffers;
 }
 
+/* Ring slot at the given distance from the head. */
+static inline int16
+read_stream_hint_index(ReadStreamHints *hints, int16 distance)
+{
+	int16		i = hints->head + distance;
+
+	return i >= READ_STREAM_HINT_RING_SIZE ? i - READ_STREAM_HINT_RING_SIZE : i;
+}
+
+/*
+ * Return the next block from the hint ring, refilling it from the callback.
+ *
+ * Each block's buffer mapping bucket is prefetched when it enters the ring,
+ * its mapping entry READ_STREAM_HINT_ENTRY positions before the head, and its
+ * descriptor and page READ_STREAM_HINT_DESC positions before the head, so
+ * that the three dependent cache misses of a buffer hit overlap with work on
+ * earlier blocks.
+ *
+ * The callback therefore runs up to READ_STREAM_HINT_RING_SIZE blocks ahead
+ * of the block returned here, from the first block on.
+ *
+ * If the callback calls read_stream_pause() while the ring holds blocks,
+ * the pause is taken back and applied again once the ring has drained,
+ * unless read_stream_resume() is called first, so the rest of the stream
+ * sees the same sequence of blocks and pauses as without the ring.
+ */
+static BlockNumber
+read_stream_get_hinted_block(ReadStream *stream, void *per_buffer_data)
+{
+	ReadStreamHints *hints = stream->hints;
+	size_t		pbsize = stream->per_buffer_data_size;
+	SMgrRelation smgr = stream->ios[0].op.smgr;
+	ForkNumber	forknum = stream->ios[0].op.forknum;
+	BlockNumber blocknum;
+
+	while (!hints->end && hints->count < READ_STREAM_HINT_RING_SIZE)
+	{
+		int16		tail = read_stream_hint_index(hints, hints->count);
+		void	   *slot = pbsize ? hints->data + pbsize * tail : NULL;
+
+		VALGRIND_MAKE_MEM_UNDEFINED(slot, pbsize);
+		stream->pause_called = false;
+		blocknum = stream->callback(stream, stream->callback_private_data,
+									slot);
+		if (blocknum == InvalidBlockNumber)
+		{
+			VALGRIND_MAKE_MEM_NOACCESS(slot, pbsize);
+			hints->end = true;
+			if (stream->pause_called)
+			{
+				/*
+				 * The blocks in the ring come before this pause.  Undo it;
+				 * read_stream_pause() has just saved the distances.
+				 */
+				stream->readahead_distance = stream->resume_readahead_distance;
+				stream->combine_distance = stream->resume_combine_distance;
+				hints->pause_pending = true;
+			}
+			break;
+		}
+		hints->blocks[tail] = blocknum;
+		hints->buffers[tail] = InvalidBuffer;
+		hints->hashes[tail] = BufferLookupHintBucket(smgr, forknum, blocknum);
+		hints->count++;
+	}
+
+	if (hints->count == 0)
+	{
+		/*
+		 * Like a stream without the ring, ask the callback again next time: a
+		 * consumer may call read_stream_resume(), or may simply call the
+		 * stream again after it has reported its end.
+		 */
+		hints->end = false;
+		if (hints->pause_pending)
+		{
+			hints->pause_pending = false;
+
+			/*
+			 * Unless the consumer has paused the stream itself meanwhile;
+			 * pausing again would lose the distances it saved.
+			 */
+			if (stream->readahead_distance != 0)
+				return read_stream_pause(stream);
+		}
+		return InvalidBlockNumber;
+	}
+
+	blocknum = hints->blocks[hints->head];
+	hints->last_block = blocknum;
+	hints->last_buffer = hints->buffers[hints->head];
+	if (pbsize && per_buffer_data)
+	{
+		VALGRIND_MAKE_MEM_UNDEFINED(per_buffer_data, pbsize);
+		memcpy(per_buffer_data, hints->data + pbsize * hints->head, pbsize);
+	}
+	/* Slots that hold no block are off limits, like the stream's queue. */
+	VALGRIND_MAKE_MEM_NOACCESS(hints->data + pbsize * hints->head, pbsize);
+	hints->head = read_stream_hint_index(hints, 1);
+	hints->count--;
+
+	if (hints->count > READ_STREAM_HINT_ENTRY)
+		BufferLookupHintEntry(hints->hashes[read_stream_hint_index(hints,
+																   READ_STREAM_HINT_ENTRY)]);
+	if (hints->count > READ_STREAM_HINT_DESC)
+	{
+		int16		i = read_stream_hint_index(hints, READ_STREAM_HINT_DESC);
+
+		hints->buffers[i] = BufferLookupHintPeek(smgr, forknum,
+												 hints->blocks[i],
+												 hints->hashes[i]);
+	}
+
+	return blocknum;
+}
+
 /*
  * Ask the callback which block it would like us to read next, with a one block
  * buffer in front to allow read_stream_unget_block() to work.
@@ -273,6 +435,8 @@ read_stream_get_block(ReadStream *stream, void *per_buffer_data)
 	blocknum = stream->buffered_blocknum;
 	if (blocknum != InvalidBlockNumber)
 		stream->buffered_blocknum = InvalidBlockNumber;
+	else if (stream->hints)
+		blocknum = read_stream_get_hinted_block(stream, per_buffer_data);
 	else
 	{
 		/*
@@ -443,6 +607,11 @@ read_stream_start_pending_read(ReadStream *stream)
 	while (stream->initialized_buffers < buffer_index + nblocks)
 		stream->buffers[stream->initialized_buffers++] = InvalidBuffer;
 	requested_nblocks = nblocks;
+	if (stream->pending_read_hint != InvalidBuffer)
+	{
+		stream->ios[io_index].op.recent_buffer = stream->pending_read_hint;
+		flags |= READ_BUFFERS_TRY_RECENT;
+	}
 	need_wait = StartReadBuffers(&stream->ios[io_index].op,
 								 &stream->buffers[buffer_index],
 								 stream->pending_read_blocknum,
@@ -543,6 +712,7 @@ read_stream_start_pending_read(ReadStream *stream)
 
 	/* Adjust the pending read to cover the remaining portion, if any. */
 	stream->pending_read_blocknum += nblocks;
+	stream->pending_read_hint = InvalidBuffer;
 	stream->pending_read_nblocks -= nblocks;
 
 	return true;
@@ -723,6 +893,10 @@ read_stream_look_ahead(ReadStream *stream)
 
 		/* This is the start of a new pending read. */
 		stream->pending_read_blocknum = blocknum;
+		stream->pending_read_hint =
+			(stream->hints && stream->hints->pin &&
+			 stream->hints->last_block == blocknum) ?
+			stream->hints->last_buffer : InvalidBuffer;
 		stream->pending_read_nblocks = 1;
 	}
 
@@ -886,6 +1060,31 @@ read_stream_begin_impl(int flags,
 	if (per_buffer_data_size > 0)
 		stream->per_buffer_data = (void *)
 			MAXALIGN(&stream->ios[Max(1, max_ios)]);
+
+	/*
+	 * The setting is read once, so a stream behaves the same way throughout.
+	 * Shared buffers only: local buffers have no shared mapping table.  The
+	 * ring costs a little and gains nothing unless the CPU can be told to
+	 * prefetch.
+	 */
+#ifdef PG_HAVE_PREFETCH_MEM
+	if (read_stream_hints != READ_STREAM_HINTS_OFF &&
+		(flags & READ_STREAM_HIT_HINTS) != 0 &&
+		!SmgrIsTemp(smgr))
+	{
+		ReadStreamHints *hints;
+
+		hints = palloc0(MAXALIGN(sizeof(ReadStreamHints)) +
+						per_buffer_data_size * READ_STREAM_HINT_RING_SIZE);
+		hints->data = (char *) hints + MAXALIGN(sizeof(ReadStreamHints));
+		hints->pin = read_stream_hints == READ_STREAM_HINTS_PIN;
+		hints->last_block = InvalidBlockNumber;
+		VALGRIND_MAKE_MEM_NOACCESS(hints->data,
+								   per_buffer_data_size * READ_STREAM_HINT_RING_SIZE);
+		stream->hints = hints;
+	}
+#endif
+	stream->pending_read_hint = InvalidBuffer;
 
 	stream->sync_mode = io_method == IOMETHOD_SYNC;
 	stream->batch_mode = flags & READ_STREAM_USE_BATCHING;
@@ -1100,6 +1299,13 @@ read_stream_next_buffer(ReadStream *stream, void **per_buffer_data)
 			 * held at the same time, the model used here is that the stream
 			 * holds only one, and the other now belongs to the caller.
 			 */
+			if (stream->hints && stream->hints->pin &&
+				stream->hints->last_block == next_blocknum &&
+				stream->hints->last_buffer != InvalidBuffer)
+			{
+				stream->ios[0].op.recent_buffer = stream->hints->last_buffer;
+				flags |= READ_BUFFERS_TRY_RECENT;
+			}
 			if (likely(!StartReadBuffer(&stream->ios[0].op,
 										&stream->buffers[oldest_buffer_index],
 										next_blocknum,
@@ -1390,6 +1596,9 @@ read_stream_next_block(ReadStream *stream, BufferAccessStrategy *strategy)
 BlockNumber
 read_stream_pause(ReadStream *stream)
 {
+	/* Lets the hint ring see that its call of the callback paused. */
+	stream->pause_called = true;
+
 	stream->resume_readahead_distance = stream->readahead_distance;
 	stream->resume_combine_distance = stream->combine_distance;
 	stream->readahead_distance = 0;
@@ -1405,6 +1614,30 @@ read_stream_pause(ReadStream *stream)
 void
 read_stream_resume(ReadStream *stream)
 {
+	if (stream->hints)
+	{
+		/* The callback may be asked for blocks again. */
+		stream->hints->end = false;
+
+		/*
+		 * A pause still queued behind hinted blocks has now been answered. It
+		 * must not be applied, or the stream would end with nobody to resume
+		 * it.  The stream never stopped, so its distances are current and
+		 * must be left alone.
+		 */
+		if (stream->hints->pause_pending)
+		{
+			stream->hints->pause_pending = false;
+
+			/*
+			 * Unless the consumer has paused the stream itself since: then
+			 * the distances are zero and must be restored below.
+			 */
+			if (stream->readahead_distance != 0)
+				return;
+		}
+	}
+
 	stream->readahead_distance = stream->resume_readahead_distance;
 	stream->combine_distance = stream->resume_combine_distance;
 }
@@ -1449,8 +1682,20 @@ read_stream_reset(ReadStream *stream)
 	/* Forget pending reads. */
 	stream->pending_read_nblocks = 0;
 
-	/* Forget buffered block number and fast path state. */
+	/* Forget buffered and hinted block numbers and fast path state. */
 	stream->buffered_blocknum = InvalidBlockNumber;
+	if (stream->hints)
+	{
+		stream->hints->head = 0;
+		stream->hints->count = 0;
+		stream->hints->end = false;
+		stream->hints->pause_pending = false;
+		stream->hints->last_block = InvalidBlockNumber;
+		VALGRIND_MAKE_MEM_NOACCESS(stream->hints->data,
+								   stream->per_buffer_data_size *
+								   READ_STREAM_HINT_RING_SIZE);
+	}
+	stream->pending_read_hint = InvalidBuffer;
 	stream->fast_path = false;
 
 	/* Unpin anything that wasn't consumed. */
@@ -1493,5 +1738,7 @@ void
 read_stream_end(ReadStream *stream)
 {
 	read_stream_reset(stream);
+	if (stream->hints)
+		pfree(stream->hints);
 	pfree(stream);
 }
