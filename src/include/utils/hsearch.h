@@ -134,6 +134,10 @@ extern uint32 get_hash_value(HTAB *hashp, const void *keyPtr);
 extern void *hash_search_with_hash_value(HTAB *hashp, const void *keyPtr,
 										 uint32 hashvalue, HASHACTION action,
 										 bool *foundPtr);
+extern void hash_prefetch_bucket(HTAB *hashp, uint32 hashvalue);
+extern void hash_prefetch_entry(HTAB *hashp, uint32 hashvalue);
+extern void *hash_peek_unlocked(HTAB *hashp, const void *keyPtr,
+								uint32 hashvalue);
 extern bool hash_update_hash_key(HTAB *hashp, void *existingEntry,
 								 const void *newKeyPtr);
 extern int64 hash_get_num_entries(HTAB *hashp);
