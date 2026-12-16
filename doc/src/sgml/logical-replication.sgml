@@ -3186,7 +3186,8 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
     <application>pg_upgrade</application> attempts to migrate subscription
     dependencies which includes the subscription's table information present in
     <link linkend="catalog-pg-subscription-rel">pg_subscription_rel</link>
-    system catalog and also the subscription's replication origin. This allows
+    system catalog (including its sequence entries) and also the
+    subscription's replication origin. This allows
     logical replication on the new subscriber to continue from where the
     old subscriber was up to. Migration of subscription dependencies is only
     supported when the old cluster is version 17.0 or later. Subscription
@@ -3209,6 +3210,19 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
     </para>
    </note>
 
+   <note>
+    <para>
+     Sequence values are not kept up to date by logical replication, and
+     <application>pg_upgrade</application> preserves the values the sequences
+     had on the old subscriber. These can lag behind the publisher. Before
+     using the upgraded subscriber for writes, or switching over to it, run
+     <link linkend="sql-altersubscription-params-refresh-sequences">
+     <command>ALTER SUBSCRIPTION ... REFRESH SEQUENCES</command></link>
+     to re-synchronize the sequences already known to the subscription. See
+     <xref linkend="logical-replication-sequences"/> for details.
+    </para>
+   </note>
+
    <para>
     There are some prerequisites for <application>pg_upgrade</application> to
     be able to upgrade the subscriptions. If these are not met an error
@@ -3218,7 +3232,8 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
    <itemizedlist>
     <listitem>
      <para>
-      All the subscription tables in the old subscriber should be in state
+      All the subscription tables and sequences in the old subscriber should be
+      in state
       <literal>i</literal> (initialize) or <literal>r</literal> (ready). This
       can be verified by checking <link linkend="catalog-pg-subscription-rel">pg_subscription_rel</link>.<structfield>srsubstate</structfield>.
      </para>
