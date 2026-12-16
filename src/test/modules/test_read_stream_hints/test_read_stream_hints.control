@@ -1,0 +1,4 @@
+comment = 'Test code for read stream hit hints'
+default_version = '1.0'
+module_pathname = '$libdir/test_read_stream_hints'
+relocatable = true
