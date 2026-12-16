@@ -582,6 +582,20 @@ extern "C++"
 #endif
 
 /*
+ * pg_prefetch_mem(addr, rw) tells the CPU that the cache line at addr will
+ * be accessed soon; rw is 1 if it will be written, else 0.  The address need
+ * not be valid.  Where the compiler has no such builtin this does nothing,
+ * and PG_HAVE_PREFETCH_MEM is not defined, so that code which only pays off
+ * with a real prefetch can be compiled out.
+ */
+#ifdef __GNUC__
+#define PG_HAVE_PREFETCH_MEM 1
+#define pg_prefetch_mem(addr, rw) __builtin_prefetch((addr), (rw))
+#else
+#define pg_prefetch_mem(addr, rw) ((void) 0)
+#endif
+
+/*
  * When we call clang to generate bitcode, we might be using configure results
  * from a different compiler, which might not be fully compatible with the
  * clang we are using.  The fully correct solution would be to run a separate

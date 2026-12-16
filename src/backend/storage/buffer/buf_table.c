@@ -87,6 +87,41 @@ BufTableHashCode(BufferTag *tagPtr)
 }
 
 /*
+ * BufTablePrefetchBucket, BufTablePrefetchEntry
+ *		Warm the cache lines a later BufTableLookup of hashcode reads: first
+ *		the bucket slot, then (once that has arrived) its first entry. Need
+ *		no lock; they are hints only.
+ */
+void
+BufTablePrefetchBucket(uint32 hashcode)
+{
+	hash_prefetch_bucket(SharedBufHash, hashcode);
+}
+
+void
+BufTablePrefetchEntry(uint32 hashcode)
+{
+	hash_prefetch_entry(SharedBufHash, hashcode);
+}
+
+/*
+ * BufTablePeekBufferId
+ *		Buffer ID the tag probably maps to, or -1, read without the mapping
+ *		lock. Only for prefetch hints: the answer may already be wrong.
+ */
+int
+BufTablePeekBufferId(BufferTag *tagPtr, uint32 hashcode)
+{
+	BufferLookupEnt *ent = hash_peek_unlocked(SharedBufHash, tagPtr, hashcode);
+	int			id;
+
+	if (ent == NULL)
+		return -1;
+	id = *((volatile int *) &ent->id);
+	return (id >= 0 && id < NBuffers) ? id : -1;
+}
+
+/*
  * BufTableLookup
  *		Lookup the given BufferTag; return buffer ID, or -1 if not found
  *
