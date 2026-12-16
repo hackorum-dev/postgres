@@ -431,6 +431,13 @@ FROM pg_parameter_acl WHERE parname = 'work_mem';
  ("parameter ACL",{work_mem},{})
 (1 row)
 
+SELECT pg_get_acl(tableoid, oid, 0) = paracl
+FROM pg_parameter_acl WHERE parname = 'work_mem';
+ ?column? 
+----------
+ t
+(1 row)
+
 SELECT classid::regclass,
        (SELECT parname FROM pg_parameter_acl WHERE oid = goa.objid) AS parname,
        objsubid

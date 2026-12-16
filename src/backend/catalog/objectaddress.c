@@ -371,6 +371,20 @@ static const ObjectPropertyType ObjectProperty[] =
 		true
 	},
 	{
+		"parameter ACL",
+		ParameterAclRelationId,
+		ParameterAclOidIndexId,
+		PARAMETERACLOID,
+		SYSCACHEID_INVALID,
+		Anum_pg_parameter_acl_oid,
+		InvalidAttrNumber,
+		InvalidAttrNumber,
+		InvalidAttrNumber,
+		Anum_pg_parameter_acl_paracl,
+		OBJECT_PARAMETER_ACL,
+		false
+	},
+	{
 		"role",
 		AuthIdRelationId,
 		AuthIdOidIndexId,
@@ -4500,6 +4514,11 @@ pg_get_acl(PG_FUNCTION_ARGS)
 	/* for large objects, the catalog to look at is pg_largeobject_metadata */
 	catalogId = (classId == LargeObjectRelationId) ?
 		LargeObjectMetadataRelationId : classId;
+
+	/* return NULL for catalogs not in ObjectProperty[] */
+	if (!is_objectclass_supported(catalogId))
+		PG_RETURN_NULL();
+
 	Anum_acl = get_object_attnum_acl(catalogId);
 
 	/* return NULL if no ACL field for this catalog */

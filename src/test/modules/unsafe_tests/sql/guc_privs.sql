@@ -171,6 +171,8 @@ SELECT pg_identify_object(tableoid, oid, 0)
 FROM pg_parameter_acl WHERE parname = 'work_mem';
 SELECT pg_identify_object_as_address(tableoid, oid, 0)
 FROM pg_parameter_acl WHERE parname = 'work_mem';
+SELECT pg_get_acl(tableoid, oid, 0) = paracl
+FROM pg_parameter_acl WHERE parname = 'work_mem';
 SELECT classid::regclass,
        (SELECT parname FROM pg_parameter_acl WHERE oid = goa.objid) AS parname,
        objsubid
