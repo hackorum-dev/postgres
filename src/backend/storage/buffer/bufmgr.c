@@ -64,6 +64,7 @@
 #include "storage/read_stream.h"
 #include "storage/smgr.h"
 #include "storage/standby.h"
+#include "utils/injection_point.h"
 #include "utils/memdebug.h"
 #include "utils/memutils.h"
 #include "utils/ps_status.h"
@@ -1219,6 +1220,99 @@ ZeroAndLockBuffer(Buffer buffer, ReadBufferMode mode, bool already_valid)
 }
 
 /*
+ * BufferLookupHintBucket, BufferLookupHintEntry, BufferLookupHintPeek
+ *
+ * Three steps that start the cache misses of a later lookup and pin of a
+ * block in shared buffers, for a caller that knows the block some time
+ * before it reads it.  Each step touches a cache line that the step before
+ * it prefetched, so the caller should let other work happen between them.
+ * None of them takes a lock, and all of them are hints only.
+ *
+ * BufferLookupHintBucket() prefetches the mapping table bucket and returns
+ * the hash code that the other two take.  BufferLookupHintEntry() prefetches
+ * the mapping entry.  BufferLookupHintPeek() reads the mapping entry without
+ * the partition lock, prefetches the descriptor and page of the buffer it
+ * names, and returns that buffer, or InvalidBuffer.  The buffer may hold
+ * some other block by the time it is used; StartReadBuffers() with
+ * READ_BUFFERS_TRY_RECENT checks.
+ */
+uint32
+BufferLookupHintBucket(SMgrRelation smgr, ForkNumber forkNum,
+					   BlockNumber blockNum)
+{
+	BufferTag	tag;
+	uint32		hashcode;
+
+	InitBufferTag(&tag, &smgr->smgr_rlocator.locator, forkNum, blockNum);
+	hashcode = BufTableHashCode(&tag);
+	BufTablePrefetchBucket(hashcode);
+
+	return hashcode;
+}
+
+void
+BufferLookupHintEntry(uint32 hashcode)
+{
+	BufTablePrefetchEntry(hashcode);
+}
+
+Buffer
+BufferLookupHintPeek(SMgrRelation smgr, ForkNumber forkNum,
+					 BlockNumber blockNum, uint32 hashcode)
+{
+	BufferTag	tag;
+	int			buf_id;
+
+	InitBufferTag(&tag, &smgr->smgr_rlocator.locator, forkNum, blockNum);
+	buf_id = BufTablePeekBufferId(&tag, hashcode);
+	if (buf_id < 0)
+		return InvalidBuffer;
+
+	/* The pin writes to the descriptor, so prefetch it with write intent. */
+	pg_prefetch_mem(GetBufferDescriptor(buf_id), 1);
+	pg_prefetch_mem(BufferGetBlock(buf_id + 1), 0);
+
+	return buf_id + 1;
+}
+
+/*
+ * Pin a shared buffer by ID if it is valid and holds the given block,
+ * without consulting the buffer mapping table.  Returns false, holding no
+ * pin, if the buffer holds something else or is not valid.
+ */
+static bool
+PinRecentBufferForBlock(SMgrRelation smgr, ForkNumber forkNum,
+						BlockNumber blockNum, BufferAccessStrategy strategy,
+						Buffer recent_buffer)
+{
+	BufferDesc *bufHdr;
+	BufferTag	tag;
+
+	/* The caller's guess need not even be a shared buffer. */
+	if (recent_buffer <= 0 || recent_buffer > NBuffers)
+		return false;
+
+	bufHdr = GetBufferDescriptor(recent_buffer - 1);
+	InitBufferTag(&tag, &smgr->smgr_rlocator.locator, forkNum, blockNum);
+
+	/* Unlocked check first, so a stale ID rarely bumps a usage count */
+	if (!BufferTagsEqual(&tag, &bufHdr->tag))
+		return false;
+
+	ResourceOwnerEnlarge(CurrentResourceOwner);
+	ReservePrivateRefCountEntry();
+	if (!PinBuffer(bufHdr, strategy, true))
+		return false;
+
+	/* The pin keeps the tag from changing; check it again */
+	if (BufferTagsEqual(&tag, &bufHdr->tag))
+		return true;
+
+	UnpinBuffer(bufHdr);
+	return false;
+}
+
+/*
  * Pin a buffer for a given block.  *foundPtr is set to true if the block was
  * already present, or false if more work is required to either read it in or
  * zero it.
@@ -1384,6 +1478,13 @@ StartReadBuffersImpl(ReadBuffersOperation *operation,
 	bool		did_start_io;
 	IOContext	io_context;
 	IOObject	io_object;
+	Buffer		recent_buffer = InvalidBuffer;
+
+	if (flags & READ_BUFFERS_TRY_RECENT)
+	{
+		recent_buffer = operation->recent_buffer;
+		flags &= ~READ_BUFFERS_TRY_RECENT;
+	}
 
 	Assert(*nblocks == 1 || allow_forwarding);
 	Assert(*nblocks > 0);
@@ -1445,6 +1546,32 @@ StartReadBuffersImpl(ReadBuffersOperation *operation,
 				bufHdr = GetBufferDescriptor(buffers[i] - 1);
 			Assert(pg_atomic_read_u64(&bufHdr->state) & BM_TAG_VALID);
 			found = pg_atomic_read_u64(&bufHdr->state) & BM_VALID;
+		}
+		else if (i == 0 && recent_buffer != InvalidBuffer &&
+				 operation->persistence != RELPERSISTENCE_TEMP &&
+				 PinRecentBufferForBlock(operation->smgr, operation->forknum,
+										 blockNum, operation->strategy,
+										 recent_buffer))
+		{
+			/* Same probes and accounting as a hit in PinBufferForBlock() */
+			buffers[i] = recent_buffer;
+			found = true;
+
+			/*
+			 * For tests that count these.  This can run in AIO batch mode
+			 * with I/O staged, so a callback here must not wait.
+			 */
+			INJECTION_POINT("read-buffers-recent-buffer-hit", NULL);
+			TRACE_POSTGRESQL_BUFFER_READ_START(operation->forknum, blockNum,
+											   operation->smgr->smgr_rlocator.locator.spcOid,
+											   operation->smgr->smgr_rlocator.locator.dbOid,
+											   operation->smgr->smgr_rlocator.locator.relNumber,
+											   operation->smgr->smgr_rlocator.backend);
+			TrackBufferHit(io_object, io_context, operation->rel,
+						   operation->persistence, operation->smgr,
+						   operation->forknum, blockNum);
+			if (operation->rel)
+				pgstat_count_buffer_read(operation->rel);
 		}
 		else
 		{
