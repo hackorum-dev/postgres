@@ -142,6 +142,16 @@ clauselist_selectivity_ext(PlannerInfo *root,
 	 * it has extended statistics, try to apply those.
 	 */
 	rel = find_single_rel_for_clauses(root, clauses);
+
+	/*
+	 * Estimation of a baserel parameterized scan restrictions.
+	 * To be comparable with alternative scans it should use extended statistics
+	 * for scan filters as well.  Parameterised join clause will be filtered out
+	 * later during estimation.
+	 */
+	if (rel == NULL && varRelid != 0)
+		rel = find_base_rel(root, varRelid);
+
 	if (use_extended_stats && rel && rel->rtekind == RTE_RELATION && rel->statlist != NIL)
 	{
 		/*
