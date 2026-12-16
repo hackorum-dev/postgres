@@ -1593,15 +1593,15 @@ include_dir 'conf.d'
         list.  It does not need to match the key type used by the server
         certificate.  This parameter can only be set in the
         <filename>postgresql.conf</filename> file or on the server command line.
-        The default is <literal>X25519:prime256v1</literal>.
+        If left blank, the set of groups configured in the underlying SSL library
+        will be used.
        </para>
 
        <note>
         <para>
          <literal>X25519</literal> is not allowed when
          <productname>OpenSSL</productname> is configured for FIPS mode and
-         must be removed from the server configuration when FIPS mode is
-         enabled.
+         must not be listed in this setting when FIPS mode is enabled.
         </para>
        </note>
 
