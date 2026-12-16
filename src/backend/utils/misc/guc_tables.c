@@ -89,6 +89,7 @@
 #include "storage/predicate.h"
 #include "storage/proc.h"
 #include "storage/procnumber.h"
+#include "storage/read_stream.h"
 #include "storage/standby.h"
 #include "tcop/backend_startup.h"
 #include "tcop/tcopprot.h"
@@ -396,6 +397,13 @@ static const struct config_enum_entry huge_pages_status_options[] = {
 	{"off", HUGE_PAGES_OFF, false},
 	{"on", HUGE_PAGES_ON, false},
 	{"unknown", HUGE_PAGES_UNKNOWN, false},
+	{NULL, 0, false}
+};
+
+static const struct config_enum_entry read_stream_hints_options[] = {
+	{"off", READ_STREAM_HINTS_OFF, false},
+	{"prefetch", READ_STREAM_HINTS_PREFETCH, false},
+	{"pin", READ_STREAM_HINTS_PIN, false},
 	{NULL, 0, false}
 };
 

@@ -71,6 +71,32 @@
  */
 #define READ_STREAM_USE_BATCHING 0x08
 
+/*
+ * The stream's blocks are scattered and likely to be in shared buffers, and
+ * the callback's choice of blocks does not depend on the consumer having
+ * processed earlier buffers.  The stream may then call the callback several
+ * blocks early in order to prefetch buffer mapping entries and descriptors.
+ *
+ * A callback of such a stream must expect the following.  It is asked for
+ * blocks that the stream may never read: read_stream_reset() and
+ * read_stream_end() discard the ones it has handed over that were not
+ * reached.  The per-buffer data pointer it is given is not the one the
+ * consumer later sees, so it must not keep it; the contents are copied.  If
+ * it calls read_stream_pause(), the stream pauses only after returning the
+ * blocks the callback handed over before that.
+ */
+#define READ_STREAM_HIT_HINTS 0x10
+
+/* Values of the read_stream_hints developer setting */
+typedef enum ReadStreamHintsMode
+{
+	READ_STREAM_HINTS_OFF,		/* ignore READ_STREAM_HIT_HINTS */
+	READ_STREAM_HINTS_PREFETCH, /* prefetch only */
+	READ_STREAM_HINTS_PIN,		/* also pin by the peeked buffer ID */
+} ReadStreamHintsMode;
+
+extern PGDLLIMPORT int read_stream_hints;
+
 struct ReadStream;
 typedef struct ReadStream ReadStream;
 struct IOStats;
