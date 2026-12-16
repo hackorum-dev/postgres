@@ -3381,6 +3381,10 @@ PinBuffer(BufferDesc *buf, BufferAccessStrategy strategy,
 		 */
 		result = (pg_atomic_read_u64(&buf->state) & BM_VALID) != 0;
 
+		/* As above, a buffer that is not valid must not be pinned. */
+		if (unlikely(skip_if_not_valid && !result))
+			return false;
+
 		Assert(ref->data.refcount > 0);
 		ref->data.refcount++;
 		ResourceOwnerRememberBuffer(CurrentResourceOwner, b);
