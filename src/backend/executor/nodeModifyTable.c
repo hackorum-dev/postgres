@@ -3756,10 +3756,17 @@ lmerge_matched:
 									 * count, if we're instrumenting the
 									 * query, to get the correct "skipped" row
 									 * count --- see show_modifytable_info().
+									 *
+									 * Ignore DO NOTHING actions when deciding
+									 * whether this is a full join, as in
+									 * transform_MERGE_to_join().  We retain
+									 * the join condition only for NOT MATCHED
+									 * BY SOURCE actions, and only NOT MATCHED
+									 * BY TARGET actions can insert.
 									 */
 									if (outerPlanState(mtstate)->instrument &&
-										mergeActions[MERGE_WHEN_NOT_MATCHED_BY_SOURCE] &&
-										mergeActions[MERGE_WHEN_NOT_MATCHED_BY_TARGET])
+										resultRelInfo->ri_MergeJoinCondition != NULL &&
+										(mtstate->mt_merge_subcommands & MERGE_INSERT) != 0)
 										InstrUpdateTupleCount(outerPlanState(mtstate)->instrument, 1.0);
 								}
 							}
