@@ -14078,8 +14078,9 @@ ATExecValidateConstraint(List **wqueue, Relation rel, char *constrName,
 
 	if (!con->conenforced)
 		ereport(ERROR,
-				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-				 errmsg("cannot validate NOT ENFORCED constraint")));
+				errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				errmsg("cannot validate NOT ENFORCED constraint \"%s\" of relation \"%s\"",
+					   constrName, RelationGetRelationName(rel)));
 
 	if (!con->convalidated)
 	{
