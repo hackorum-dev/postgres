@@ -240,6 +240,21 @@ exec sql end declare section;
 	strcpy(msg, "deallocate prepare");
 	exec sql at test1 deallocate prepare st_id2;
 
+	/*
+	 * CLOSE must match the cursor name case-insensitively, like DECLARE,
+	 * OPEN and FETCH do, so that it resolves the cursor's connection.  The
+	 * cursor lives on test1 while the current connection is test2; closing
+	 * it with a different-case name and no AT clause must still reach test1.
+	 */
+	strcpy(msg, "declare mixed_cur");
+	exec sql at test1 declare mixed_cur cursor for select id from t1 order by id;
+
+	strcpy(msg, "open mixed_cur");
+	exec sql at test1 open mixed_cur;
+
+	strcpy(msg, "close MIXED_CUR");
+	exec sql close MIXED_CUR;
+
 	/* End test */
 
 	strcpy(msg, "drop");

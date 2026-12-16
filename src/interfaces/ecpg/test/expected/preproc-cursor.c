@@ -823,36 +823,63 @@ if (sqlca.sqlcode < 0) exit (1);}
 #line 241 "cursor.pgc"
 
 
+	/*
+	 * CLOSE must match the cursor name case-insensitively, like DECLARE,
+	 * OPEN and FETCH do, so that it resolves the cursor's connection.  The
+	 * cursor lives on test1 while the current connection is test2; closing
+	 * it with a different-case name and no AT clause must still reach test1.
+	 */
+	strcpy(msg, "declare mixed_cur");
+	/* declare mixed_cur cursor for select id from t1 order by id */
+#line 250 "cursor.pgc"
+
+
+	strcpy(msg, "open mixed_cur");
+	{ ECPGdo(__LINE__, 0, 1, "test1", 0, ECPGst_normal, "declare mixed_cur cursor for select id from t1 order by id", ECPGt_EOIT, ECPGt_EORT);
+#line 253 "cursor.pgc"
+
+if (sqlca.sqlcode < 0) exit (1);}
+#line 253 "cursor.pgc"
+
+
+	strcpy(msg, "close MIXED_CUR");
+	{ ECPGdo(__LINE__, 0, 1, "test1", 0, ECPGst_normal, "close MIXED_CUR", ECPGt_EOIT, ECPGt_EORT);
+#line 256 "cursor.pgc"
+
+if (sqlca.sqlcode < 0) exit (1);}
+#line 256 "cursor.pgc"
+
+
 	/* End test */
 
 	strcpy(msg, "drop");
 	{ ECPGdo(__LINE__, 0, 1, "test1", 0, ECPGst_normal, "drop table t1", ECPGt_EOIT, ECPGt_EORT);
-#line 246 "cursor.pgc"
+#line 261 "cursor.pgc"
 
 if (sqlca.sqlcode < 0) exit (1);}
-#line 246 "cursor.pgc"
+#line 261 "cursor.pgc"
 
 	{ ECPGdo(__LINE__, 0, 1, "test2", 0, ECPGst_normal, "drop table t1", ECPGt_EOIT, ECPGt_EORT);
-#line 247 "cursor.pgc"
+#line 262 "cursor.pgc"
 
 if (sqlca.sqlcode < 0) exit (1);}
-#line 247 "cursor.pgc"
+#line 262 "cursor.pgc"
 
 
 	strcpy(msg, "commit");
 	{ ECPGtrans(__LINE__, "test1", "commit");
-#line 250 "cursor.pgc"
+#line 265 "cursor.pgc"
 
 if (sqlca.sqlcode < 0) exit (1);}
-#line 250 "cursor.pgc"
+#line 265 "cursor.pgc"
 
 
 	strcpy(msg, "disconnect");
 	{ ECPGdisconnect(__LINE__, "ALL");
-#line 253 "cursor.pgc"
+#line 268 "cursor.pgc"
 
 if (sqlca.sqlcode < 0) exit (1);}
-#line 253 "cursor.pgc"
+#line 268 "cursor.pgc"
 
 
 	return 0;
