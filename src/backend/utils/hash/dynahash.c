@@ -1692,6 +1692,85 @@ hash_initial_lookup(HTAB *hashp, uint32 hashvalue, HASHBUCKET **bucketptr)
 	return bucket;
 }
 
+/*
+ * The unlocked functions below are only safe on a shared, partitioned table
+ * of fixed size.  A partitioned table never splits buckets, so its directory
+ * and segments never change after creation; a fixed-size table allocates no
+ * elements later; and a shared table's elements are never unmapped.
+ *
+ * These functions read memory that other backends modify under a partition
+ * lock they do not take.  That is a data race by intent: the values read are
+ * only ever used as hints.
+ */
+#define HASH_UNLOCKED_OK(hashp) \
+	((hashp)->isshared && (hashp)->hctl->isfixed && IS_PARTITIONED((hashp)->hctl))
+
+/* Longest chain hash_peek_unlocked() follows before giving up */
+#define HASH_PEEK_MAX_CHAIN 8
+
+/*
+ * Prefetch the bucket slot a later lookup of hashvalue will read.  Takes no
+ * lock and reads only the table header and directory.
+ */
+void
+hash_prefetch_bucket(HTAB *hashp, uint32 hashvalue)
+{
+	HASHBUCKET *bucketptr;
+
+	Assert(HASH_UNLOCKED_OK(hashp));
+	(void) hash_initial_lookup(hashp, hashvalue, &bucketptr);
+	pg_prefetch_mem(bucketptr, 0);
+}
+
+/*
+ * Prefetch the first element in hashvalue's bucket.  Reads the bucket slot
+ * without a lock; the pointer is only a hint, since prefetching a stale
+ * address cannot fault.
+ */
+void
+hash_prefetch_entry(HTAB *hashp, uint32 hashvalue)
+{
+	HASHBUCKET *bucketptr;
+	HASHBUCKET	first;
+
+	Assert(HASH_UNLOCKED_OK(hashp));
+	(void) hash_initial_lookup(hashp, hashvalue, &bucketptr);
+	first = *((volatile HASHBUCKET *) bucketptr);
+	if (first != NULL)
+		pg_prefetch_mem(first, 0);
+}
+
+/*
+ * Find keyPtr's entry without a lock, for use as a hint only.
+ *
+ * The chain may change underneath.  The walk can follow a link onto a free
+ * list and match an element that was deleted and still holds its old key,
+ * and it can match an element that is being inserted, whose key is already
+ * written but whose payload is not.  So the result may be missing, stale, or
+ * an entry whose contents do not yet belong to the key; the caller must
+ * verify whatever it reads from it by other means.  The walk is bounded and
+ * touches only shared memory the table owns, so it cannot fault or loop.
+ */
+pg_attribute_no_sanitize_function()
+void *
+hash_peek_unlocked(HTAB *hashp, const void *keyPtr, uint32 hashvalue)
+{
+	HASHBUCKET *bucketptr;
+	HASHBUCKET	curr;
+
+	Assert(HASH_UNLOCKED_OK(hashp));
+	(void) hash_initial_lookup(hashp, hashvalue, &bucketptr);
+	curr = *((volatile HASHBUCKET *) bucketptr);
+	for (int i = 0; curr != NULL && i < HASH_PEEK_MAX_CHAIN; i++)
+	{
+		if (curr->hashvalue == hashvalue &&
+			hashp->match(ELEMENTKEY(curr), keyPtr, hashp->keysize) == 0)
+			return ELEMENTKEY(curr);
+		curr = *((volatile HASHBUCKET *) &curr->link);
+	}
+	return NULL;
+}
+
 /* complain when we have detected a corrupted hashtable */
 static void
 hash_corrupted(HTAB *hashp)
