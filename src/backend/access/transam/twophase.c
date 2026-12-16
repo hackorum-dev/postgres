@@ -2447,6 +2447,9 @@ RecordTransactionCommitPrepared(TransactionId xid,
 								   committs,
 								   replorigin_xact_state.origin);
 
+	/* The origin LSN and timestamp are only for this transaction */
+	replorigin_xact_clear(false);
+
 	/*
 	 * We don't currently try to sleep before flush here ... nor is there any
 	 * support for async commit of a prepared xact (the very idea is probably
@@ -2540,6 +2543,9 @@ RecordTransactionAbortPrepared(TransactionId xid,
 		/* Move LSNs forward for this replication origin */
 		replorigin_session_advance(replorigin_xact_state.origin_lsn,
 								   XactLastRecEnd);
+
+	/* The origin LSN and timestamp are only for this transaction */
+	replorigin_xact_clear(false);
 
 	/* Always flush, since we're about to remove the 2PC state file */
 	XLogFlush(recptr);
