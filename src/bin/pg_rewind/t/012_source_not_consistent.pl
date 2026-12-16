@@ -94,4 +94,50 @@ $partial->init_from_backup($primary, 'partial');
 start_and_stop($partial, qr/redo starts at/);
 check_refused($partial, 'source stopped before the end of the backup');
 
+# A server stopped during crash recovery must not look like a cleanly
+# stopped standby.  Generate enough WAL after a checkpoint that crash
+# recovery replays no checkpoint record and is still running when it is
+# stopped.
+$primary->append_conf('postgresql.conf',
+	"max_wal_size = 1GB\ncheckpoint_timeout = 1h\n");
+$primary->restart;
+$primary->safe_psql('postgres',
+	'CHECKPOINT; CREATE TABLE big AS SELECT generate_series(1, 1000000) AS a'
+);
+$primary->stop('immediate');
+my $log_offset = -s $primary->logfile;
+system_or_bail(
+	'pg_ctl',
+	'--pgdata' => $primary->data_dir,
+	'--log' => $primary->logfile,
+	'--options' => '--port=' . $primary->port,
+	'--no-wait', 'start');
+$primary->wait_for_log(qr/redo starts at/, $log_offset);
+system_or_bail(
+	'pg_ctl',
+	'--pgdata' => $primary->data_dir,
+	'--mode' => 'fast', 'stop');
+
+SKIP:
+{
+	skip 'crash recovery completed before the shutdown request', 2
+	  if slurp_file($primary->logfile, $log_offset) =~ /redo done at/;
+
+	my ($controldata) =
+	  run_command([ 'pg_controldata', $primary->data_dir ]);
+	like(
+		$controldata,
+		qr/^Database cluster state:\s+in crash recovery$/m,
+		'server stopped during crash recovery keeps its state');
+	command_fails_like(
+		[
+			'pg_rewind',
+			'--source-pgdata' => $primary->data_dir,
+			'--target-pgdata' => $target->data_dir,
+			'--no-sync',
+		],
+		qr/source data directory must be shut down cleanly/,
+		'source stopped during crash recovery');
+}
+
 done_testing();
