@@ -2155,11 +2155,16 @@ initialize_dh(SSL_CTX *context, bool isServerStart)
 /*
  * Set the group(s) to use for TLS key exchange.  This is much simpler
  * than the static DH parameters, as we just need to provide the
- * colon-separated list of group names to OpenSSL.
+ * colon-separated list of group names to OpenSSL.  If ssl_groups is empty,
+ * leave the context alone so that the system-wide library configuration apply
+ * (such as a FIPS or crypto policy).
  */
 static bool
 initialize_groups(SSL_CTX *context, bool isServerStart)
 {
+	if (SSLNamedGroups[0] == '\0')
+		return true;
+
 	if (SSL_CTX_set1_groups_list(context, SSLNamedGroups) != 1)
 	{
 		/*
