@@ -201,6 +201,11 @@ $result = $node->restart(fail_ok => 1);
 is($result, 0, 'restart fails with incorrect groups');
 ok($node->log_contains(qr/no SSL error reported/) == 0,
 	'error message translated');
+
+# An empty ssl_groups leaves the SSL library's default groups in place.
+$node->append_conf('sslconfig.conf', qq{ssl_groups=''});
+$result = $node->restart(fail_ok => 1);
+is($result, 1, 'restart succeeds with empty ssl_groups');
 $node->append_conf('ssl_config.conf', qq{ssl_groups='prime256v1'});
 $result = $node->restart(fail_ok => 1);
 
