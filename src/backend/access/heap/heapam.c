@@ -548,6 +548,7 @@ initscan(HeapScanDesc scan, ScanKey key, bool keep_startblock)
 		{
 			scan->rs_read_stream =
 				read_stream_begin_relation(READ_STREAM_DEFAULT |
+										   READ_STREAM_HIT_HINTS |
 										   READ_STREAM_USE_BATCHING,
 										   scan->rs_strategy,
 										   scan->rs_base.rs_rd,
