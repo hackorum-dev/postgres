@@ -7284,6 +7284,11 @@ foreign_join_ok(PlannerInfo *root, RelOptInfo *joinrel, JoinType jointype,
 	 * either locally or remotely; the same is true for pushed-down conditions
 	 * at an outer join.
 	 *
+	 * A semi-join is deparsed as an EXISTS subquery, and its conditions are
+	 * evaluated inside it (see the JOIN_SEMI case below), so they must all be
+	 * shippable too.  A local condition would have to be checked after the
+	 * join, but inner rel columns are not available there.
+	 *
 	 * Note we might return failure after having already scribbled on
 	 * fpinfo->remote_conds and fpinfo->local_conds.  That's okay because we
 	 * won't consult those lists again if we deem the join unshippable.
@@ -7306,6 +7311,8 @@ foreign_join_ok(PlannerInfo *root, RelOptInfo *joinrel, JoinType jointype,
 		{
 			if (is_remote_clause)
 				fpinfo->remote_conds = lappend(fpinfo->remote_conds, rinfo);
+			else if (jointype == JOIN_SEMI)
+				return false;
 			else
 				fpinfo->local_conds = lappend(fpinfo->local_conds, rinfo);
 		}
