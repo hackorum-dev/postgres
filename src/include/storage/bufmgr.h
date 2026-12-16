@@ -126,6 +126,8 @@ typedef struct BufferManagerRelation
 #define READ_BUFFERS_IGNORE_CHECKSUM_FAILURES (1 << 2)
 /* IO will immediately be waited for */
 #define READ_BUFFERS_SYNCHRONOUSLY (1 << 3)
+/* Try operation->recent_buffer for the first block before looking it up. */
+#define READ_BUFFERS_TRY_RECENT (1 << 4)
 
 
 struct ReadBuffersOperation
@@ -136,6 +138,12 @@ struct ReadBuffersOperation
 	char		persistence;
 	ForkNumber	forknum;
 	BufferAccessStrategy strategy;
+
+	/*
+	 * Read only if READ_BUFFERS_TRY_RECENT is passed: a shared buffer that
+	 * probably holds the first block.  It is used only if it still does.
+	 */
+	Buffer		recent_buffer;
 
 	/*
 	 * The following private members are private state for communication
@@ -229,6 +237,11 @@ typedef enum BufferLockMode
 extern PrefetchBufferResult PrefetchSharedBuffer(SMgrRelation smgr_reln,
 												 ForkNumber forkNum,
 												 BlockNumber blockNum);
+extern uint32 BufferLookupHintBucket(SMgrRelation smgr, ForkNumber forkNum,
+									 BlockNumber blockNum);
+extern void BufferLookupHintEntry(uint32 hashcode);
+extern Buffer BufferLookupHintPeek(SMgrRelation smgr, ForkNumber forkNum,
+								   BlockNumber blockNum, uint32 hashcode);
 extern PrefetchBufferResult PrefetchBuffer(Relation reln, ForkNumber forkNum,
 										   BlockNumber blockNum);
 extern bool ReadRecentBuffer(RelFileLocator rlocator, ForkNumber forkNum,
