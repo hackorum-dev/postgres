@@ -408,11 +408,12 @@ ECPG: block DeclareCursorStmt DECLARE cursor_name cursor_options CURSOR opt_hold
 ECPG: block ClosePortalStmt CLOSE cursor_name
 	{
 		const char *cursor_marker = @2[0] == ':' ? "$0" : @2;
+		int			(*strcmp_fn) (const char *, const char *) = ((@2[0] == ':' || @2[0] == '"') ? strcmp : pg_strcasecmp);
 		struct cursor *ptr = NULL;
 
 		for (ptr = cur; ptr != NULL; ptr = ptr->next)
 		{
-			if (strcmp(@2, ptr->name) == 0)
+			if (strcmp_fn(@2, ptr->name) == 0)
 			{
 				update_connection(ptr->connection);
 				break;
