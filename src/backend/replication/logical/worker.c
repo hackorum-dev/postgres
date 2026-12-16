@@ -6570,9 +6570,10 @@ AtEOXact_LogicalRepWorkers(bool isCommit)
 {
 	/*
 	 * The apply handlers set the origin LSN and timestamp only for the remote
-	 * transaction they apply. Clear them, so that a later commit by this
-	 * worker, such as a table state update, doesn't get the values of the
-	 * last applied transaction.
+	 * transaction they apply. Core clears them once a commit or abort record
+	 * uses them, but an applied transaction may write no record. Clear them,
+	 * so that a later commit by this worker, such as a table state update,
+	 * doesn't get the values of the last applied transaction.
 	 */
 	if (MyLogicalRepWorker != NULL)
 		replorigin_xact_clear(false);

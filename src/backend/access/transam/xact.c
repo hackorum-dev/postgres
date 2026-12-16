@@ -1516,6 +1516,9 @@ RecordTransactionCommit(void)
 		TransactionTreeSetCommitTsData(xid, nchildren, children,
 									   committs,
 									   replorigin_xact_state.origin);
+
+		/* The origin LSN and timestamp are only for this transaction */
+		replorigin_xact_clear(false);
 	}
 
 	/*
@@ -1880,6 +1883,14 @@ RecordTransactionAbort(bool isSubXact)
 		/* Move LSNs forward for this replication origin */
 		replorigin_session_advance(replorigin_xact_state.origin_lsn,
 								   XactLastRecEnd);
+
+	/*
+	 * The origin LSN and timestamp are only for this transaction. Keep them
+	 * after a subtransaction abort, since the top-level commit still needs
+	 * them.
+	 */
+	if (!isSubXact)
+		replorigin_xact_clear(false);
 
 	/*
 	 * Report the latest async abort LSN, so that the WAL writer knows to
@@ -2742,6 +2753,9 @@ PrepareTransaction(void)
 	 * a global transaction.
 	 */
 	EndPrepare(gxact);
+
+	/* The origin LSN and timestamp are only for this transaction */
+	replorigin_xact_clear(false);
 
 	/*
 	 * Now we clean up backend-internal state and release internal resources.
