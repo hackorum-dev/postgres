@@ -8607,8 +8607,13 @@ CreateRestartPoint(int flags)
 				CheckPointGuts(lastCheckPoint.redo, flags);
 			}
 
+			/*
+			 * Keep DB_IN_CRASH_RECOVERY, as a completed restartpoint does.
+			 * Crash recovery stopped midway has not reached consistency.
+			 */
 			LWLockAcquire(ControlFileLock, LW_EXCLUSIVE);
-			ControlFile->state = DB_SHUTDOWNED_IN_RECOVERY;
+			if (ControlFile->state != DB_IN_CRASH_RECOVERY)
+				ControlFile->state = DB_SHUTDOWNED_IN_RECOVERY;
 			if (catchUpChecksums)
 			{
 				ControlFile->data_checksum_version = checksum_state;

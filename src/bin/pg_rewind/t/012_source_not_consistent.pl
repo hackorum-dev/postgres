@@ -94,4 +94,112 @@ $partial->init_from_backup($primary, 'partial');
 start_and_stop($partial, qr/redo starts at/);
 check_refused($partial, 'source stopped before the end of the backup');
 
+# A server stopped during crash recovery must not look like a cleanly
+# stopped standby.  Generate enough WAL after a checkpoint that crash
+# recovery replays no checkpoint record and is still running when it is
+# stopped.
+$primary->append_conf('postgresql.conf',
+	"max_wal_size = 1GB\ncheckpoint_timeout = 1h\n");
+$primary->restart;
+$primary->safe_psql('postgres',
+	'CHECKPOINT; CREATE TABLE big AS SELECT generate_series(1, 1000000) AS a'
+);
+$primary->stop('immediate');
+my $log_offset = -s $primary->logfile;
+system_or_bail(
+	'pg_ctl',
+	'--pgdata' => $primary->data_dir,
+	'--log' => $primary->logfile,
+	'--options' => '--port=' . $primary->port,
+	'--no-wait', 'start');
+$primary->wait_for_log(qr/redo starts at/, $log_offset);
+system_or_bail(
+	'pg_ctl',
+	'--pgdata' => $primary->data_dir,
+	'--mode' => 'fast', 'stop');
+
+SKIP:
+{
+	skip 'crash recovery completed before the shutdown request', 2
+	  if slurp_file($primary->logfile, $log_offset) =~ /redo done at/;
+
+	my ($controldata) =
+	  run_command([ 'pg_controldata', $primary->data_dir ]);
+	like(
+		$controldata,
+		qr/^Database cluster state:\s+in crash recovery$/m,
+		'server stopped during crash recovery keeps its state');
+	command_fails_like(
+		[
+			'pg_rewind',
+			'--source-pgdata' => $primary->data_dir,
+			'--target-pgdata' => $target->data_dir,
+			'--no-sync',
+		],
+		qr/source data directory must be shut down cleanly/,
+		'source stopped during crash recovery');
+}
+
+# The same applies to the target.  A former primary stopped during crash
+# recovery must not be taken as cleanly shut down, or pg_rewind sees no WAL
+# after the last checkpoint and misses the changes made after the fork.
+# Keep the WAL that pg_rewind reads after the target's crash recovery.
+$primary->append_conf('postgresql.conf', "wal_keep_size = 1GB\n");
+$primary->start;
+$primary->safe_psql('postgres', 'CREATE TABLE forked (a int)');
+$primary->backup('promoted');
+my $promoted = PostgreSQL::Test::Cluster->new('promoted');
+$promoted->init_from_backup($primary, 'promoted', has_streaming => 1);
+$promoted->start;
+$primary->safe_psql('postgres', 'CHECKPOINT');
+$primary->wait_for_catchup($promoted);
+$promoted->promote;
+
+# Changes that only the old primary has, with no checkpoint after the fork.
+$primary->safe_psql('postgres',
+	'INSERT INTO forked SELECT generate_series(1, 1000000)');
+$primary->stop('immediate');
+$log_offset = -s $primary->logfile;
+system_or_bail(
+	'pg_ctl',
+	'--pgdata' => $primary->data_dir,
+	'--log' => $primary->logfile,
+	'--options' => '--port=' . $primary->port,
+	'--no-wait', 'start');
+$primary->wait_for_log(qr/redo starts at/, $log_offset);
+system_or_bail(
+	'pg_ctl',
+	'--pgdata' => $primary->data_dir,
+	'--mode' => 'fast', 'stop');
+
+SKIP:
+{
+	skip 'crash recovery completed before the shutdown request', 2
+	  if slurp_file($primary->logfile, $log_offset) =~ /redo done at/;
+
+	$promoted->stop;
+
+	# pg_rewind overwrites the target's configuration with the source's.
+	my $conf = $primary->data_dir . '/postgresql.conf';
+	my $saved = $primary->backup_dir . '/postgresql.conf.target';
+	copy($conf, $saved) or BAIL_OUT("could not save $conf");
+	command_ok(
+		[
+			'pg_rewind',
+			'--source-pgdata' => $promoted->data_dir,
+			'--target-pgdata' => $primary->data_dir,
+			'--no-sync',
+		],
+		'rewind a target stopped during crash recovery');
+	copy($saved, $conf) or BAIL_OUT("could not restore $conf");
+
+	$promoted->start;
+	$primary->enable_streaming($promoted);
+	$primary->set_standby_mode;
+	$primary->start;
+	$promoted->wait_for_catchup($primary);
+	is($primary->safe_psql('postgres', 'SELECT count(*) FROM forked'),
+		'0', 'changes made after the fork are gone');
+}
+
 done_testing();
