@@ -394,6 +394,13 @@ static SERIALIZABLEXACT *MySerializableXact = InvalidSerializableXact;
 static bool MyXactDidWrite = false;
 
 /*
+ * Has the current transaction rewritten a table without preserving the
+ * original xmins?  Unlike the variables above, this is also used when the
+ * transaction is not serializable.  See PredicateLockNoteTableRewrite().
+ */
+static bool MyXactRewroteTable = false;
+
+/*
  * The SXACT_FLAG_RO_UNSAFE optimization might lead us to release
  * MySerializableXact early.  If that happens in a parallel query, the leader
  * needs to defer the destruction of the SERIALIZABLEXACT until end of
@@ -3193,6 +3200,9 @@ ReleasePredicateLocks(bool isCommit, bool isReadOnlySafe)
 			return;
 		}
 
+		/* Forget about a rewrite that was rolled back. */
+		MyXactRewroteTable = false;
+
 		/*
 		 * By the time the leader in a parallel query reaches end of
 		 * transaction, it has waited for all workers to exit.
@@ -4533,6 +4543,40 @@ OnConflict_CheckForSerializationFailure(const SERIALIZABLEXACT *reader,
 }
 
 /*
+ * PredicateLockNoteTableRewrite
+ *		Note that this transaction replaces the contents of a table with
+ *		copies of its rows that carry our own XID.
+ *
+ * A reader whose snapshot doesn't see such a copy can't tell from its xmin
+ * which transaction really inserted the row, so it would miss a rw-conflict
+ * out to that transaction if it was serializable.  We don't know either which
+ * of the writers of the table some active transaction overlaps with.  So at
+ * commit we make our own XID look like that of an old committed pivot, and a
+ * serializable transaction that finds it in a row it can't see fails.
+ *
+ * The caller must hold AccessExclusiveLock on the table, so that all other
+ * transactions that wrote to it have ended, and nobody can read the copies
+ * before we commit.
+ *
+ * Registration waits until commit because the XID might also appear in other
+ * tables, which are not locked against readers.  If it was registered
+ * earlier, readers of those would fail, also when retried, for as long as we
+ * are in progress.
+ */
+void
+PredicateLockNoteTableRewrite(Relation relation)
+{
+	if (!PredicateLockingNeededForRelation(relation))
+		return;
+
+	MyXactRewroteTable = true;
+
+	/* Don't let commit mistake us for a read-only transaction. */
+	if (MySerializableXact != InvalidSerializableXact)
+		MyXactDidWrite = true;
+}
+
+/*
  * PreCommit_CheckForSerializationFailure
  *		Check for dangerous structures in a serializable transaction
  *		at commit.
@@ -4554,7 +4598,30 @@ PreCommit_CheckForSerializationFailure(void)
 	dlist_iter	near_iter;
 
 	if (MySerializableXact == InvalidSerializableXact)
+	{
+		/*
+		 * If we rewrote a table, register our XID as that of an old committed
+		 * pivot.
+		 *
+		 * SerialAdd() does nothing if no serializable transaction is active,
+		 * which is fine.  A reader that needs the entry overlaps a
+		 * serializable writer that ended before we locked the table, and such
+		 * a reader is active already.  It can't have a snapshot without being
+		 * accounted for in SxactGlobalXmin, because it takes the snapshot
+		 * while holding SerializableXactHashLock.  As we are still in
+		 * progress, our XID can't precede its xmin, so the entry is kept for
+		 * as long as that reader is active.
+		 */
+		if (MyXactRewroteTable)
+		{
+			TransactionId xid = GetTopTransactionIdIfAny();
+
+			if (TransactionIdIsValid(xid))
+				SerialAdd(xid, FirstNormalSerCommitSeqNo);
+			MyXactRewroteTable = false;
+		}
 		return;
+	}
 
 	Assert(IsolationIsSerializable());
 
@@ -4616,6 +4683,17 @@ PreCommit_CheckForSerializationFailure(void)
 				}
 			}
 		}
+	}
+
+	/*
+	 * If we rewrote a table, readers will find this entry rather than one
+	 * made by SerialAdd().  The flag makes them fail, and it survives in the
+	 * summary information, as earliestOutConflictCommit.
+	 */
+	if (MyXactRewroteTable)
+	{
+		MySerializableXact->flags |= SXACT_FLAG_SUMMARY_CONFLICT_OUT;
+		MyXactRewroteTable = false;
 	}
 
 	MySerializableXact->prepareSeqNo = ++(PredXact->LastSxactCommitSeqNo);

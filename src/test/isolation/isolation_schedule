@@ -135,6 +135,7 @@ test: serializable-parallel
 test: serializable-parallel-2
 test: serializable-parallel-3
 test: matview-write-skew
+test: rewrite-write-skew
 test: lock-nowait
 test: ddl-dependency-locking
 test: tablespace-dependency-locking
