@@ -4360,8 +4360,14 @@ EncodeTimezone(char *str, int tz, int style)
 		*str++ = ':';
 		str = pg_ultostr_zeropad(str, sec, 2);
 	}
-	else if (min != 0 || style == USE_XSD_DATES)
+	else if (min != 0 || style == USE_XSD_DATES || hour > MAX_TZDISP_HOUR)
 	{
+		/*
+		 * An hour past MAX_TZDISP_HOUR can only come from a timetz value
+		 * stored before that limit was enforced.  Without a colon, input
+		 * would read "+130" as run-together hhmm, 01:30; with one, input
+		 * rejects it instead.
+		 */
 		str = pg_ultostr_zeropad(str, hour, 2);
 		*str++ = ':';
 		str = pg_ultostr_zeropad(str, min, 2);

@@ -46,6 +46,7 @@
 #include "tcop/tcopprot.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/date.h"
 #include "utils/expandedrecord.h"
 #include "utils/geo_decls.h"
 #include "utils/lsyscache.h"
@@ -1743,4 +1744,22 @@ test_pg_locale_apis(PG_FUNCTION_ARGS)
 	test_case_mapping(locale);
 
 	PG_RETURN_VOID();
+}
+
+/*
+ * Build a timetz with any offset, east of Greenwich in seconds, bypassing
+ * the range checks that input applies.  Such values can still reach a
+ * cluster through pg_upgrade from releases that did not enforce them.
+ */
+PG_FUNCTION_INFO_V1(test_timetz_with_offset);
+Datum
+test_timetz_with_offset(PG_FUNCTION_ARGS)
+{
+	TimeADT		time = PG_GETARG_TIMEADT(0);
+	int32		offset = PG_GETARG_INT32(1);
+	TimeTzADT  *result = palloc_object(TimeTzADT);
+
+	result->time = time;
+	result->zone = -offset;
+	PG_RETURN_TIMETZADT_P(result);
 }
