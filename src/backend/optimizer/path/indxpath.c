@@ -4143,7 +4143,42 @@ bool
 relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 							  List *restrictlist, List *base_restrictions)
 {
+	return relation_has_unique_index_ext(root, rel, restrictlist,
+										 base_restrictions, NULL, NULL);
+}
+
+/*
+ * relation_has_unique_index_ext
+ *	  As above, with optional matching-clause output and index tracking.
+ * Like relation_has_unique_index_for(), this may modify restrictlist and
+ * base_restrictions' outer_is_left flags.
+ *
+ * If matched_clauses is supplied, return the RestrictInfos used to cover the
+ * index keys, choosing the index covering the most distinct clauses.  Ties
+ * retain the first matching index in indexlist order.  The output contains
+ * no partial matches.  Partial indexes are ignored.  The caller owns
+ * the returned list structure, but not the RestrictInfos themselves.
+ *
+ * With matched_clauses, the caller may also supply matched_indexes, an
+ * input/output bitmap of 0-based positions in rel->indexlist.  Skip previously
+ * selected indexes and add only the index selected by this call.  Keep the
+ * indexlist unchanged while reusing this bitmap.  Failed matches and matching
+ * indexes that lose the coverage comparison are not recorded.
+ */
+bool
+relation_has_unique_index_ext(PlannerInfo *root, RelOptInfo *rel,
+							  List *restrictlist, List *base_restrictions,
+							  List **matched_clauses,
+							  Bitmapset **matched_indexes)
+{
 	ListCell   *ic;
+	List	   *best_match = NIL;
+	int			best_index = -1;
+
+	Assert(matched_indexes == NULL || matched_clauses != NULL);
+
+	if (matched_clauses)
+		*matched_clauses = NIL;
 
 	/* Short-circuit if no indexes... */
 	if (rel->indexlist == NIL)
@@ -4194,6 +4229,7 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 	foreach(ic, rel->indexlist)
 	{
 		IndexOptInfo *ind = (IndexOptInfo *) lfirst(ic);
+		List	   *matched = NIL;
 		int			c;
 
 		/*
@@ -4205,6 +4241,16 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 		 * hold true before any joins are evaluated.
 		 */
 		if (!ind->unique || !ind->immediate || ind->indpred != NIL)
+			continue;
+
+		/* Optional tracking for repeated selection of disjoint groups. */
+		if (matched_indexes != NULL &&
+			bms_is_member(foreach_current_index(ic), *matched_indexes))
+			continue;
+
+		/* Optional pruning when selecting the greatest clause coverage. */
+		if (matched_clauses != NULL &&
+			ind->nkeycolumns <= list_length(best_match))
 			continue;
 
 		/*
@@ -4245,7 +4291,11 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 					rexpr = get_leftop(rinfo->clause);
 
 				if (match_index_to_operand(rexpr, c, ind))
+				{
+					if (matched_clauses)
+						matched = list_append_unique_ptr(matched, rinfo);
 					break;		/* found a match; column is unique */
+				}
 			}
 
 			if (lc == NULL)
@@ -4254,10 +4304,30 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 
 		/* Matched all key columns of this index? */
 		if (c == ind->nkeycolumns)
-			return true;
+		{
+			/* Preserve the original first-match return for boolean callers. */
+			if (matched_clauses == NULL)
+				return true;
+
+			/* Extended callers continue looking for greater clause coverage. */
+			if (list_length(matched) > list_length(best_match))
+			{
+				list_free(best_match);
+				best_match = matched;
+				best_index = foreach_current_index(ic);
+			}
+			else
+				list_free(matched);
+		}
+		else
+			list_free(matched);
 	}
 
-	return false;
+	if (matched_clauses)
+		*matched_clauses = best_match;
+	if (matched_indexes != NULL && best_index >= 0)
+		*matched_indexes = bms_add_member(*matched_indexes, best_index);
+	return best_index >= 0;
 }
 
 /*
