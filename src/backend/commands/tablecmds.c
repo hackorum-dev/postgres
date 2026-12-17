@@ -6222,6 +6222,213 @@ ATRewriteTables(AlterTableStmt *parsetree, List **wqueue, LOCKMODE lockmode,
 }
 
 /*
+ * An index probe that proves one "column OP constant" clause of a CHECK
+ * constraint: scanning the index for the negated condition must find nothing.
+ */
+typedef struct CheckIndexProbe
+{
+	Oid			indexoid;
+	ScanKeyData scankey;
+} CheckIndexProbe;
+
+/*
+ * Set up an index probe for one CHECK clause of the form "column OP constant"
+ * (or "constant OP column").  The column must be the leading column of a
+ * usable, non-partial btree index with the same collation as the clause, and
+ * the negator of OP must be in that index's operator family.  For "id < N"
+ * the probe scans for "id >= N".
+ *
+ * NULLs need no special handling: a NULL never violates a CHECK constraint,
+ * and the btree scan for the negated condition never returns NULLs.
+ *
+ * Returns false if the clause can't be checked this way.
+ */
+static bool
+plan_check_index_probe(Relation rel, Node *clause, CheckIndexProbe *probe)
+{
+	OpExpr	   *opexpr;
+	Node	   *leftarg;
+	Node	   *rightarg;
+	Var		   *var;
+	Const	   *constval;
+	Oid			opno;
+	Oid			negator;
+	List	   *indexlist;
+
+	if (!IsA(clause, OpExpr))
+		return false;
+	opexpr = (OpExpr *) clause;
+	if (list_length(opexpr->args) != 2)
+		return false;
+
+	leftarg = (Node *) linitial(opexpr->args);
+	rightarg = (Node *) lsecond(opexpr->args);
+
+	/* peel RelabelType, e.g. from varchar or domain columns */
+	while (leftarg && IsA(leftarg, RelabelType))
+		leftarg = (Node *) ((RelabelType *) leftarg)->arg;
+	while (rightarg && IsA(rightarg, RelabelType))
+		rightarg = (Node *) ((RelabelType *) rightarg)->arg;
+
+	if (IsA(leftarg, Var) && IsA(rightarg, Const))
+	{
+		var = (Var *) leftarg;
+		constval = (Const *) rightarg;
+		opno = opexpr->opno;
+	}
+	else if (IsA(leftarg, Const) && IsA(rightarg, Var))
+	{
+		/* "N OP id" form: use the commutator, e.g. "id > N" for "N < id" */
+		var = (Var *) rightarg;
+		constval = (Const *) leftarg;
+		opno = get_commutator(opexpr->opno);
+		if (!OidIsValid(opno))
+			return false;
+	}
+	else
+		return false;
+
+	negator = get_negator(opno);
+	if (!OidIsValid(negator))
+		return false;
+
+	/* Only plain user columns, and only non-null constants */
+	if (var->varattno <= 0 || constval->constisnull)
+		return false;
+
+	indexlist = RelationGetIndexList(rel);
+	foreach_oid(indexoid, indexlist)
+	{
+		Relation	indexrel = index_open(indexoid, AccessShareLock);
+		Form_pg_index indexform = indexrel->rd_index;
+		int			strategy;
+
+		/*
+		 * Use only valid, non-partial btree indexes whose leading column is
+		 * our column and whose order matches the clause's collation.  A
+		 * different collation could order the rows differently and make the
+		 * scan miss a violation.
+		 */
+		if (!indexform->indisvalid || !indexform->indisready ||
+			indexrel->rd_rel->relam != BTREE_AM_OID ||
+			indexform->indkey.values[0] != var->varattno ||
+			!heap_attisnull(indexrel->rd_indextuple, Anum_pg_index_indpred, NULL) ||
+			indexrel->rd_indcollation[0] != opexpr->inputcollid)
+		{
+			index_close(indexrel, AccessShareLock);
+			continue;
+		}
+
+		/*
+		 * If the index is valid but can't be used yet, ignore it.  See
+		 * src/backend/access/heap/README.HOT.
+		 */
+		if (indexform->indcheckxmin &&
+			!TransactionIdPrecedes(HeapTupleHeaderGetXmin(indexrel->rd_indextuple->t_data),
+								   TransactionXmin))
+		{
+			index_close(indexrel, AccessShareLock);
+			continue;
+		}
+
+		strategy = get_op_opfamily_strategy(negator, indexrel->rd_opfamily[0]);
+		index_close(indexrel, AccessShareLock);
+		if (strategy == InvalidStrategy)
+			continue;
+
+		/*
+		 * The subtype must be the constant's type: a constant wider than the
+		 * column (e.g. a bigint literal against an int4 column) needs the
+		 * opfamily's cross-type member.
+		 */
+		probe->indexoid = indexoid;
+		ScanKeyEntryInitialize(&probe->scankey, 0, 1, strategy,
+							   constval->consttype, opexpr->inputcollid,
+							   get_opcode(negator), constval->constvalue);
+		list_free(indexlist);
+		return true;
+	}
+	list_free(indexlist);
+
+	return false;
+}
+
+/*
+ * ValidateCheckConstraintViaIndex
+ *
+ * Try to prove a CHECK constraint with index probes instead of a full table
+ * scan.  The constraint must be a "column OP constant" comparison, or an AND
+ * of such comparisons (e.g. "id >= 1000 AND id < 2000", as used to prepare
+ * ATTACH PARTITION), and each comparison needs a usable index.  All probes are
+ * set up before any index is scanned, so we don't scan an index only to find
+ * that another clause needs the table scan anyway.
+ *
+ * Returns true if the constraint is proven to hold.  Returns false if it can't
+ * be checked this way or a probe found a violating row; the caller then does
+ * the full scan, which reports the error.
+ *
+ * Uses the same snapshot as the full scan (GetLatestSnapshot()).
+ */
+static bool
+ValidateCheckConstraintViaIndex(Relation rel, Node *qual)
+{
+	List	   *clauses;
+	CheckIndexProbe *probes;
+	int			nprobes = 0;
+	bool		found_violation = false;
+	Snapshot	snapshot;
+	TupleTableSlot *slot;
+
+	if (is_andclause(qual))
+		clauses = ((BoolExpr *) qual)->args;
+	else
+		clauses = list_make1(qual);
+
+	probes = palloc_array(CheckIndexProbe, list_length(clauses));
+	foreach_ptr(Node, clause, clauses)
+	{
+		if (!plan_check_index_probe(rel, clause, &probes[nprobes]))
+		{
+			pfree(probes);
+			return false;
+		}
+		nprobes++;
+	}
+
+	slot = MakeSingleTupleTableSlot(RelationGetDescr(rel),
+									table_slot_callbacks(rel));
+	snapshot = RegisterSnapshot(GetLatestSnapshot());
+
+	for (int i = 0; i < nprobes && !found_violation; i++)
+	{
+		Relation	indexrel = index_open(probes[i].indexoid, AccessShareLock);
+		IndexScanDesc iscan;
+
+		iscan = index_beginscan(rel, indexrel, false, snapshot, NULL,
+								1, 0, SO_NONE);
+		index_rescan(iscan, &probes[i].scankey, 1, NULL, 0);
+		found_violation = table_index_getnext_slot(iscan,
+												   ForwardScanDirection,
+												   slot);
+		index_endscan(iscan);
+		index_close(indexrel, AccessShareLock);
+	}
+
+	UnregisterSnapshot(snapshot);
+	ExecDropSingleTupleTableSlot(slot);
+	pfree(probes);
+
+	if (found_violation)
+		return false;
+
+	ereport(DEBUG1,
+			errmsg_internal("check constraint on relation \"%s\" validated by index scan",
+							RelationGetRelationName(rel)));
+
+	return true;
+}
+
+/*
  * ATRewriteTable: scan or rewrite one table
  *
  * A rewrite is requested by passing a valid OIDNewHeap; in that case, caller
@@ -6294,6 +6501,10 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 		switch (con->contype)
 		{
 			case CONSTR_CHECK:
+
+				if (!tab->rewrite && !newrel &&
+					ValidateCheckConstraintViaIndex(oldrel, con->qual))
+					break;		/* proven valid via index, skip full scan */
 				needscan = true;
 				con->qualstate = ExecPrepareExpr((Expr *) expand_generated_columns_in_expr(con->qual, oldrel, 1), estate);
 				break;
