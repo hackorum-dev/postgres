@@ -842,7 +842,8 @@ DELETE FROM attmp3 WHERE NOT b > 10;
 ALTER TABLE attmp3 VALIDATE CONSTRAINT b_greater_than_ten; -- succeeds
 ALTER TABLE attmp3 VALIDATE CONSTRAINT b_greater_than_ten; -- succeeds
 ALTER TABLE attmp3 VALIDATE CONSTRAINT b_greater_than_ten_not_enforced; -- fail
-ERROR:  cannot validate NOT ENFORCED constraint
+ERROR:  cannot validate NOT ENFORCED constraint "b_greater_than_ten_not_enforced" of relation "attmp3"
+HINT:  Use ALTER TABLE ... ALTER CONSTRAINT ... ENFORCED to enforce and validate it.
 -- Test inherited NOT VALID CHECK constraints
 select * from attmp3;
  a | b  
