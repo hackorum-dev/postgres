@@ -2632,6 +2632,10 @@ bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
  * Follow the downlinks from an internal page down to targetlevel + 1, on the
  * assumption that they might be part of a to-be-deleted chain leading to a
  * half-dead page at the leaf level.
+ *
+ * Returns the next page in the chain at targetlevel.  If a page is
+ * encountered on the way that cannot be part of a to-be-deleted chain (e.g. a
+ * page with more than one downlink), returns InvalidBlockNumber.
  */
 static BlockNumber
 bt_deletion_chain_descend(BtreeCheckState *state, BlockNumber blkno, Page page,
@@ -2654,6 +2658,13 @@ bt_deletion_chain_descend(BtreeCheckState *state, BlockNumber blkno, Page page,
 		IndexTuple	itup;
 
 		CHECK_FOR_INTERRUPTS();
+
+		/* Each internal node in a half-dead chain has exactly one downlink */
+		if (PageGetMaxOffsetNumber(child) != P_FIRSTDATAKEY(copaque))
+		{
+			childblk = InvalidBlockNumber;
+			break;
+		}
 
 		/* Read the downlink to the next page in the chain */
 		itemid = PageGetItemIdCareful(state, childblk, child,
@@ -2707,7 +2718,8 @@ bt_page_belongs_to_half_dead_chain(BtreeCheckState *state, BlockNumber blkno,
 
 	/* Descend from the given page down to the leaf */
 	leafblk = bt_deletion_chain_descend(state, blkno, page, 0);
-
+	if (!BlockNumberIsValid(leafblk))
+		return false;
 	leaf = palloc_btree_page(state, leafblk);
 	leaf_opaque = BTPageGetOpaque(leaf);
 
