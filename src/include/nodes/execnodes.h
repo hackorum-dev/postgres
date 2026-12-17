@@ -2481,6 +2481,8 @@ typedef struct AggState
 	int			hash_planned_partitions;	/* number of partitions planned
 											 * for first pass */
 	double		hashentrysize;	/* estimate revised during execution */
+	uint64		hash_buckets;	/* total buckets across grouping sets */
+	uint64		hash_buckets_original;	/* total before any growth */
 	Size		hash_mem_peak;	/* peak hash table memory usage */
 	uint64		hash_ngroups_current;	/* number of groups currently in
 										 * memory in all hash tables */
