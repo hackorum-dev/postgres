@@ -333,6 +333,42 @@ like(
 	'updated partition constraint for default partition quuux_default1');
 run_sql_command('DROP TABLE quuux;');
 
+note "test validate check constraint via index";
+
+run_sql_command(
+	'create table vci (id int primary key, val int, txt text);
+	 create index on vci (val);
+	 insert into vci select g, g, g::text from generate_series(1, 100) g;
+	 update vci set val = null where id % 10 = 0;');
+
+$output = run_sql_command(
+	'alter table vci add constraint vci_lt check (id < 1000) not valid;
+	 alter table vci validate constraint vci_lt;');
+ok(!is_table_verified($output), 'comparison on indexed column uses index');
+
+$output = run_sql_command(
+	'alter table vci add constraint vci_range check (id >= 1 and id < 101) not valid;
+	 alter table vci validate constraint vci_range;');
+ok(!is_table_verified($output), 'AND of comparisons uses indexes');
+
+$output = run_sql_command(
+	'alter table vci add constraint vci_null check (val <= 100) not valid;
+	 alter table vci validate constraint vci_null;');
+ok(!is_table_verified($output), 'nullable indexed column uses index');
+
+$output = run_sql_command(
+	'alter table vci add constraint vci_mixed check (id > 0 and txt <> \'x\') not valid;
+	 alter table vci validate constraint vci_mixed;');
+ok(is_table_verified($output), 'clause without index scans table');
+
+$output = run_sql_command(
+	'alter table vci add constraint vci_coll check (txt < \'z\' collate "C") not valid;
+	 create index on vci (txt collate "POSIX");
+	 alter table vci validate constraint vci_coll;');
+ok(is_table_verified($output), 'index with other collation scans table');
+
+run_sql_command('drop table vci;');
+
 $node->stop('fast');
 
 done_testing();

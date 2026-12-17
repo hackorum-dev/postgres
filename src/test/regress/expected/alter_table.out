@@ -888,6 +888,57 @@ select convalidated from pg_constraint where conrelid = 'parent_noinh_convalid':
 
 -- cleanup
 drop table parent_noinh_convalid, child_noinh_convalid;
+-- VALIDATE CONSTRAINT via index scan, for comparisons on indexed columns.
+-- Whether the index is used is checked in test_misc's 001_constraint_validation.pl;
+-- here we check that the results are right.
+CREATE TABLE validate_via_index (id bigint PRIMARY KEY, val int, label text);
+INSERT INTO validate_via_index SELECT g, g, 'a' FROM generate_series(1, 1000) g;
+UPDATE validate_via_index SET val = NULL WHERE id % 10 = 0;
+CREATE INDEX ON validate_via_index (val);
+CREATE INDEX ON validate_via_index (label);
+ALTER TABLE validate_via_index ADD CONSTRAINT chk_lt CHECK (id < 2000) NOT VALID;
+ALTER TABLE validate_via_index VALIDATE CONSTRAINT chk_lt;
+ALTER TABLE validate_via_index ADD CONSTRAINT chk_rev CHECK (0 < id) NOT VALID;
+ALTER TABLE validate_via_index VALIDATE CONSTRAINT chk_rev;
+-- an AND of comparisons, as used to prepare ATTACH PARTITION
+ALTER TABLE validate_via_index ADD CONSTRAINT chk_range CHECK (id >= 1 AND id < 1001) NOT VALID;
+ALTER TABLE validate_via_index VALIDATE CONSTRAINT chk_range;
+-- NULLs don't violate a CHECK constraint
+ALTER TABLE validate_via_index ADD CONSTRAINT chk_nullable CHECK (val <= 1000) NOT VALID;
+ALTER TABLE validate_via_index VALIDATE CONSTRAINT chk_nullable;
+SELECT conname, convalidated FROM pg_constraint
+  WHERE conrelid = 'validate_via_index'::regclass AND contype = 'c' ORDER BY conname;
+   conname    | convalidated 
+--------------+--------------
+ chk_lt       | t
+ chk_nullable | t
+ chk_range    | t
+ chk_rev      | t
+(4 rows)
+
+-- violated constraints must still be reported
+ALTER TABLE validate_via_index ADD CONSTRAINT chk_fail CHECK (id < 500) NOT VALID;
+ALTER TABLE validate_via_index VALIDATE CONSTRAINT chk_fail;
+ERROR:  check constraint "chk_fail" of relation "validate_via_index" is violated by some row
+ALTER TABLE validate_via_index ADD CONSTRAINT chk_range_fail CHECK (id > 0 AND id < 1000) NOT VALID;
+ALTER TABLE validate_via_index VALIDATE CONSTRAINT chk_range_fail;
+ERROR:  check constraint "chk_range_fail" of relation "validate_via_index" is violated by some row
+ALTER TABLE validate_via_index ADD CONSTRAINT chk_nullable_fail CHECK (val < 999) NOT VALID;
+ALTER TABLE validate_via_index VALIDATE CONSTRAINT chk_nullable_fail;
+ERROR:  check constraint "chk_nullable_fail" of relation "validate_via_index" is violated by some row
+-- the index's collation differs from the constraint's, so it can't be used;
+-- 'a' < 'B' is false in "C", whatever the database's default collation
+ALTER TABLE validate_via_index ADD CONSTRAINT chk_coll CHECK (label < 'B' COLLATE "C") NOT VALID;
+ALTER TABLE validate_via_index VALIDATE CONSTRAINT chk_coll;
+ERROR:  check constraint "chk_coll" of relation "validate_via_index" is violated by some row
+DROP TABLE validate_via_index;
+-- the constant is outside int4's range, so the cross-type operator is needed
+CREATE TABLE validate_via_index_crosstype (id int PRIMARY KEY);
+INSERT INTO validate_via_index_crosstype VALUES (1), (2), (3);
+ALTER TABLE validate_via_index_crosstype ADD CONSTRAINT chk_crosstype CHECK (id < -3000000000) NOT VALID;
+ALTER TABLE validate_via_index_crosstype VALIDATE CONSTRAINT chk_crosstype;
+ERROR:  check constraint "chk_crosstype" of relation "validate_via_index_crosstype" is violated by some row
+DROP TABLE validate_via_index_crosstype;
 -- Try (and fail) to create constraint from attmp5(a) to attmp4(a) - unique constraint on
 -- attmp4 is a,b
 ALTER TABLE attmp5 add constraint attmpconstr foreign key(a) references attmp4(a) match full;
