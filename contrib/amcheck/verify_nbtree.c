@@ -209,7 +209,8 @@ static void bt_child_highkey_check(BtreeCheckState *state,
 static void bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 									  BlockNumber blkno, Page page);
 static bool bt_page_belongs_to_half_dead_chain(BtreeCheckState *state,
-											   BlockNumber blkno, Page page);
+											   BlockNumber blkno, Page page,
+											   bool topparent);
 static void bt_tuple_present_callback(Relation index, ItemPointer tid,
 									  Datum *values, bool *isnull,
 									  bool tupleIsAlive, void *checkstate);
@@ -1036,7 +1037,16 @@ bt_leftmost_ignoring_half_dead(BtreeCheckState *state,
 			break;
 
 		if (!P_ISHALFDEAD(reached_opaque))
-			break;
+		{
+			/*
+			 * Not a half-dead page, but is it an internal page that's part of
+			 * a to-be-deleted chain, leading down to a half-dead page?
+			 */
+			if (P_ISLEAF(reached_opaque) || P_ISDELETED(reached_opaque))
+				break;
+			if (!bt_page_belongs_to_half_dead_chain(state, reached, page, false))
+				break;
+		}
 
 		/* pagelsn should point to an XLOG_BTREE_MARK_PAGE_HALFDEAD */
 		ereport(DEBUG1,
@@ -2624,7 +2634,7 @@ bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 	elog(DEBUG1, "checking for interrupted multi-level deletion due to missing downlink in index \"%s\"",
 		 RelationGetRelationName(state->rel));
 
-	if (bt_page_belongs_to_half_dead_chain(state, blkno, page))
+	if (bt_page_belongs_to_half_dead_chain(state, blkno, page, true))
 		return;
 
 	ereport(ERROR,
@@ -2711,17 +2721,23 @@ bt_deletion_chain_descend(BtreeCheckState *state, BlockNumber blkno, Page page,
 
 /*
  * Is the given internal page part of an interrupted deletion chain?
+ *
+ * If 'topparent' is true, checks if the page is the top of the chain.
+ * Otherwise, also returns true if it's an intermediate-level page in the
+ * chain.
  */
 static bool
 bt_page_belongs_to_half_dead_chain(BtreeCheckState *state, BlockNumber blkno,
-								   Page page)
+								   Page page, bool topparent)
 {
+	BTPageOpaque opaque = BTPageGetOpaque(page);
 	XLogRecPtr	pagelsn = PageGetLSN(page);
 	ItemId		itemid;
 	IndexTuple	itup;
 	BlockNumber leafblk;
 	Page		leaf;
 	BTPageOpaque leaf_opaque;
+	Page		toppage = NULL;
 	bool		result;
 
 	/* Descend from the given page down to the leaf */
@@ -2782,13 +2798,36 @@ bt_page_belongs_to_half_dead_chain(BtreeCheckState *state, BlockNumber blkno,
 	result = false;
 	if (P_ISHALFDEAD(leaf_opaque) && !P_RIGHTMOST(leaf_opaque))
 	{
+		BlockNumber	topblkno;
+
 		itemid = PageGetItemIdCareful(state, leafblk, leaf, P_HIKEY);
 		itup = (IndexTuple) PageGetItem(leaf, itemid);
-		if (BTreeTupleGetTopParent(itup) == blkno)
+		topblkno = BTreeTupleGetTopParent(itup);
+		if (topblkno == blkno)
 			result = true;
+		else if (!topparent && BlockNumberIsValid(topblkno))
+		{
+			BTPageOpaque topopaque;
+
+			toppage = palloc_btree_page(state, topblkno);
+			topopaque = BTPageGetOpaque(toppage);
+			if (topopaque->btpo_level > opaque->btpo_level)
+			{
+				BlockNumber targetlevel_blkno;
+
+				targetlevel_blkno =
+					bt_deletion_chain_descend(state,
+											  topblkno, toppage,
+											  opaque->btpo_level);
+				if (targetlevel_blkno == blkno)
+					result = true;
+			}
+		}
 	}
 
 	pfree(leaf);
+	if (toppage)
+		pfree(toppage);
 
 	return result;
 }
