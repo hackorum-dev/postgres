@@ -207,18 +207,20 @@ int			FastPathLockGroupsPerBackend = 0;
 /*
  * Macros to calculate the fast-path group and index for a relation.
  *
- * The formula is a simple hash function, designed to spread the OIDs a bit,
- * so that even contiguous values end up in different groups. In most cases
- * there will be gaps anyway, but the multiplication should help a bit.
+ * The group is chosen by multiplicative hashing of the relation's OID: the
+ * OID is multiplied by 2^32 divided by the golden ratio and the group is
+ * taken from the high bits of the 32-bit product, by scaling it to the
+ * number of groups.
  *
- * The selected constant (49157) is a prime not too close to 2^k, and it's
- * small enough to not cause overflows (in 64-bit).
- *
- * We can assume that FastPathLockGroupsPerBackend is a power-of-two per
- * InitializeFastPathLocks().
+ * It matters that the high bits are used.  The low bits of a product depend
+ * only on the low bits of the things multiplied, so with a power-of-two
+ * number of groups they'd map OIDs that are a multiple of 2^k apart, such as
+ * those of partitions created one after another, to only 1/2^k of the
+ * groups.
  */
 #define FAST_PATH_REL_GROUP(rel) \
-	(((uint64) (rel) * 49157) & (FastPathLockGroupsPerBackend - 1))
+	((uint32) (((uint64) ((uint32) (rel) * UINT32_C(0x9E3779B9)) * \
+				(uint64) FastPathLockGroupsPerBackend) >> 32))
 
 /*
  * Given the group/slot indexes, calculate the slot index in the whole array
