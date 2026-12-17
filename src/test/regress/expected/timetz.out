@@ -327,3 +327,28 @@ SELECT f1 AS dat,
 (12 rows)
 
 ROLLBACK;
+-- Offsets from AT TIME ZONE must read back as input (bug #20005)
+SELECT timetz '00:00+00' AT TIME ZONE 'XXX-99';
+  timezone   
+-------------
+ 03:00:00+99
+(1 row)
+
+SELECT timetz '00:00+00' AT TIME ZONE INTERVAL '99:59:59';
+     timezone      
+-------------------
+ 03:59:59+99:59:59
+(1 row)
+
+SELECT timetz '00:00+00' AT TIME ZONE 'XXX-130';
+ERROR:  time zone "XXX-130" not recognized
+SELECT timetz '00:00+00' AT TIME ZONE INTERVAL '1000 hours';
+ERROR:  interval time zone "@ 1000 hours" is out of range
+SELECT timetz '00:00+00' AT TIME ZONE INTERVAL '-100 hours';
+ERROR:  interval time zone "@ 100 hours ago" is out of range
+SELECT timetz '03:00:00+99' = timetz '00:00+00' AT TIME ZONE 'XXX-99';
+ ?column? 
+----------
+ t
+(1 row)
+

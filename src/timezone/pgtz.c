@@ -271,6 +271,17 @@ pg_tzset(const char *tzname)
 		return NULL;
 	}
 
+	/*
+	 * Refuse a zone with any offset that timestamp input could not read back;
+	 * see TZDISP_LIMIT.
+	 */
+	for (int i = 0; i < tzstate.typecnt; i++)
+	{
+		if (tzstate.ttis[i].tt_utoff <= -TZDISP_LIMIT ||
+			tzstate.ttis[i].tt_utoff >= TZDISP_LIMIT)
+			return NULL;
+	}
+
 	/* Save timezone in the cache */
 	tzp = (pg_tz_cache *) hash_search(timezone_cache,
 									  uppername,

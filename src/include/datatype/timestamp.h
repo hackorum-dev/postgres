@@ -134,13 +134,19 @@ struct pg_itm_in
 #define USECS_PER_SEC	INT64CONST(1000000)
 
 /*
- * We allow numeric timezone offsets up to 15:59:59 either way from Greenwich.
- * Currently, the record holders for wackiest offsets in actual use are zones
- * Asia/Manila, at -15:56:08 until 1844, and America/Metlakatla, at +15:13:42
- * until 1867.  If we were to reject such values we would fail to dump and
- * restore old timestamptz values with these zone settings.
+ * We allow numeric timezone offsets up to 99:59:59 either way from Greenwich.
+ * No real zone comes near that: the record holders are Asia/Manila, at
+ * -15:56:08 until 1844, and America/Metlakatla, at +15:13:42 until 1867.
+ * But POSIX-style zone specs can describe much larger offsets, and output
+ * prints whatever offset the zone has.  Input must accept every offset that
+ * output can produce, so pg_tzset() refuses zones that reach TZDISP_LIMIT,
+ * and so do other places that derive an offset from user input.
+ *
+ * The hour part must stay below 100: output prints a whole-hour offset as
+ * +HH with no colon, and DecodeTimezone reads a colon-less offset of more
+ * than two digits as run-together hhmm.
  */
-#define MAX_TZDISP_HOUR		15	/* maximum allowed hour part */
+#define MAX_TZDISP_HOUR		99	/* maximum allowed hour part */
 #define TZDISP_LIMIT		((MAX_TZDISP_HOUR + 1) * SECS_PER_HOUR)
 
 /*
