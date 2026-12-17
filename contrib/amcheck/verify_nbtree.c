@@ -1002,7 +1002,7 @@ bt_leftmost_ignoring_half_dead(BtreeCheckState *state,
 {
 	BlockNumber reached = start_opaque->btpo_prev,
 				reached_from = start;
-	bool		all_half_dead = true;
+	Page		page = NULL;
 
 	/*
 	 * To handle the !readonly case, we'd need to accept BTP_DELETED pages and
@@ -1010,43 +1010,51 @@ bt_leftmost_ignoring_half_dead(BtreeCheckState *state,
 	 */
 	Assert(state->readonly);
 
-	while (reached != P_NONE && all_half_dead)
+	while (reached != P_NONE)
 	{
-		Page		page = palloc_btree_page(state, reached);
-		BTPageOpaque reached_opaque = BTPageGetOpaque(page);
+		BTPageOpaque reached_opaque;
+		XLogRecPtr	pagelsn;
 
 		CHECK_FOR_INTERRUPTS();
+
+		if (page)
+			pfree(page);
+		page = palloc_btree_page(state, reached);
+		reached_opaque = BTPageGetOpaque(page);
+		pagelsn = PageGetLSN(page);
 
 		/*
 		 * Try to detect btpo_prev circular links.  _bt_unlink_halfdead_page()
 		 * writes that side-links will continue to point to the siblings.
 		 * Check btpo_next for that property.
 		 */
-		all_half_dead = P_ISHALFDEAD(reached_opaque) &&
-			reached != start &&
-			reached != reached_from &&
-			reached_opaque->btpo_next == reached_from;
-		if (all_half_dead)
-		{
-			XLogRecPtr	pagelsn = PageGetLSN(page);
+		if (reached == start || reached == reached_from)
+			break;
 
-			/* pagelsn should point to an XLOG_BTREE_MARK_PAGE_HALFDEAD */
-			ereport(DEBUG1,
-					(errcode(ERRCODE_NO_DATA),
-					 errmsg_internal("harmless interrupted page deletion detected in index \"%s\"",
-									 RelationGetRelationName(state->rel)),
-					 errdetail_internal("Block=%u right block=%u page lsn=%X/%08X.",
-										reached, reached_from,
-										LSN_FORMAT_ARGS(pagelsn))));
+		/* btpo_next should point to the right sibling we came from */
+		if (reached_opaque->btpo_next != reached_from)
+			break;
 
-			reached_from = reached;
-			reached = reached_opaque->btpo_prev;
-		}
+		if (!P_ISHALFDEAD(reached_opaque))
+			break;
 
-		pfree(page);
+		/* pagelsn should point to an XLOG_BTREE_MARK_PAGE_HALFDEAD */
+		ereport(DEBUG1,
+				(errcode(ERRCODE_NO_DATA),
+				 errmsg_internal("harmless interrupted page deletion detected in index \"%s\"",
+								 RelationGetRelationName(state->rel)),
+				 errdetail_internal("Block=%u right block=%u page lsn=%X/%08X.",
+									reached, reached_from,
+									LSN_FORMAT_ARGS(pagelsn))));
+
+		reached_from = reached;
+		reached = reached_opaque->btpo_prev;
 	}
 
-	return all_half_dead;
+	if (page)
+		pfree(page);
+
+	return reached == P_NONE;
 }
 
 /*
