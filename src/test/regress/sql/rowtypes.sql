@@ -714,3 +714,16 @@ SELECT expanded_record_field_text(ROW(5, 'field')::expanded_comp, 1),
        expanded_record_field_text(ROW(5, 'field')::expanded_comp, 2);
 
 DROP TYPE expanded_comp;
+
+-- A dropped field in a cached FieldStore plan must report a clean error,
+-- not an internal "cache lookup failed for type 0" (bug #20040).
+CREATE TYPE fieldstore_drop_t AS (a int, b int);
+CREATE TABLE fieldstore_drop_tbl (c fieldstore_drop_t);
+INSERT INTO fieldstore_drop_tbl VALUES (ROW(1, 2));
+PREPARE fieldstore_drop_q AS UPDATE fieldstore_drop_tbl SET c.b = 99;
+EXECUTE fieldstore_drop_q;
+ALTER TYPE fieldstore_drop_t DROP ATTRIBUTE b;
+EXECUTE fieldstore_drop_q;
+DEALLOCATE fieldstore_drop_q;
+DROP TABLE fieldstore_drop_tbl;
+DROP TYPE fieldstore_drop_t;
