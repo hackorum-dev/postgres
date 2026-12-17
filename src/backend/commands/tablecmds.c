@@ -6384,6 +6384,9 @@ ATRewriteTable(AlteredTableInfo *tab, Oid OIDNewHeap)
 			 * relation locks.
 			 */
 			TransferPredicateLocksToHeapRelation(oldrel);
+
+			/* The new heap's tuples will all have our XID as xmin. */
+			PredicateLockNoteTableRewrite(oldrel);
 		}
 
 		econtext = GetPerTupleExprContext(estate);

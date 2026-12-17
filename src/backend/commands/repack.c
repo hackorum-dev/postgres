@@ -3553,6 +3553,9 @@ rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 	}
 	list_free(indexrels);
 
+	/* The new heap's tuples all have our XID as xmin. */
+	PredicateLockNoteTableRewrite(OldHeap);
+
 	/*
 	 * Flush WAL again, to make sure that all changes committed while we were
 	 * waiting for the exclusive lock are available for decoding.

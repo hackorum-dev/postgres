@@ -1,0 +1,423 @@
+Parsed test spec with 3 sessions
+
+starting permutation: t1_begin t2_begin t2_insa t2_commit t1_reada t1_insb t1_commit check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step t1_reada: SELECT count(*) AS a FROM a;
+a
+-
+0
+(1 row)
+
+step t1_insb: INSERT INTO b VALUES (1);
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t1_begin t2_begin t2_insa t2_commit repack t1_reada t1_insb t1_commit check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step repack: REPACK a;
+step t1_reada: SELECT count(*) AS a FROM a;
+a
+-
+0
+(1 row)
+
+step t1_insb: INSERT INTO b VALUES (1);
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t1_begin t2_begin t2_insa t2_commit repack_conc t1_reada t1_insb t1_commit check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step repack_conc: REPACK (CONCURRENTLY) a;
+step t1_reada: SELECT count(*) AS a FROM a;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_insb: INSERT INTO b VALUES (1);
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t1_begin t2_begin t2_insa t2_commit alter t1_reada t1_insb t1_commit check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step alter: ALTER TABLE a ALTER COLUMN id TYPE bigint;
+step t1_reada: SELECT count(*) AS a FROM a;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_insb: INSERT INTO b VALUES (1);
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t1_begin t2_begin t2_insa t2_commit ser_begin alter s3_commit t1_reada t1_insb t1_commit check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step ser_begin: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step alter: ALTER TABLE a ALTER COLUMN id TYPE bigint;
+step s3_commit: COMMIT;
+step t1_reada: SELECT count(*) AS a FROM a;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_insb: INSERT INTO b VALUES (1);
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t1_begin t2_begin t2_insa t2_commit repack_conc t1_insb t1_reada t1_commit check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step repack_conc: REPACK (CONCURRENTLY) a;
+step t1_insb: INSERT INTO b VALUES (1);
+step t1_reada: SELECT count(*) AS a FROM a;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t1_begin t2_begin t2_insa t2_commit rc_begin alter s3_abort t1_reada t1_insb t1_commit check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step rc_begin: BEGIN; INSERT INTO c VALUES (1);
+step alter: ALTER TABLE a ALTER COLUMN id TYPE bigint;
+step s3_abort: ROLLBACK;
+step t1_reada: SELECT count(*) AS a FROM a;
+a
+-
+0
+(1 row)
+
+step t1_insb: INSERT INTO b VALUES (1);
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t2_begin t2_insa t2_commit repack_conc t1_begin t1_reada t1_insb t1_commit check
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step repack_conc: REPACK (CONCURRENTLY) a;
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t1_reada: SELECT count(*) AS a FROM a;
+a
+-
+1
+(1 row)
+
+step t1_insb: INSERT INTO b VALUES (1);
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|1
+(1 row)
+
+
+starting permutation: t1_begin t2_begin t2_insa t2_commit repack_conc t1_readc t1_commit check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step repack_conc: REPACK (CONCURRENTLY) a;
+step t1_readc: SELECT count(*) AS c FROM c;
+c
+-
+0
+(1 row)
+
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t1_rr t2_begin t2_insa t2_commit repack_conc t1_reada t1_insb t1_commit check
+step t1_rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step repack_conc: REPACK (CONCURRENTLY) a;
+step t1_reada: SELECT count(*) AS a FROM a;
+a
+-
+0
+(1 row)
+
+step t1_insb: INSERT INTO b VALUES (1);
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|1
+(1 row)
+
+
+starting permutation: t2_begin ser_begin s3_insb s3_commit t1_ro t2_insa t2_commit t1_reada t1_commit check
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step ser_begin: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s3_insb: INSERT INTO b VALUES (2);
+step s3_commit: COMMIT;
+step t1_ro: BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY; SELECT count(*) AS b FROM b;
+b
+-
+1
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step t1_reada: SELECT count(*) AS a FROM a;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|1
+(1 row)
+
+
+starting permutation: t2_begin ser_begin s3_insb s3_commit t1_ro t2_insa t2_commit repack_conc t1_reada t1_commit check
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step ser_begin: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s3_insb: INSERT INTO b VALUES (2);
+step s3_commit: COMMIT;
+step t1_ro: BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY; SELECT count(*) AS b FROM b;
+b
+-
+1
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step repack_conc: REPACK (CONCURRENTLY) a;
+step t1_reada: SELECT count(*) AS a FROM a;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|1
+(1 row)
+
+
+starting permutation: t2_begin t1_ro t2_insa t2_commit repack_conc t1_reada t1_commit check
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t1_ro: BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step repack_conc: REPACK (CONCURRENTLY) a;
+step t1_reada: SELECT count(*) AS a FROM a;
+a
+-
+0
+(1 row)
+
+step t1_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t2_begin t2_insa t2_commit rc_begin alter t1_begin t1_readc t1_insb t1_commit s3_commit check
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insa: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step rc_begin: BEGIN; INSERT INTO c VALUES (1);
+step alter: ALTER TABLE a ALTER COLUMN id TYPE bigint;
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t1_readc: SELECT count(*) AS c FROM c;
+c
+-
+0
+(1 row)
+
+step t1_insb: INSERT INTO b VALUES (1);
+step t1_commit: COMMIT;
+step s3_commit: COMMIT;
+step check: SELECT (SELECT count(*) FROM a) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|1
+(1 row)
+
