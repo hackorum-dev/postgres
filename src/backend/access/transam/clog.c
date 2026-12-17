@@ -395,31 +395,12 @@ TransactionIdSetPageStatusInternal(TransactionId xid, int nsubxids,
 	slotno = SimpleLruReadPage(XactCtl, pageno, !XLogRecPtrIsValid(lsn), &xid);
 
 	/*
-	 * Set the main transaction id, if any.
-	 *
-	 * If we update more than one xid on this page while it is being written
-	 * out, we might find that some of the bits go to disk and others don't.
-	 * If we are updating commits on the page with the top-level xid that
-	 * could break atomicity, so we subcommit the subxids first before we mark
-	 * the top-level commit.
+	 * Subxids on the top-level XID's page can go straight to COMMITTED.
+	 * We hold the bank lock exclusively while updating all the XIDs on
+	 * this page, so readers cannot see a partially updated page.
 	 */
 	if (TransactionIdIsValid(xid))
-	{
-		/* Subtransactions first, if needed ... */
-		if (status == TRANSACTION_STATUS_COMMITTED)
-		{
-			for (i = 0; i < nsubxids; i++)
-			{
-				Assert(XactCtl->shared->page_number[slotno] == TransactionIdToPage(subxids[i]));
-				TransactionIdSetStatusBit(subxids[i],
-										  TRANSACTION_STATUS_SUB_COMMITTED,
-										  lsn, slotno);
-			}
-		}
-
-		/* ... then the main transaction */
 		TransactionIdSetStatusBit(xid, status, lsn, slotno);
-	}
 
 	/* Set the subtransactions */
 	for (i = 0; i < nsubxids; i++)
