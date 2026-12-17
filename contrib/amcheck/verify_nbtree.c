@@ -2637,46 +2637,55 @@ static BlockNumber
 bt_deletion_chain_descend(BtreeCheckState *state, BlockNumber blkno, Page page,
 						  uint32 targetlevel)
 {
-	BTPageOpaque opaque = BTPageGetOpaque(page);
 	uint32		level;
-	ItemId		itemid;
-	IndexTuple	itup;
 	BlockNumber childblk;
+	Page		child;
+	BTPageOpaque copaque;
 
 	/* Descend from the given page, which is an internal page */
-	level = opaque->btpo_level;
+	childblk = blkno;
+	child = page;
+	copaque = BTPageGetOpaque(child);
+	level = copaque->btpo_level;
 	Assert(targetlevel < level);
-	itemid = PageGetItemIdCareful(state, blkno, page, P_FIRSTDATAKEY(opaque));
-	itup = (IndexTuple) PageGetItem(page, itemid);
-	childblk = BTreeTupleGetDownLink(itup);
-	while (level - 1 > targetlevel)
+	for (;;)
 	{
-		Page		child;
-		BTPageOpaque copaque;
+		ItemId		itemid;
+		IndexTuple	itup;
 
 		CHECK_FOR_INTERRUPTS();
 
+		/* Read the downlink to the next page in the chain */
+		itemid = PageGetItemIdCareful(state, childblk, child,
+									  P_FIRSTDATAKEY(copaque));
+		itup = (IndexTuple) PageGetItem(child, itemid);
+		childblk = BTreeTupleGetDownLink(itup);
+
+		/*
+		 * If we've reached the target level, return the downlink.  Otherwise
+		 * descend to the next level.
+		 */
+		if (level == targetlevel + 1)
+			break;
+		level--;
+		if (child != page)
+			pfree(child);
 		child = palloc_btree_page(state, childblk);
 		copaque = BTPageGetOpaque(child);
 
 		/* Do an extra sanity check in passing */
-		if (copaque->btpo_level != level - 1)
+		if (copaque->btpo_level != level)
 			ereport(ERROR,
 					(errcode(ERRCODE_INDEX_CORRUPTED),
 					 errmsg_internal("downlink points to block in index \"%s\" whose level is not one level down",
 									 RelationGetRelationName(state->rel)),
 					 errdetail_internal("Top parent/under check block=%u block pointed to=%u expected level=%u level in pointed to block=%u.",
 										blkno, childblk,
-										level - 1, copaque->btpo_level)));
-
-		level = copaque->btpo_level;
-		itemid = PageGetItemIdCareful(state, childblk, child,
-									  P_FIRSTDATAKEY(copaque));
-		itup = (IndexTuple) PageGetItem(child, itemid);
-		childblk = BTreeTupleGetDownLink(itup);
-		/* Be slightly more pro-active in freeing this memory, just in case */
-		pfree(child);
+										level, copaque->btpo_level)));
 	}
+
+	if (child != page)
+		pfree(child);
 
 	return childblk;
 }
