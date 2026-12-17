@@ -196,6 +196,8 @@ static Expr *match_clause_to_ordering_op(IndexOptInfo *index,
 static bool ec_member_matches_indexcol(PlannerInfo *root, RelOptInfo *rel,
 									   EquivalenceClass *ec, EquivalenceMember *em,
 									   void *arg);
+static bool match_index_predicate(IndexOptInfo *index, List *predicate_clauses,
+								  List **matched_clauses);
 
 
 /*
@@ -4143,7 +4145,51 @@ bool
 relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 							  List *restrictlist, List *base_restrictions)
 {
+	return relation_has_unique_index_ext(root, rel, restrictlist,
+										 base_restrictions, NIL, NULL, NULL);
+}
+
+/*
+ * relation_has_unique_index_ext
+ *	  As above, with optional matching-clause output and index tracking.
+ * Like relation_has_unique_index_for(), this may modify restrictlist and
+ * base_restrictions' outer_is_left flags.
+ *
+ * If matched_clauses is supplied, return the RestrictInfos used to cover the
+ * index keys, choosing the index covering the most distinct clauses (including
+ * any predicate support described below).  Ties retain the first matching
+ * index in indexlist order.  The output contains no incomplete matches.  The
+ * caller owns the returned list structure, but not the RestrictInfos themselves.
+ *
+ * Partial indexes are ignored unless predicate_clauses is supplied together
+ * with matched_clauses.  These must be conditions known to hold for the
+ * estimate being made.  A partial index's predicate must follow from them;
+ * any extra conditions needed for that proof are included in the returned
+ * match.  We cannot rely on predOK, which can use conditions from joins.
+ * Pass NIL to preserve the original exclusion of partial indexes.
+ *
+ * With matched_clauses, the caller may also supply matched_indexes, an
+ * input/output bitmap of 0-based positions in rel->indexlist.  Skip previously
+ * selected indexes and add only the index selected by this call.  Keep the
+ * indexlist unchanged while reusing this bitmap.  Failed matches and matching
+ * indexes that lose the coverage comparison are not recorded.
+ */
+bool
+relation_has_unique_index_ext(PlannerInfo *root, RelOptInfo *rel,
+							  List *restrictlist, List *base_restrictions,
+							  List *predicate_clauses,
+							  List **matched_clauses,
+							  Bitmapset **matched_indexes)
+{
 	ListCell   *ic;
+	List	   *best_match = NIL;
+	int			best_index = -1;
+
+	Assert(matched_indexes == NULL || matched_clauses != NULL);
+	Assert(predicate_clauses == NIL || matched_clauses != NULL);
+
+	if (matched_clauses)
+		*matched_clauses = NIL;
 
 	/* Short-circuit if no indexes... */
 	if (rel->indexlist == NIL)
@@ -4194,17 +4240,26 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 	foreach(ic, rel->indexlist)
 	{
 		IndexOptInfo *ind = (IndexOptInfo *) lfirst(ic);
+		List	   *matched = NIL;
 		int			c;
 
 		/*
-		 * If the index is not unique, or not immediately enforced, or if it's
-		 * a partial index, it's useless here.  We're unable to make use of
-		 * predOK partial unique indexes due to the fact that
-		 * check_index_predicates() also makes use of join predicates to
-		 * determine if the partial index is usable. Here we need proofs that
-		 * hold true before any joins are evaluated.
+		 * The original callers require an immediately enforced, non-partial
+		 * unique index.  Extended callers can provide their own conditions
+		 * for proving a partial index's predicate after matching its keys.
 		 */
-		if (!ind->unique || !ind->immediate || ind->indpred != NIL)
+		if (!ind->unique || !ind->immediate ||
+			(ind->indpred != NIL && predicate_clauses == NIL))
+			continue;
+
+		/* Optional tracking for repeated selection of disjoint groups. */
+		if (matched_indexes != NULL &&
+			bms_is_member(foreach_current_index(ic), *matched_indexes))
+			continue;
+
+		/* Partial indexes can cover predicate conditions as well as keys. */
+		if (matched_clauses != NULL && ind->indpred == NIL &&
+			ind->nkeycolumns <= list_length(best_match))
 			continue;
 
 		/*
@@ -4245,7 +4300,11 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 					rexpr = get_leftop(rinfo->clause);
 
 				if (match_index_to_operand(rexpr, c, ind))
+				{
+					if (matched_clauses)
+						matched = list_append_unique_ptr(matched, rinfo);
 					break;		/* found a match; column is unique */
+				}
 			}
 
 			if (lc == NULL)
@@ -4254,10 +4313,75 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 
 		/* Matched all key columns of this index? */
 		if (c == ind->nkeycolumns)
-			return true;
+		{
+			/* Include any extra clauses needed to establish the predicate. */
+			if (ind->indpred != NIL &&
+				!match_index_predicate(ind, predicate_clauses, &matched))
+			{
+				list_free(matched);
+				continue;
+			}
+
+			/* Preserve the original first-match return for boolean callers. */
+			if (matched_clauses == NULL)
+				return true;
+
+			/* Extended callers continue looking for greater clause coverage. */
+			if (list_length(matched) > list_length(best_match))
+			{
+				list_free(best_match);
+				best_match = matched;
+				best_index = foreach_current_index(ic);
+			}
+			else
+				list_free(matched);
+		}
+		else
+			list_free(matched);
 	}
 
-	return false;
+	if (matched_clauses)
+		*matched_clauses = best_match;
+	if (matched_indexes != NULL && best_index >= 0)
+		*matched_indexes = bms_add_member(*matched_indexes, best_index);
+	return best_index >= 0;
+}
+
+/*
+ * Add the conditions needed to make a partial unique index applicable.
+ * Keep all matched key clauses, and discard other conditions whenever the
+ * remaining set still implies the predicate.  This produces an irredundant
+ * supporting set, not necessarily the smallest one.  Unrelated conditions
+ * remain available to the caller's other selectivity estimators.
+ */
+static bool
+match_index_predicate(IndexOptInfo *index, List *predicate_clauses,
+					  List **matched_clauses)
+{
+	List	   *proof;
+	ListCell   *lc;
+
+	if (predicate_implied_by(index->indpred, *matched_clauses, false))
+		return true;
+	if (!predicate_implied_by(index->indpred, predicate_clauses, false))
+		return false;
+
+	proof = list_concat_unique_ptr(list_copy(*matched_clauses),
+								   predicate_clauses);
+	foreach(lc, predicate_clauses)
+	{
+		RestrictInfo *rinfo = lfirst_node(RestrictInfo, lc);
+
+		if (list_member_ptr(*matched_clauses, rinfo))
+			continue;
+		proof = list_delete_ptr(proof, rinfo);
+		if (!predicate_implied_by(index->indpred, proof, false))
+			proof = lappend(proof, rinfo);
+	}
+
+	list_free(*matched_clauses);
+	*matched_clauses = proof;
+	return true;
 }
 
 /*

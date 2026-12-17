@@ -18,6 +18,7 @@
 #include "optimizer/clauses.h"
 #include "optimizer/optimizer.h"
 #include "optimizer/pathnode.h"
+#include "optimizer/paths.h"
 #include "optimizer/plancat.h"
 #include "statistics/statistics.h"
 #include "utils/fmgroids.h"
@@ -42,6 +43,9 @@ static void addRangeClause(RangeQueryClause **rqlist, Node *clause,
 						   bool varonleft, bool isLTsel, Selectivity s2);
 static RelOptInfo *find_single_rel_for_clauses(PlannerInfo *root,
 											   List *clauses);
+static bool clauses_match_unique_index(PlannerInfo *root, RelOptInfo *rel,
+									   List *clauses, Bitmapset **estimatedclauses,
+									   Bitmapset **matched_indexes);
 static Selectivity clauselist_selectivity_or(PlannerInfo *root,
 											 List *clauses,
 											 int varRelid,
@@ -63,12 +67,14 @@ static Selectivity clauselist_selectivity_or(PlannerInfo *root,
  *
  * See clause_selectivity() for the meaning of the additional parameters.
  *
- * The basic approach is to apply extended statistics first, on as many
- * clauses as possible, in order to capture cross-column dependencies etc.
- * The remaining clauses are then estimated by taking the product of their
- * selectivities, but that's only right if they have independent
- * probabilities, and in reality they are often NOT independent even if they
- * only refer to a single column.  So, we want to be smarter where we can.
+ * Compare the conditions covered by unique indexes with those covered by
+ * extended statistics.  Preserve a zero extended-statistics estimate;
+ * otherwise prefer the estimate covering more clauses, breaking ties by
+ * selectivity.  Disjoint estimates can be combined.  Estimate the
+ * remaining clauses by taking the product of their selectivities, but that's
+ * only right if they have independent probabilities, and in reality they are
+ * often NOT independent even if they only refer to a single column.  Finally,
+ * apply any uniqueness bound to the complete estimate.
  *
  * We also recognize "range queries", such as "x > 34 AND x < 42".  Clauses
  * are recognized as possible range query components if they are restriction
@@ -110,8 +116,8 @@ clauselist_selectivity(PlannerInfo *root,
 /*
  * clauselist_selectivity_ext -
  *	  Extended version of clauselist_selectivity().  If "use_extended_stats"
- *	  is false, all extended statistics will be ignored, and only per-column
- *	  statistics will be used.
+ *	  is false, use per-column statistics without extended statistics or
+ *	  unique-index grouping, as required for internal baseline estimates.
  */
 Selectivity
 clauselist_selectivity_ext(PlannerInfo *root,
@@ -122,8 +128,11 @@ clauselist_selectivity_ext(PlannerInfo *root,
 						   bool use_extended_stats)
 {
 	Selectivity s1 = 1.0;
+	Selectivity unique_sel = 1.0;
+	Selectivity unique_upper_bound = 1.0;
 	RelOptInfo *rel;
 	Bitmapset  *estimatedclauses = NULL;
+	Bitmapset  *uniqueclauses = NULL;
 	RangeQueryClause *rqlist = NULL;
 	ListCell   *l;
 	int			listidx;
@@ -138,8 +147,10 @@ clauselist_selectivity_ext(PlannerInfo *root,
 									  use_extended_stats);
 
 	/*
-	 * Determine if these clauses reference a single relation.  If so, and if
-	 * it has extended statistics, try to apply those.
+	 * Estimate extended statistics first, using the complete clause list.
+	 * Unique-index coverage will be built independently below, so these
+	 * estimates can still account for correlations among all supported
+	 * clauses.
 	 */
 	rel = find_single_rel_for_clauses(root, clauses);
 	if (use_extended_stats && rel && rel->rtekind == RTE_RELATION && rel->statlist != NIL)
@@ -153,6 +164,67 @@ clauselist_selectivity_ext(PlannerInfo *root,
 		s1 = statext_clauselist_selectivity(root, clauses, varRelid,
 											jointype, sjinfo, rel,
 											&estimatedclauses, false);
+	}
+
+	/*
+	 * Build an independent unique-index candidate only for the relation being
+	 * estimated.  A nonzero varRelid treats other relations' Vars as
+	 * parameters. Suppress grouping for the per-column baseline requested
+	 * internally by extended statistics with use_extended_stats = false. Skip
+	 * probing when extended statistics estimate zero: uniqueness cannot
+	 * improve that estimate, regardless of how many clauses it covers.
+	 */
+	if (s1 != 0.0 && use_extended_stats && rel && rel->rtekind == RTE_RELATION &&
+		rel->indexlist != NIL &&
+		(varRelid == 0 || varRelid == rel->relid))
+	{
+		Bitmapset  *matched_indexes = NULL;
+
+		/*
+		 * Match the widest remaining group, then look for disjoint groups.
+		 * Their selectivities are multiplied assuming independence; retain
+		 * the single-match upper bound separately from that product.
+		 */
+		while (clauses_match_unique_index(root, rel, clauses, &uniqueclauses,
+										  &matched_indexes))
+		{
+			unique_upper_bound = 1.0 / Max(rel->tuples, 1.0);
+			unique_sel *= unique_upper_bound;
+		}
+		bms_free(matched_indexes);
+	}
+
+	/*
+	 * Choose coverage first, then the smaller selectivity.  This includes
+	 * containment (prefer the superset) and identical coverage (take the
+	 * smaller estimate).  Disjoint candidates can both be used.  Otherwise,
+	 * mark only the winning candidate's clauses, leaving conditions covered
+	 * only by the losing candidate for the ordinary estimators below.
+	 *
+	 * Each side is treated as one candidate, even if it combines several
+	 * statistics objects or several disjoint unique-index groups internally.
+	 * Coverage is a heuristic; it does not guarantee a more accurate
+	 * estimate. A zero extended-statistics estimate suppresses the
+	 * unique-index candidate above and is preserved by the remaining
+	 * estimators below.
+	 */
+	if (uniqueclauses != NULL)
+	{
+		if (!bms_overlap(uniqueclauses, estimatedclauses))
+		{
+			s1 *= unique_sel;
+			estimatedclauses = bms_add_members(estimatedclauses, uniqueclauses);
+		}
+		else if (bms_num_members(uniqueclauses) > bms_num_members(estimatedclauses) ||
+				 (bms_num_members(uniqueclauses) == bms_num_members(estimatedclauses) &&
+				  unique_sel < s1))
+		{
+			s1 = unique_sel;
+			bms_free(estimatedclauses);
+			estimatedclauses = uniqueclauses;
+			uniqueclauses = NULL;
+		}
+		bms_free(uniqueclauses);
 	}
 
 	/*
@@ -262,6 +334,7 @@ clauselist_selectivity_ext(PlannerInfo *root,
 		/* Not the right form, so treat it generically. */
 		s1 = s1 * s2;
 	}
+	bms_free(estimatedclauses);
 
 	/*
 	 * Now scan the rangequery pair list.
@@ -337,6 +410,9 @@ clauselist_selectivity_ext(PlannerInfo *root,
 		pfree(rqlist);
 		rqlist = rqnext;
 	}
+
+	/* A losing uniqueness candidate still proves an upper bound. */
+	s1 = Min(s1, unique_upper_bound);
 
 	return s1;
 }
@@ -414,6 +490,7 @@ clauselist_selectivity_or(PlannerInfo *root,
 
 		s1 = s1 + s2 - s1 * s2;
 	}
+	bms_free(estimatedclauses);
 
 	return s1;
 }
@@ -511,6 +588,102 @@ addRangeClause(RangeQueryClause **rqlist, Node *clause,
 	}
 	rqelem->next = *rqlist;
 	*rqlist = rqelem;
+}
+
+/*
+ * Match the largest remaining group of single-relation conditions to a unique
+ * index.  The caller guarantees that clauses reference only rel.  Prepare the
+ * pseudoconstant side for the shared index matcher, which handles expression
+ * keys, operator families, and collations.  For a partial index, the unused
+ * clauses must also imply its predicate, and the conditions needed for that
+ * proof become part of the selected group.
+ *
+ * Only unestimated strict equalities can constrain index keys.  Add positions
+ * only after a complete match, so the caller can repeat this on the remaining
+ * clauses.  This bitmap is independent of the extended-statistics candidate.
+ * matched_indexes records selected positions in rel->indexlist so successive
+ * calls do not retry an index whose conditions have already been consumed.
+ */
+static bool
+clauses_match_unique_index(PlannerInfo *root, RelOptInfo *rel, List *clauses,
+						   Bitmapset **estimatedclauses,
+						   Bitmapset **matched_indexes)
+{
+	List	   *candidates = NIL;
+	List	   *predicate_clauses = NIL;
+	List	   *matched = NIL;
+	Bitmapset  *saved_outer_is_left = NULL;
+	ListCell   *lc;
+	bool		found;
+
+	if (rel->indexlist == NIL)
+		return false;
+
+	foreach(lc, clauses)
+	{
+		RestrictInfo *rinfo;
+
+		if (bms_is_member(foreach_current_index(lc), *estimatedclauses) ||
+			!IsA(lfirst(lc), RestrictInfo))
+			continue;
+		rinfo = lfirst_node(RestrictInfo, lc);
+		if (rinfo->pseudoconstant || rinfo->norm_selec > 1)
+			continue;
+
+		/* Predicate proofs can also use inequalities and other conditions. */
+		predicate_clauses = list_append_unique_ptr(predicate_clauses, rinfo);
+		if (rinfo->mergeopfamilies == NIL || !is_opclause(rinfo->clause) ||
+			!op_strict(((OpExpr *) rinfo->clause)->opno))
+			continue;
+
+		/* Both sides referencing the table cannot fix a key's value. */
+		if (!bms_is_empty(rinfo->left_relids) &&
+			!bms_is_empty(rinfo->right_relids))
+			continue;
+
+		/* Save the original direction before preparing the candidate list. */
+		if (rinfo->outer_is_left)
+			saved_outer_is_left = bms_add_member(saved_outer_is_left,
+												 list_length(candidates));
+		candidates = lappend(candidates, rinfo);
+	}
+
+	/*
+	 * Pass the prepared list directly, avoiding another list of the same
+	 * conditions in the shared matcher's base-restriction processing.  Set
+	 * directions only after saving all flags, as a node may appear twice.
+	 */
+	foreach(lc, candidates)
+	{
+		lfirst_node(RestrictInfo, lc)->outer_is_left =
+			bms_is_empty(lfirst_node(RestrictInfo, lc)->left_relids);
+	}
+
+	found = relation_has_unique_index_ext(root, rel, candidates, NIL,
+										  predicate_clauses,
+										  &matched, matched_indexes);
+
+	foreach(lc, candidates)
+	{
+		lfirst_node(RestrictInfo, lc)->outer_is_left =
+			bms_is_member(foreach_current_index(lc), saved_outer_is_left);
+	}
+
+	if (found)
+	{
+		foreach(lc, clauses)
+		{
+			if (list_member_ptr(matched, lfirst(lc)))
+				*estimatedclauses = bms_add_member(*estimatedclauses,
+												   foreach_current_index(lc));
+		}
+	}
+
+	bms_free(saved_outer_is_left);
+	list_free(candidates);
+	list_free(predicate_clauses);
+	list_free(matched);
+	return found;
 }
 
 /*
@@ -677,8 +850,8 @@ clause_selectivity(PlannerInfo *root,
 /*
  * clause_selectivity_ext -
  *	  Extended version of clause_selectivity().  If "use_extended_stats" is
- *	  false, all extended statistics will be ignored, and only per-column
- *	  statistics will be used.
+ *	  false, use per-column statistics without extended statistics or
+ *	  unique-index grouping when recursing into AND clauses.
  */
 Selectivity
 clause_selectivity_ext(PlannerInfo *root,
