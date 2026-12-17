@@ -114,3 +114,17 @@ SELECT timetz '00:00+00' AT TIME ZONE 'XXX-130';
 SELECT timetz '00:00+00' AT TIME ZONE INTERVAL '1000 hours';
 SELECT timetz '00:00+00' AT TIME ZONE INTERVAL '-100 hours';
 SELECT timetz '03:00:00+99' = timetz '00:00+00' AT TIME ZONE 'XXX-99';
+
+-- An offset past the input limit can still be on disk from before the limit
+-- was enforced; output must write it so that input rejects it rather than
+-- misreading it
+\getenv libdir PG_LIBDIR
+\getenv dlsuffix PG_DLSUFFIX
+\set regresslib :libdir '/regress' :dlsuffix
+CREATE FUNCTION test_timetz_with_offset(time, int4) RETURNS timetz
+    AS :'regresslib' LANGUAGE C STRICT;
+SELECT test_timetz_with_offset('10:00', 99 * 3600);
+SELECT test_timetz_with_offset('10:00', 130 * 3600);
+SELECT test_timetz_with_offset('10:00', -1000 * 3600);
+SELECT test_timetz_with_offset('10:00', 130 * 3600)::text::timetz;
+DROP FUNCTION test_timetz_with_offset(time, int4);
