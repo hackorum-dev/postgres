@@ -32,6 +32,10 @@ step s1_attach_heap
 {
 	SELECT injection_points_attach('heap-truncate-after-heap', 'wait');
 }
+step s1_attach_heap_error
+{
+	SELECT injection_points_attach('heap-truncate-after-heap', 'error');
+}
 step s1_attach_index
 {
 	SELECT injection_points_attach('heap-truncate-after-index-truncate', 'wait');
@@ -71,6 +75,10 @@ step s2_wakeup_heap
 {
 	SELECT injection_points_wakeup('heap-truncate-after-heap');
 }
+step s2_detach_heap
+{
+	SELECT injection_points_detach('heap-truncate-after-heap');
+}
 step s2_cancel_index
 {
 	SELECT pg_cancel_backend(pid) FROM pg_stat_activity
@@ -89,3 +97,8 @@ permutation s1_attach_heap s1_begin s1_insert s1_commit s2_cancel_heap
 permutation s1_attach_index s1_begin s1_insert s1_commit s2_cancel_index
 	s2_wakeup_index s1_detach_index s1_check
 
+# An error after the heap was truncated, before the indexes were.  Holding
+# off interrupts does not help here; instead, the aborted transaction leaves
+# the table to be truncated again before the next command.
+permutation s1_attach_heap_error s1_begin s1_insert s1_commit s2_detach_heap
+	s1_check

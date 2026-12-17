@@ -135,6 +135,17 @@ typedef struct OnCommitItem
 
 static List *on_commits = NIL;
 
+/*
+ * Set when a transaction that accessed temporary relations aborted while
+ * ON COMMIT DELETE ROWS tables exist.  The aborted transaction may have
+ * left dead rows in those tables, or may even have been interrupted in the
+ * middle of truncating them at commit.  Since truncation is not
+ * transactional, there is nothing the abort itself can do about that, so
+ * the tables are truncated again, in a transaction of their own, before
+ * the next command starts; see TruncateOnCommitDeleteRowsAfterAbort().
+ */
+static bool on_commit_truncate_pending = false;
+
 
 /*
  * State information for ALTER TABLE
@@ -20830,6 +20841,14 @@ PreCommit_on_commit_actions(void)
 	if (oids_to_truncate != NIL)
 		heap_truncate(oids_to_truncate);
 
+	/*
+	 * If we truncated, any truncation left pending by an earlier aborted
+	 * transaction has now been taken care of, even if this commit fails
+	 * later: the truncation cannot be rolled back.
+	 */
+	if ((MyXactFlags & XACT_FLAGS_ACCESSEDTEMPNAMESPACE))
+		on_commit_truncate_pending = false;
+
 	if (oids_to_drop != NIL)
 	{
 		ObjectAddresses *targetObjects = new_object_addresses();
@@ -20893,6 +20912,7 @@ void
 AtEOXact_on_commit_actions(bool isCommit)
 {
 	ListCell   *cur_item;
+	bool		have_delete_rows = false;
 
 	foreach(cur_item, on_commits)
 	{
@@ -20910,8 +20930,49 @@ AtEOXact_on_commit_actions(bool isCommit)
 			/* cur_item must be preserved */
 			oc->creating_subid = InvalidSubTransactionId;
 			oc->deleting_subid = InvalidSubTransactionId;
+			if (oc->oncommit == ONCOMMIT_DELETE_ROWS)
+				have_delete_rows = true;
 		}
 	}
+
+	/*
+	 * On abort, if this transaction may have touched the surviving ON COMMIT
+	 * DELETE ROWS tables, remember to truncate them before the next command.
+	 * Once there are no such tables left, there is nothing to do.
+	 */
+	if (!have_delete_rows)
+		on_commit_truncate_pending = false;
+	else if (!isCommit && (MyXactFlags & XACT_FLAGS_ACCESSEDTEMPNAMESPACE))
+		on_commit_truncate_pending = true;
+}
+
+/*
+ * Truncate ON COMMIT DELETE ROWS tables after an aborted transaction.
+ *
+ * This is called before starting a new transaction for a client command,
+ * when no transaction or transaction block is in progress.  The truncation
+ * is done in a separate transaction, so that the command that follows
+ * doesn't see it: in particular, the following transaction is not marked
+ * as having accessed temporary objects, which would prevent it from being
+ * prepared.  If the truncation fails, the flag stays set and we will try
+ * again before the next command.
+ */
+void
+TruncateOnCommitDeleteRowsAfterAbort(void)
+{
+	if (!on_commit_truncate_pending)
+		return;
+
+	Assert(!IsTransactionOrTransactionBlock());
+
+	/*
+	 * Run an empty transaction, marked as having accessed temporary objects
+	 * so that PreCommit_on_commit_actions() truncates the tables, and clears
+	 * the flag, at commit.
+	 */
+	StartTransactionCommand();
+	MyXactFlags |= XACT_FLAGS_ACCESSEDTEMPNAMESPACE;
+	CommitTransactionCommand();
 }
 
 /*
