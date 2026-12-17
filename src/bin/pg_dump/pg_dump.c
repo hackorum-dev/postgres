@@ -11256,9 +11256,14 @@ dumpRelationStats_dumper(Archive *fout, const void *userArg, const TocEntry *te)
 		/*
 		 * The results must be in the order of the relations supplied in the
 		 * parameters to ensure we remain in sync as we walk through the TOC.
-		 * The redundant filter clause seems sufficient to convince the
-		 * planner to use pg_class_relname_nsp_index, which avoids a full scan
-		 * of pg_stats.  This may not work for all versions.
+		 *
+		 * Since pg_stats is a security_barrier view, join quals are not
+		 * pushed into it.  For v19 and later, the redundant
+		 * s.tableid = ANY($1) restriction can be pushed down instead.  Before
+		 * v19, pg_stats lacks tableid, so we query it in a LATERAL subquery
+		 * with OFFSET 0 (to prevent pull-up), turning the outer references
+		 * into parameters so both schemaname and tablename quals are pushed
+		 * down per relation.
 		 */
 		if (fout->remoteVersion >= 190000)
 			appendPQExpBufferStr(query,
@@ -11269,11 +11274,12 @@ dumpRelationStats_dumper(Archive *fout, const void *userArg, const TocEntry *te)
 								 "ORDER BY u.ord, s.attname, s.inherited");
 		else
 			appendPQExpBufferStr(query,
-								 "FROM pg_catalog.pg_stats s "
-								 "JOIN unnest($1, $2) WITH ORDINALITY AS u (schemaname, tablename, ord) "
-								 "ON s.schemaname = u.schemaname "
-								 "AND s.tablename = u.tablename "
-								 "WHERE s.tablename = ANY($2) "
+								 "FROM unnest($1, $2) WITH ORDINALITY AS u (schemaname, tablename, ord) "
+								 "CROSS JOIN LATERAL ("
+								 "SELECT * FROM pg_catalog.pg_stats p "
+								 "WHERE p.schemaname = u.schemaname "
+								 "AND p.tablename = u.tablename "
+								 "OFFSET 0) s "
 								 "ORDER BY u.ord, s.attname, s.inherited");
 
 		ExecuteSqlStatement(fout, query->data);
