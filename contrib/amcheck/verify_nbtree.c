@@ -208,6 +208,8 @@ static void bt_child_highkey_check(BtreeCheckState *state,
 								   uint32 target_level);
 static void bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 									  BlockNumber blkno, Page page);
+static bool bt_page_belongs_to_half_dead_chain(BtreeCheckState *state,
+											   BlockNumber blkno, Page page);
 static void bt_tuple_present_callback(Relation index, ItemPointer tid,
 									  Datum *values, bool *isnull,
 									  bool tupleIsAlive, void *checkstate);
@@ -2547,12 +2549,6 @@ bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 						  BlockNumber blkno, Page page)
 {
 	BTPageOpaque opaque = BTPageGetOpaque(page);
-	ItemId		itemid;
-	IndexTuple	itup;
-	Page		child;
-	BTPageOpaque copaque;
-	uint32		level;
-	BlockNumber childblk;
 	XLogRecPtr	pagelsn;
 
 	Assert(state->readonly);
@@ -2617,25 +2613,53 @@ bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 									blkno,
 									LSN_FORMAT_ARGS(pagelsn))));
 
-	/* Descend from the given page, which is an internal page */
 	elog(DEBUG1, "checking for interrupted multi-level deletion due to missing downlink in index \"%s\"",
 		 RelationGetRelationName(state->rel));
 
+	if (bt_page_belongs_to_half_dead_chain(state, blkno, page))
+		return;
+
+	ereport(ERROR,
+			(errcode(ERRCODE_INDEX_CORRUPTED),
+			 errmsg("internal index block lacks downlink in index \"%s\"",
+					RelationGetRelationName(state->rel)),
+			 errdetail_internal("Block=%u level=%u page lsn=%X/%08X.",
+								blkno, opaque->btpo_level,
+								LSN_FORMAT_ARGS(pagelsn))));
+}
+
+/*
+ * Follow the downlinks from an internal page down to targetlevel + 1, on the
+ * assumption that they might be part of a to-be-deleted chain leading to a
+ * half-dead page at the leaf level.
+ */
+static BlockNumber
+bt_deletion_chain_descend(BtreeCheckState *state, BlockNumber blkno, Page page,
+						  uint32 targetlevel)
+{
+	BTPageOpaque opaque = BTPageGetOpaque(page);
+	uint32		level;
+	ItemId		itemid;
+	IndexTuple	itup;
+	BlockNumber childblk;
+
+	/* Descend from the given page, which is an internal page */
 	level = opaque->btpo_level;
+	Assert(targetlevel < level);
 	itemid = PageGetItemIdCareful(state, blkno, page, P_FIRSTDATAKEY(opaque));
 	itup = (IndexTuple) PageGetItem(page, itemid);
 	childblk = BTreeTupleGetDownLink(itup);
-	for (;;)
+	while (level - 1 > targetlevel)
 	{
+		Page		child;
+		BTPageOpaque copaque;
+
 		CHECK_FOR_INTERRUPTS();
 
 		child = palloc_btree_page(state, childblk);
 		copaque = BTPageGetOpaque(child);
 
-		if (P_ISLEAF(copaque))
-			break;
-
-		/* Do an extra sanity check in passing on internal pages */
+		/* Do an extra sanity check in passing */
 		if (copaque->btpo_level != level - 1)
 			ereport(ERROR,
 					(errcode(ERRCODE_INDEX_CORRUPTED),
@@ -2653,6 +2677,39 @@ bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 		/* Be slightly more pro-active in freeing this memory, just in case */
 		pfree(child);
 	}
+
+	return childblk;
+}
+
+/*
+ * Is the given internal page part of an interrupted deletion chain?
+ */
+static bool
+bt_page_belongs_to_half_dead_chain(BtreeCheckState *state, BlockNumber blkno,
+								   Page page)
+{
+	XLogRecPtr	pagelsn = PageGetLSN(page);
+	ItemId		itemid;
+	IndexTuple	itup;
+	BlockNumber leafblk;
+	Page		leaf;
+	BTPageOpaque leaf_opaque;
+	bool		result;
+
+	/* Descend from the given page down to the leaf */
+	leafblk = bt_deletion_chain_descend(state, blkno, page, 0);
+
+	leaf = palloc_btree_page(state, leafblk);
+	leaf_opaque = BTPageGetOpaque(leaf);
+
+	if (!P_ISLEAF(leaf_opaque))
+		ereport(ERROR,
+				(errcode(ERRCODE_INDEX_CORRUPTED),
+				 errmsg_internal("downlink points to block in index \"%s\" whose level is not one level down",
+								 RelationGetRelationName(state->rel)),
+				 errdetail_internal("Top parent/under check block=%u block pointed to=%u expected level=%u level in pointed to block=%u.",
+									blkno, leafblk,
+									0, leaf_opaque->btpo_level)));
 
 	/*
 	 * Since there cannot be a concurrent VACUUM operation in readonly mode,
@@ -2674,13 +2731,13 @@ bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 	 * this happens.  The fact that the dangling downlink's page (the leaf's
 	 * parent/ancestor page) lacked a downlink is incidental.
 	 */
-	if (P_ISDELETED(copaque))
+	if (P_ISDELETED(leaf_opaque))
 		ereport(ERROR,
 				(errcode(ERRCODE_INDEX_CORRUPTED),
 				 errmsg_internal("downlink to deleted leaf page found in index \"%s\"",
 								 RelationGetRelationName(state->rel)),
 				 errdetail_internal("Top parent/target block=%u leaf block=%u top parent/under check lsn=%X/%08X.",
-									blkno, childblk,
+									blkno, leafblk,
 									LSN_FORMAT_ARGS(pagelsn))));
 
 	/*
@@ -2693,21 +2750,18 @@ bt_downlink_missing_check(BtreeCheckState *state, bool rightsplit,
 	 * chain) is in a consistent state, enabling VACUUM to resume deleting the
 	 * entire chain the next time it encounters the half-dead leaf page.
 	 */
-	if (P_ISHALFDEAD(copaque) && !P_RIGHTMOST(copaque))
+	result = false;
+	if (P_ISHALFDEAD(leaf_opaque) && !P_RIGHTMOST(leaf_opaque))
 	{
-		itemid = PageGetItemIdCareful(state, childblk, child, P_HIKEY);
-		itup = (IndexTuple) PageGetItem(child, itemid);
+		itemid = PageGetItemIdCareful(state, leafblk, leaf, P_HIKEY);
+		itup = (IndexTuple) PageGetItem(leaf, itemid);
 		if (BTreeTupleGetTopParent(itup) == blkno)
-			return;
+			result = true;
 	}
 
-	ereport(ERROR,
-			(errcode(ERRCODE_INDEX_CORRUPTED),
-			 errmsg("internal index block lacks downlink in index \"%s\"",
-					RelationGetRelationName(state->rel)),
-			 errdetail_internal("Block=%u level=%u page lsn=%X/%08X.",
-								blkno, opaque->btpo_level,
-								LSN_FORMAT_ARGS(pagelsn))));
+	pfree(leaf);
+
+	return result;
 }
 
 /*
