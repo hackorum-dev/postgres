@@ -1548,6 +1548,17 @@ ExecInitExprRec(Expr *node, ExprState *state,
 							 fieldnum);
 
 					/*
+					 * The field may have been dropped since the plan was
+					 * made, leaving atttype invalid; report that rather than
+					 * failing in format_type_be() below.
+					 */
+					if (TupleDescAttr(tupDesc, fieldnum - 1)->attisdropped)
+						ereport(ERROR,
+								(errcode(ERRCODE_DATATYPE_MISMATCH),
+								 errmsg("cannot assign to field %d of type %s because it has been dropped",
+										fieldnum, format_type_be(fstore->resulttype))));
+
+					/*
 					 * Be paranoid about the plan and the current type
 					 * definition having gotten out of sync.
 					 */
