@@ -3269,6 +3269,15 @@ timetz_izone(PG_FUNCTION_ARGS)
 						DatumGetCString(DirectFunctionCall1(interval_out,
 															PointerGetDatum(zone))))));
 
+	/* Check for sane GMT displacement; see notes in datatype/timestamp.h */
+	if (zone->time <= -TZDISP_LIMIT * USECS_PER_SEC ||
+		zone->time >= TZDISP_LIMIT * USECS_PER_SEC)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TIME_ZONE_DISPLACEMENT_VALUE),
+				 errmsg("interval time zone \"%s\" is out of range",
+						DatumGetCString(DirectFunctionCall1(interval_out,
+															PointerGetDatum(zone))))));
+
 	tz = -(zone->time / USECS_PER_SEC);
 
 	result = palloc_object(TimeTzADT);

@@ -457,8 +457,8 @@ WITH tzs (tz) AS (VALUES
 
 -- these should fail
 SELECT make_timestamptz(1973, 07, 15, 08, 15, 55.33, '2');
-SELECT make_timestamptz(2014, 12, 10, 10, 10, 10, '+16');
-SELECT make_timestamptz(2014, 12, 10, 10, 10, 10, '-16');
+SELECT make_timestamptz(2014, 12, 10, 10, 10, 10, '+100:00');
+SELECT make_timestamptz(2014, 12, 10, 10, 10, 10, '-100:00');
 
 -- should be true
 SELECT make_timestamptz(1973, 07, 15, 08, 15, 55.33, '+2') = '1973-07-15 08:15:55.33+02'::timestamptz;
@@ -700,3 +700,28 @@ SELECT age(timestamptz '-infinity', timestamptz '-infinity');
 -- test timestamp near POSTGRES_EPOCH_JDATE
 select timestamptz '1999-12-31 24:00:00';
 select make_timestamptz(1999, 12, 31, 24, 0, 0);
+
+-- Offsets that a time zone setting can produce must read back as input
+-- (bug #20005); zones past 99:59:59 are refused
+BEGIN;
+SET LOCAL DateStyle = ISO;
+SET LOCAL TimeZone = 16;
+SELECT timestamptz '2026-07-01 00:00:00+00';
+SELECT timestamptz '2026-07-01 16:00:00+16' = timestamptz '2026-07-01 00:00:00+00';
+SET LOCAL TimeZone = 'XXX-99:59';
+SELECT timestamptz '2026-07-01 00:00:00+00';
+SELECT timestamptz '2026-07-05 03:59:00+99:59' = timestamptz '2026-07-01 00:00:00+00';
+SELECT to_json(timestamptz '2026-07-01 00:00:00+00') #>> '{}' AS json_text,
+       (to_json(timestamptz '2026-07-01 00:00:00+00') #>> '{}')::timestamptz
+         = timestamptz '2026-07-01 00:00:00+00' AS json_round_trips;
+SAVEPOINT s;
+SET LOCAL TimeZone = 'XXX-100';
+ROLLBACK TO s;
+SET LOCAL TimeZone = 100;
+ROLLBACK TO s;
+SET LOCAL TIME ZONE INTERVAL '-100:00' HOUR TO MINUTE;
+ROLLBACK TO s;
+SELECT timestamptz '2026-07-01 00:00:00+00' AT TIME ZONE 'XXX-130';
+ROLLBACK TO s;
+SELECT timestamptz '2026-07-01 00:00:00+100:00';
+ROLLBACK;

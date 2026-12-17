@@ -2445,10 +2445,10 @@ WITH tzs (tz) AS (VALUES
 SELECT make_timestamptz(1973, 07, 15, 08, 15, 55.33, '2');
 ERROR:  invalid input syntax for type numeric time zone: "2"
 HINT:  Numeric time zones must have "-" or "+" as first character.
-SELECT make_timestamptz(2014, 12, 10, 10, 10, 10, '+16');
-ERROR:  numeric time zone "+16" out of range
-SELECT make_timestamptz(2014, 12, 10, 10, 10, 10, '-16');
-ERROR:  numeric time zone "-16" out of range
+SELECT make_timestamptz(2014, 12, 10, 10, 10, 10, '+100:00');
+ERROR:  numeric time zone "+100:00" out of range
+SELECT make_timestamptz(2014, 12, 10, 10, 10, 10, '-100:00');
+ERROR:  numeric time zone "-100:00" out of range
 -- should be true
 SELECT make_timestamptz(1973, 07, 15, 08, 15, 55.33, '+2') = '1973-07-15 08:15:55.33+02'::timestamptz;
  ?column? 
@@ -3393,3 +3393,61 @@ select make_timestamptz(1999, 12, 31, 24, 0, 0);
  Sat Jan 01 00:00:00 2000 PST
 (1 row)
 
+-- Offsets that a time zone setting can produce must read back as input
+-- (bug #20005); zones past 99:59:59 are refused
+BEGIN;
+SET LOCAL DateStyle = ISO;
+SET LOCAL TimeZone = 16;
+SELECT timestamptz '2026-07-01 00:00:00+00';
+      timestamptz       
+------------------------
+ 2026-07-01 16:00:00+16
+(1 row)
+
+SELECT timestamptz '2026-07-01 16:00:00+16' = timestamptz '2026-07-01 00:00:00+00';
+ ?column? 
+----------
+ t
+(1 row)
+
+SET LOCAL TimeZone = 'XXX-99:59';
+SELECT timestamptz '2026-07-01 00:00:00+00';
+        timestamptz        
+---------------------------
+ 2026-07-05 03:59:00+99:59
+(1 row)
+
+SELECT timestamptz '2026-07-05 03:59:00+99:59' = timestamptz '2026-07-01 00:00:00+00';
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT to_json(timestamptz '2026-07-01 00:00:00+00') #>> '{}' AS json_text,
+       (to_json(timestamptz '2026-07-01 00:00:00+00') #>> '{}')::timestamptz
+         = timestamptz '2026-07-01 00:00:00+00' AS json_round_trips;
+         json_text         | json_round_trips 
+---------------------------+------------------
+ 2026-07-05T03:59:00+99:59 | t
+(1 row)
+
+SAVEPOINT s;
+SET LOCAL TimeZone = 'XXX-100';
+ERROR:  invalid value for parameter "TimeZone": "XXX-100"
+ROLLBACK TO s;
+SET LOCAL TimeZone = 100;
+ERROR:  invalid value for parameter "TimeZone": "100"
+DETAIL:  UTC timezone offset is out of range.
+ROLLBACK TO s;
+SET LOCAL TIME ZONE INTERVAL '-100:00' HOUR TO MINUTE;
+ERROR:  invalid value for parameter "TimeZone": "INTERVAL '@ 100 hours ago'"
+DETAIL:  UTC timezone offset is out of range.
+ROLLBACK TO s;
+SELECT timestamptz '2026-07-01 00:00:00+00' AT TIME ZONE 'XXX-130';
+ERROR:  time zone "XXX-130" not recognized
+ROLLBACK TO s;
+SELECT timestamptz '2026-07-01 00:00:00+100:00';
+ERROR:  time zone displacement out of range: "2026-07-01 00:00:00+100:00"
+LINE 1: SELECT timestamptz '2026-07-01 00:00:00+100:00';
+                           ^
+ROLLBACK;
