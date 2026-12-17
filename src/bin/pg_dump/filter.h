@@ -66,6 +66,7 @@ extern void filter_free(FilterStateData *fstate);
 extern void pg_log_filter_error(FilterStateData *fstate, const char *fmt, ...)
 			pg_attribute_printf(2, 3);
 extern bool filter_read_item(FilterStateData *fstate, char **objname,
-							 FilterCommandType *comtype, FilterObjectType *objtype);
+							 FilterCommandType *comtype, FilterObjectType *objtype,
+							 bool is_restore);
 
 #endif							/* FILTER_H */

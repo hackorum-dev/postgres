@@ -1824,7 +1824,7 @@ read_dumpall_filters(const char *filename, SimpleStringList *pattern)
 
 	filter_init(&fstate, filename, exit);
 
-	while (filter_read_item(&fstate, &objname, &comtype, &objtype))
+	while (filter_read_item(&fstate, &objname, &comtype, &objtype, false))
 	{
 		if (comtype == FILTER_COMMAND_TYPE_INCLUDE)
 		{

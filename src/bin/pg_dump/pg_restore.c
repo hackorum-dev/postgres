@@ -601,7 +601,7 @@ read_restore_filters(const char *filename, RestoreOptions *opts)
 
 	filter_init(&fstate, filename, exit_nicely);
 
-	while (filter_read_item(&fstate, &objname, &comtype, &objtype))
+	while (filter_read_item(&fstate, &objname, &comtype, &objtype, true))
 	{
 		if (comtype == FILTER_COMMAND_TYPE_INCLUDE)
 		{

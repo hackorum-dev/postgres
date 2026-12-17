@@ -207,6 +207,77 @@ filter_get_keyword(const char **line, int *size)
 	return result;
 }
 
+/* Continue a double-quoted string on the next line of the filter file. */
+static const char *
+read_pattern_line(FilterStateData *fstate, PQExpBuffer pattern)
+{
+	Assert(fstate->linebuff.data);
+
+	if (!pg_get_line_buf(fstate->fp, &fstate->linebuff))
+	{
+		if (ferror(fstate->fp))
+			pg_log_error("could not read from filter file \"%s\": %m",
+						 fstate->filename);
+		else
+			pg_log_filter_error(fstate, _("unexpected end of file"));
+
+		fstate->exit_nicely(1);
+	}
+
+	appendPQExpBufferChar(pattern, '\n');
+	fstate->lineno++;
+	return fstate->linebuff.data;
+}
+
+/*
+ * For pg_dump and pg_dumpall, pass the pattern through as for a command-line
+ * option.  Strip surrounding whitespace and unquoted comments, but leave
+ * quotes, backslashes and regular expression syntax to patternToSQLRegex().
+ */
+static void
+read_dump_pattern(FilterStateData *fstate, const char *str, PQExpBuffer pattern)
+{
+	bool		inquotes = false;
+
+	/* Skip leading whitespace. */
+	while (isspace((unsigned char) *str))
+		str++;
+
+	for (;;)
+	{
+		if (*str == '\0')
+		{
+			if (!inquotes)
+				break;
+			str = read_pattern_line(fstate, pattern);
+			continue;
+		}
+
+		if (*str == '"')
+			inquotes = !inquotes;
+		else if (*str == '#' && !inquotes)
+			break;
+
+		/* read_pattern_line supplies the newline between physical lines. */
+		if (*str != '\n' && !(*str == '\r' && str[1] == '\n'))
+			appendPQExpBufferChar(pattern, *str);
+		str++;
+	}
+
+	/* Remove trailing whitespace. */
+	while (pattern->len > 0 &&
+		   isspace((unsigned char) pattern->data[pattern->len - 1]))
+		pattern->len--;
+
+	pattern->data[pattern->len] = '\0';
+
+	if (pattern->len == 0)
+	{
+		pg_log_filter_error(fstate, _("missing object name pattern"));
+		fstate->exit_nicely(1);
+	}
+}
+
 /*
  * read_quoted_string - read quoted possibly multi line string
  *
@@ -234,25 +305,7 @@ read_quoted_string(FilterStateData *fstate,
 		}
 
 		if (*str == '\0')
-		{
-			Assert(fstate->linebuff.data);
-
-			if (!pg_get_line_buf(fstate->fp, &fstate->linebuff))
-			{
-				if (ferror(fstate->fp))
-					pg_log_error("could not read from filter file \"%s\": %m",
-								 fstate->filename);
-				else
-					pg_log_filter_error(fstate, _("unexpected end of file"));
-
-				fstate->exit_nicely(1);
-			}
-
-			str = fstate->linebuff.data;
-
-			appendPQExpBufferChar(pattern, '\n');
-			fstate->lineno++;
-		}
+			str = read_pattern_line(fstate, pattern);
 
 		if (*str == '"')
 		{
@@ -285,7 +338,7 @@ read_quoted_string(FilterStateData *fstate,
 }
 
 /*
- * read_pattern - reads on object pattern from input
+ * read_pattern - read an archive object name for pg_restore
  *
  * This function will parse any valid identifier (quoted or not, qualified or
  * not), which can also includes the full signature for routines.
@@ -392,7 +445,8 @@ bool
 filter_read_item(FilterStateData *fstate,
 				 char **objname,
 				 FilterCommandType *comtype,
-				 FilterObjectType *objtype)
+				 FilterObjectType *objtype,
+				 bool is_restore)
 {
 	if (pg_get_line_buf(fstate->fp, &fstate->linebuff))
 	{
@@ -452,7 +506,10 @@ filter_read_item(FilterStateData *fstate,
 
 			initPQExpBuffer(&pattern);
 
-			str = read_pattern(fstate, str, &pattern);
+			if (is_restore)
+				read_pattern(fstate, str, &pattern);
+			else
+				read_dump_pattern(fstate, str, &pattern);
 			*objname = pattern.data;
 		}
 		else
