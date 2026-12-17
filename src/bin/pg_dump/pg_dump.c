@@ -20907,7 +20907,7 @@ read_dump_filters(const char *filename, DumpOptions *dopt)
 
 	filter_init(&fstate, filename, exit_nicely);
 
-	while (filter_read_item(&fstate, &objname, &comtype, &objtype))
+	while (filter_read_item(&fstate, &objname, &comtype, &objtype, false))
 	{
 		if (comtype == FILTER_COMMAND_TYPE_INCLUDE)
 		{
