@@ -240,3 +240,31 @@ ERROR:  prepared statement is not a SELECT
 DEALLOCATE ctas_exec_ins;
 DEALLOCATE ctas_exec_into;
 DROP TABLE ctas_exec_src;
+-- EXPLAIN ANALYZE creates the relation, so a read-only transaction
+-- refuses it; plain EXPLAIN is allowed
+START TRANSACTION READ ONLY;
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+  CREATE TABLE ctas_ro AS SELECT 1 AS a; -- error
+ERROR:  cannot execute CREATE TABLE AS in a read-only transaction
+ROLLBACK;
+START TRANSACTION READ ONLY;
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+  SELECT 1 AS a INTO ctas_ro; -- error
+ERROR:  cannot execute SELECT INTO in a read-only transaction
+ROLLBACK;
+PREPARE ctas_ro_sel AS SELECT 1 AS a;
+START TRANSACTION READ ONLY;
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+  CREATE TABLE ctas_ro AS EXECUTE ctas_ro_sel; -- error
+ERROR:  cannot execute CREATE TABLE AS in a read-only transaction
+ROLLBACK;
+DEALLOCATE ctas_ro_sel;
+START TRANSACTION READ ONLY;
+EXPLAIN (COSTS OFF)
+  CREATE TABLE ctas_ro AS SELECT 1 AS a; -- ok
+ QUERY PLAN
+------------
+ Result
+(1 row)
+
+ROLLBACK;

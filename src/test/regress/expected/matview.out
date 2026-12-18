@@ -699,3 +699,19 @@ NOTICE:  relation "matview_ine_tab" already exists, skipping
 (0 rows)
 
 DROP MATERIALIZED VIEW matview_ine_tab;
+-- EXPLAIN ANALYZE creates the materialized view, so a read-only transaction
+-- refuses it; plain EXPLAIN is allowed
+START TRANSACTION READ ONLY;
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+  CREATE MATERIALIZED VIEW matview_ro AS SELECT 1 AS a; -- error
+ERROR:  cannot execute CREATE MATERIALIZED VIEW in a read-only transaction
+ROLLBACK;
+START TRANSACTION READ ONLY;
+EXPLAIN (COSTS OFF)
+  CREATE MATERIALIZED VIEW matview_ro AS SELECT 1 AS a; -- ok
+ QUERY PLAN
+------------
+ Result
+(1 row)
+
+ROLLBACK;
