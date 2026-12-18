@@ -73,6 +73,7 @@ static pg_always_inline bool heapam_index_heap_fetch(IndexScanDesc scan,
 static inline bool heapam_index_scanpos_lastinblock(IndexScanDesc scan,
 													IndexScanHeapData *hscan,
 													ScanDirection direction);
+static pg_noinline void heapam_index_scan_finished(IndexScanHeapData *hscan);
 static pg_noinline bool heapam_index_only_heap_fetch(IndexScanDesc scan,
 													 bool amgetbatch);
 static pg_noinline void heapam_index_kill_item(IndexScanDesc scan,
@@ -515,12 +516,18 @@ heapam_index_getnext_slot(IndexScanDesc scan, ScanDirection direction,
 				if (!heapam_index_batch_getnext_tid(scan, direction,
 													index_only ? &all_visible :
 													NULL))
+				{
+					heapam_index_scan_finished(scan->xs_table_opaque);
 					return false;
+				}
 			}
 			else				/* amgettuple */
 			{
 				if (!tableam_index_getnext_tid(scan, direction))
+				{
+					heapam_index_scan_finished(scan->xs_table_opaque);
 					return false;
+				}
 			}
 		}
 
@@ -791,6 +798,27 @@ heapam_index_scanpos_lastinblock(IndexScanDesc scan, IndexScanHeapData *hscan,
 	 * return false.
 	 */
 	return false;
+}
+
+/*
+ * The scan has run out of index entries.  The first time this happens, drop
+ * the pin that the scan still holds on its last heap block.  The final tuple
+ * doesn't always take that pin with it (index-only scans, or a final block
+ * that returned more than one tuple), and a finished scan can stay open for
+ * a long time, blocking cleanup locks on the block.
+ */
+static pg_noinline void
+heapam_index_scan_finished(IndexScanHeapData *hscan)
+{
+	if (!BufferIsValid(hscan->xs_cbuf))
+		return;					/* no pin to drop */
+	if (hscan->xs_finalseen)
+		return;					/* keep the pin across rescans */
+
+	hscan->xs_finalseen = true;
+	ReleaseBuffer(hscan->xs_cbuf);
+	hscan->xs_cbuf = InvalidBuffer;
+	hscan->xs_blk = InvalidBlockNumber;
 }
 
 /*
