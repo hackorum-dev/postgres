@@ -242,6 +242,7 @@ static double convert_timevalue_to_scalar(Datum value, Oid typid,
 										  bool *failure);
 static Node *strip_all_phvs_deep(PlannerInfo *root, Node *node);
 static bool contain_placeholder_walker(Node *node, void *context);
+static Node *strip_all_adjacency_relabeltypes(Node *node);
 static Node *strip_all_phvs_mutator(Node *node, void *context);
 static void examine_simple_variable(PlannerInfo *root, Var *var,
 									VariableStatData *vardata);
@@ -5671,9 +5672,8 @@ examine_variable(PlannerInfo *root, Node *node, int varRelid,
 	basenode = strip_all_phvs_deep(root, node);
 
 	/*
-	 * Look inside any binary-compatible relabeling.  We need to handle nested
-	 * RelabelType nodes here, because the prior stripping of PlaceHolderVars
-	 * may have brought separate RelabelTypes into adjacency.
+	 * Look inside any remaining binary-compatible relabeling at the top
+	 * level.
 	 */
 	while (IsA(basenode, RelabelType))
 		basenode = (Node *) ((RelabelType *) basenode)->arg;
@@ -6014,8 +6014,58 @@ contain_placeholder_walker(Node *node, void *context)
 }
 
 /*
+ * strip_all_adjacency_relabeltypes
+ *		Normalize a RelabelType after its argument has been processed.
+ *
+ * Follow applyRelabelType()'s rules: discard inner relabels, fold a relabel
+ * over a Const into the Const, and remove a relabel if its argument already
+ * has the required type, typmod, and collation.  Do not call applyRelabelType()
+ * directly: reuse the outer relabel when one is still needed, avoiding an
+ * unnecessary makeNode() call.
+ * The caller has already copied and processed the subtree, so it is safe
+ * to modify either the outer relabel or its Const argument in place.
+ */
+static Node *
+strip_all_adjacency_relabeltypes(Node *node)
+{
+	RelabelType *relabel;
+	Node	   *arg;
+
+	Assert(IsA(node, RelabelType));
+
+	relabel = (RelabelType *) node;
+	arg = (Node *) relabel->arg;
+
+	while (arg && IsA(arg, RelabelType))
+		arg = (Node *) ((RelabelType *) arg)->arg;
+
+	if (IsA(arg, Const))
+	{
+		/*
+		 * Update the copied Const's type, typmod, and collation to preserve
+		 * const-flatness, as applyRelabelType() does.  Its datum is
+		 * unchanged.
+		 */
+		Const	   *con = (Const *) arg;
+
+		con->consttype = relabel->resulttype;
+		con->consttypmod = relabel->resulttypmod;
+		con->constcollid = relabel->resultcollid;
+		return (Node *) con;
+	}
+	else if (exprType(arg) == relabel->resulttype &&
+			 exprTypmod(arg) == relabel->resulttypmod &&
+			 exprCollation(arg) == relabel->resultcollid)
+		return arg;
+	else
+		relabel->arg = (Expr *) arg;
+
+	return node;
+}
+
+/*
  * strip_all_phvs_mutator
- *		Mutator to deeply strip all PlaceHolderVars
+ *		Deeply strip all PlaceHolderVars and normalize RelabelTypes
  */
 static Node *
 strip_all_phvs_mutator(Node *node, void *context)
@@ -6030,7 +6080,19 @@ strip_all_phvs_mutator(Node *node, void *context)
 		return strip_all_phvs_mutator((Node *) phv->phexpr, context);
 	}
 
-	return expression_tree_mutator(node, strip_all_phvs_mutator, context);
+	node = expression_tree_mutator(node, strip_all_phvs_mutator, context);
+
+	/*
+	 * Stripping PHVs can expose stacked or redundant RelabelTypes, or a
+	 * RelabelType over a Const, at any depth.  Normalize them after
+	 * processing the children, so they do not prevent matching to index or
+	 * statistics expressions that have already been simplified by
+	 * eval_const_expressions().
+	 */
+	if (IsA(node, RelabelType))
+		node = strip_all_adjacency_relabeltypes(node);
+
+	return node;
 }
 
 /*
