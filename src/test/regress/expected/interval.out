@@ -1895,6 +1895,13 @@ SELECT EXTRACT(FORTNIGHT FROM INTERVAL '2 days');  -- error
 ERROR:  unit "fortnight" not recognized for type interval
 SELECT EXTRACT(TIMEZONE FROM INTERVAL '2 days');  -- error
 ERROR:  unit "timezone" not supported for type interval
+-- Check quarter extraction at the lower month limit.
+SELECT EXTRACT(QUARTER FROM make_interval(months => -2147483648));
+ extract 
+---------
+      -3
+(1 row)
+
 SELECT EXTRACT(DECADE FROM INTERVAL '100 y');
  extract 
 ---------
