@@ -27,6 +27,7 @@
 #include "jit/jit.h"
 #include "libpq/pqformat.h"
 #include "libpq/protocol.h"
+#include "miscadmin.h"
 #include "nodes/extensible.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
@@ -35,6 +36,7 @@
 #include "rewrite/rewriteHandler.h"
 #include "storage/bufmgr.h"
 #include "tcop/tcopprot.h"
+#include "tcop/utility.h"
 #include "utils/builtins.h"
 #include "utils/guc_tables.h"
 #include "utils/json.h"
@@ -411,6 +413,21 @@ ExplainOneUtility(Node *utilityStmt, IntoClause *into, ExplainState *es,
 		Query	   *ctas_query;
 		List	   *rewritten;
 		JumbleState *jstate = NULL;
+
+		/*
+		 * With ANALYZE, we create and fill the relation.  ProcessUtility
+		 * treats EXPLAIN as read-only and skips the checks it applies to a
+		 * plain CREATE TABLE AS, SELECT INTO or CREATE MATERIALIZED VIEW, so
+		 * apply them here.
+		 */
+		if (es->analyze)
+		{
+			const char *cmdname = CreateCommandName(utilityStmt);
+
+			PreventCommandIfReadOnly(cmdname);
+			PreventCommandIfParallelMode(cmdname);
+			PreventCommandDuringRecovery(cmdname);
+		}
 
 		/*
 		 * Check if the relation exists or not.  This is done at this stage to
