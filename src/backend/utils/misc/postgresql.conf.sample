@@ -138,6 +138,8 @@
 #huge_pages = try                       # on, off, or try
                                         # (change requires restart)
 #huge_page_size = 0                     # zero for system default
+#numa_nodes = ''                        # e.g. 0,1 or 0-3; empty applies no NUMA policy
+                                        # (change requires restart)
                                         # (change requires restart)
 #temp_buffers = 8MB                     # min 800kB
 #max_prepared_transactions = 0          # zero disables the feature
