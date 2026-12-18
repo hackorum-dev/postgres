@@ -209,6 +209,29 @@ is($result, 1, 'restart succeeds with empty ssl_groups');
 $node->append_conf('ssl_config.conf', qq{ssl_groups='prime256v1'});
 $result = $node->restart(fail_ok => 1);
 
+SKIP:
+{
+	skip "OPENSSL_CONF environment variable required" if $libressl;
+
+	my $connstr = "$common_connstr sslmode=require ssl_min_protocol_version=TLSv1.2";
+
+	# The server runs with the default groups `secp384r1`
+	local $ENV{OPENSSL_CONF} = "conf/server_secp384r1.config";
+	$node->adjust_conf('sslconfig.conf', qq{ssl_groups=''});
+	$node->restart;
+	$node->connect_ok($connstr, 'default ssl_groups accepts connections');
+
+	# Client uses a different configuration with default prime256v1
+	local $ENV{OPENSSL_CONF} = "conf/server_prime256v1.config";
+	$node->connect_fails($connstr, 'default ssl_groups rejects prime256v1',
+						 expected_stderr => qr/handshake failure/);
+
+	# Overwrite the OpenSSL defaults with server configuration to accept the prime256v1
+	$node->adjust_conf('sslconfig.conf', qq{ssl_groups='prime256v1'});
+	$node->restart;
+	$node->connect_ok($connstr, 'default ssl_groups accepts prime256v1');
+}
+
 ### Run client-side tests.
 ###
 ### Test that libpq accepts/rejects the connection correctly, depending
