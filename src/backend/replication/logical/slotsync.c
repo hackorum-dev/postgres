@@ -844,21 +844,33 @@ synchronize_one_slot(RemoteSlot *remote_slot, Oid remote_dbid,
 		else
 		{
 			/*
-			 * Sanity check: As long as the invalidations are handled
-			 * appropriately as above, this should never happen.
+			 * The remote slot's confirmed_flush can be behind the local one
+			 * after a crash of the primary.  The primary advances
+			 * confirmed_flush in memory without saving the slot, so a crash
+			 * can return it to the value last written to disk, while we may
+			 * already have synchronized the newer value.  The local value is
+			 * still one the consumer of the slot has confirmed, so keep it
+			 * and skip this slot until the remote slot catches up, which
+			 * happens once the consumer confirms again.  We must not let
+			 * update_local_synced_slot() see such a remote slot, as it
+			 * expects the remote slot not to be behind the local one.
 			 *
 			 * We don't need to check restart_lsn here. See the comments in
 			 * update_local_synced_slot() for details.
 			 */
 			if (remote_slot->confirmed_lsn < slot->data.confirmed_flush)
-				ereport(ERROR,
-						errmsg_internal("cannot synchronize local slot \"%s\"",
-										remote_slot->name),
-						errdetail_internal("Local slot's start streaming location LSN(%X/%08X) is ahead of remote slot's LSN(%X/%08X).",
-										   LSN_FORMAT_ARGS(slot->data.confirmed_flush),
-										   LSN_FORMAT_ARGS(remote_slot->confirmed_lsn)));
+			{
+				update_slotsync_skip_stats(SS_SKIP_CONFIRMED_FLUSH_BEHIND);
 
-			slot_updated = update_local_synced_slot(remote_slot, remote_dbid);
+				ereport(LOG,
+						errmsg("skipping slot synchronization for replication slot \"%s\"",
+							   remote_slot->name),
+						errdetail("The remote slot's confirmed flush LSN %X/%08X is behind the synchronized slot's LSN %X/%08X.",
+								  LSN_FORMAT_ARGS(remote_slot->confirmed_lsn),
+								  LSN_FORMAT_ARGS(slot->data.confirmed_flush)));
+			}
+			else
+				slot_updated = update_local_synced_slot(remote_slot, remote_dbid);
 		}
 	}
 	/* Otherwise create the slot first. */

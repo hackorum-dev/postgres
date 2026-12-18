@@ -86,7 +86,9 @@ typedef enum SlotSyncSkipReason
 									 * rows may be removed or at risk */
 	SS_SKIP_NO_CONSISTENT_SNAPSHOT, /* Standby could not build a consistent
 									 * snapshot */
-	SS_SKIP_INVALID				/* Local slot is invalid */
+	SS_SKIP_INVALID,			/* Local slot is invalid */
+	SS_SKIP_CONFIRMED_FLUSH_BEHIND	/* Remote slot's confirmed_flush is behind
+									 * the local one */
 } SlotSyncSkipReason;
 
 /*
