@@ -33,7 +33,8 @@ static const char *SlotSyncSkipReasonNames[] = {
 	[SS_SKIP_WAL_NOT_FLUSHED] = "wal_not_flushed",
 	[SS_SKIP_WAL_OR_ROWS_REMOVED] = "wal_or_rows_removed",
 	[SS_SKIP_NO_CONSISTENT_SNAPSHOT] = "no_consistent_snapshot",
-	[SS_SKIP_INVALID] = "slot_invalidated"
+	[SS_SKIP_INVALID] = "slot_invalidated",
+	[SS_SKIP_CONFIRMED_FLUSH_BEHIND] = "confirmed_flush_behind"
 };
 
 /*
