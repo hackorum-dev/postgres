@@ -113,6 +113,7 @@
 #include "storage/fd.h"
 #include "storage/io_worker.h"
 #include "storage/ipc.h"
+#include "storage/numa_policy.h"
 #include "storage/pmsignal.h"
 #include "storage/proc.h"
 #include "storage/shmem_internal.h"
@@ -1006,6 +1007,12 @@ PostmasterMain(int argc, char *argv[])
 		puts(config_val ? config_val : "");
 		ExitPostmaster(0);
 	}
+
+	/*
+	 * Apply the NUMA policy requested by "numa_nodes" before any child
+	 * process is forked, so that every process inherits the affinity.
+	 */
+	NumaPolicyApplyCpuAffinity();
 
 	/*
 	 * Set up shared memory and semaphores.
