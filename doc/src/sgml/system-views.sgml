@@ -3172,6 +3172,15 @@ SELECT * FROM pg_locks pl LEFT JOIN pg_prepared_xacts ppx
           invalidated.
          </para>
         </listitem>
+        <listitem>
+         <para>
+          <literal>confirmed_flush_behind</literal> means that the
+          <structfield>confirmed_flush_lsn</structfield> of the slot on the
+          primary server is behind that of the synced slot. This can happen
+          after a crash of the primary server, and lasts until the consumer of
+          the slot confirms a newer position.
+         </para>
+        </listitem>
        </itemizedlist>
       </para></entry>
      </row>
