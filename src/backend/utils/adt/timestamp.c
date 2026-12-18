@@ -6231,14 +6231,13 @@ interval_part_common(PG_FUNCTION_ARGS, bool retnumeric)
 				/*
 				 * We want to maintain the rule that a field extracted from a
 				 * negative interval is the negative of the field's value for
-				 * the sign-reversed interval.  The broken-down tm_year and
-				 * tm_mon aren't very helpful for that, so work from
-				 * interval->month.
+				 * the sign-reversed interval.  Use interval->month to determine
+				 * the sign, since tm_mon can be zero for negative intervals.
 				 */
 				if (interval->month >= 0)
 					intresult = (tm->tm_mon / 3) + 1;
 				else
-					intresult = -(((-interval->month % MONTHS_PER_YEAR) / 3) + 1);
+					intresult = (tm->tm_mon / 3) - 1;
 				break;
 
 			case DTK_YEAR:
