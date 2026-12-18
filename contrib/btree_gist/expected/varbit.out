@@ -74,3 +74,31 @@ SELECT a FROM bittmp WHERE a BETWEEN '1000000' and '1000001';
    Index Cond: ((a >= '1000000'::"bit") AND (a <= '1000001'::"bit"))
 (2 rows)
 
+-- Page splits of a multicolumn index union leaf keys; afterwards an index
+-- probe on each row's own value must find that row exactly once
+CREATE TABLE varbitmulti (a varbit, b int);
+CREATE INDEX varbitmultiidx ON varbitmulti USING gist (a, b);
+INSERT INTO varbitmulti
+  SELECT i::bit(16)::varbit || repeat('1', i % 7)::varbit, i
+  FROM generate_series(1, 300) i;
+EXPLAIN (COSTS OFF)
+SELECT t.a FROM varbitmulti t,
+  LATERAL (SELECT count(*) AS n FROM varbitmulti u WHERE u.a = t.a) p
+WHERE p.n <> 1;
+                            QUERY PLAN                             
+-------------------------------------------------------------------
+ Nested Loop
+   ->  Index Only Scan using varbitmultiidx on varbitmulti t
+   ->  Aggregate
+         Filter: (count(*) <> 1)
+         ->  Index Only Scan using varbitmultiidx on varbitmulti u
+               Index Cond: (a = t.a)
+(6 rows)
+
+SELECT t.a FROM varbitmulti t,
+  LATERAL (SELECT count(*) AS n FROM varbitmulti u WHERE u.a = t.a) p
+WHERE p.n <> 1;
+ a 
+---
+(0 rows)
+
