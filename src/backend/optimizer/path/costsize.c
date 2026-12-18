@@ -4902,10 +4902,12 @@ cost_rescan(PlannerInfo *root, Path *path,
 		case T_HashJoin:
 
 			/*
-			 * If it's a single-batch join, we don't need to rebuild the hash
-			 * table during a rescan.
+			 * If it's a single-batch join and the inner side does not depend
+			 * on outer parameters, the executor reuses the hash table during
+			 * a rescan (see ExecReScanHashJoin).
 			 */
-			if (((HashPath *) path)->num_batches == 1)
+			if (((HashPath *) path)->num_batches == 1 &&
+				PATH_REQ_OUTER(((JoinPath *) path)->innerjoinpath) == NULL)
 			{
 				/* Startup cost is exactly the cost of hash table building */
 				*rescan_startup_cost = 0;
