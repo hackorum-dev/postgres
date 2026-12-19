@@ -2435,6 +2435,15 @@ match_clause_to_partition_key(GeneratePruningStepsContext *context,
 		if (!equal(arg, partkey))
 			return PARTCLAUSE_NOMATCH;
 
+		/*
+		 * A row IS NULL test also matches non-null composite values with
+		 * all fields null, so we cannot infer that the partition key is
+		 * null.  A row IS NOT NULL test still implies that the key is
+		 * non-null.
+		 */
+		if (nulltest->argisrow && nulltest->nulltesttype == IS_NULL)
+			return PARTCLAUSE_UNSUPPORTED;
+
 		*clause_is_not_null = (nulltest->nulltesttype == IS_NOT_NULL);
 
 		return PARTCLAUSE_MATCH_NULLNESS;
