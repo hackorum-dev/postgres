@@ -5145,6 +5145,150 @@ SELECT t1.unique1 FROM tenk1 t1 LEFT JOIN
   (SELECT *, 42 AS phv FROM tenk1 t2) ss ON t1.unique2 = ss.unique2
 WHERE ss.unique1 = ss.phv AND t1.unique1 < 100;
 
+-- Removing a PHV can expose adjacent RelabelTypes inside a function argument:
+-- lower(RT_C(PHV(RT_POSIX(E)))) -> lower(RT_C(RT_POSIX(E))).
+-- Top-level RelabelType stripping in examine_variable() cannot reach them.
+-- Check row estimates, since the plan shape need not change.
+CREATE FUNCTION check_phv_estimated_rows(query text)
+RETURNS TABLE (estimated int, actual int)
+LANGUAGE plpgsql AS $$
+DECLARE
+  plan json;
+BEGIN
+  EXECUTE 'EXPLAIN (ANALYZE, FORMAT JSON) ' || query INTO plan;
+  RETURN QUERY SELECT (plan->0->'Plan'->>'Plan Rows')::int,
+                      (plan->0->'Plan'->>'Actual Rows')::numeric::int;
+END;
+$$;
+
+-- COALESCE makes the expression on the nullable side require a PHV.
+CREATE TABLE phv_relabel_left (id int) WITH (autovacuum_enabled = off);
+CREATE TABLE phv_relabel_right (id int, a text COLLATE "C")
+  WITH (autovacuum_enabled = off);
+INSERT INTO phv_relabel_left SELECT g FROM generate_series(1, 1000) g;
+INSERT INTO phv_relabel_right SELECT g, chr(65 + g % 10) || g
+  FROM generate_series(1, 1000) g;
+
+-- Without expression statistics, the number of groups is overestimated.
+ANALYZE phv_relabel_left, phv_relabel_right;
+SELECT * FROM check_phv_estimated_rows($$
+  SELECT lower(r.x COLLATE "C"), count(*) FROM phv_relabel_left l
+    LEFT JOIN (SELECT id, coalesce(left(a, 1), '') COLLATE "POSIX" AS x
+               FROM phv_relabel_right) r ON l.id = r.id
+    GROUP BY lower(r.x COLLATE "C")
+$$);
+
+-- PHV removal exposes relabels that cancel inside lower()'s argument.
+CREATE INDEX phv_relabel_idx ON phv_relabel_right
+  (lower(coalesce(left(a, 1), '')));
+ANALYZE phv_relabel_right;
+SELECT * FROM check_phv_estimated_rows($$
+  SELECT lower(r.x COLLATE "C"), count(*) FROM phv_relabel_left l
+    LEFT JOIN (SELECT id, coalesce(left(a, 1), '') COLLATE "POSIX" AS x
+               FROM phv_relabel_right) r ON l.id = r.id
+    GROUP BY lower(r.x COLLATE "C")
+$$);
+DROP INDEX phv_relabel_idx;
+
+-- The same normalization is needed to match expression statistics.
+CREATE STATISTICS phv_relabel_stats ON (lower(coalesce(left(a, 1), '')))
+  FROM phv_relabel_right;
+ANALYZE phv_relabel_right;
+SELECT * FROM check_phv_estimated_rows($$
+  SELECT lower(r.x COLLATE "C"), count(*) FROM phv_relabel_left l
+    LEFT JOIN (SELECT id, coalesce(left(a, 1), '') COLLATE "POSIX" AS x
+               FROM phv_relabel_right) r ON l.id = r.id
+    GROUP BY lower(r.x COLLATE "C")
+$$);
+DROP STATISTICS phv_relabel_stats;
+
+-- Keep the outer collation when it differs from the underlying expression.
+CREATE STATISTICS phv_relabel_stats
+  ON (lower(coalesce(left(a, 1), '') COLLATE "default"))
+  FROM phv_relabel_right;
+ANALYZE phv_relabel_right;
+SELECT * FROM check_phv_estimated_rows($$
+  SELECT lower(r.x COLLATE "default"), count(*) FROM phv_relabel_left l
+    LEFT JOIN (SELECT id, coalesce(left(a, 1), '') COLLATE "POSIX" AS x
+               FROM phv_relabel_right) r ON l.id = r.id
+    GROUP BY lower(r.x COLLATE "default")
+$$);
+DROP STATISTICS phv_relabel_stats;
+
+-- PHV removal can expose a RelabelType over a Const with a different collation.
+CREATE STATISTICS phv_relabel_stats
+  ON (left(a, 1) || ('x' COLLATE "C"))
+  FROM phv_relabel_right;
+ANALYZE phv_relabel_right;
+SELECT * FROM check_phv_estimated_rows($$
+  SELECT left(r.a, 1) || (r.k COLLATE "C"), count(*)
+    FROM phv_relabel_left l
+    LEFT JOIN (SELECT id, a, 'x'::text COLLATE "POSIX" AS k
+               FROM phv_relabel_right) r ON l.id = r.id
+    GROUP BY left(r.a, 1) || (r.k COLLATE "C")
+$$);
+DROP TABLE phv_relabel_left, phv_relabel_right;
+-- Preserve PHV nulling semantics when matching expression statistics.
+CREATE TABLE phv_null_left (id int, a text COLLATE "C")
+  WITH (autovacuum_enabled = off);
+CREATE TABLE phv_null_right (id int, a text COLLATE "C")
+  WITH (autovacuum_enabled = off);
+CREATE TABLE phv_null_third (id int) WITH (autovacuum_enabled = off);
+INSERT INTO phv_null_left
+  SELECT i, i::text FROM generate_series(1, 1000) i;
+INSERT INTO phv_null_right VALUES (1, 'A1');
+INSERT INTO phv_null_third SELECT id FROM phv_null_left;
+CREATE STATISTICS phv_null_left_stats
+  ON (greatest(a, 'z' COLLATE "C")) FROM phv_null_left;
+ANALYZE phv_null_left;
+ANALYZE phv_null_right;
+ANALYZE phv_null_third;
+-- A nullable constant must not match preserved-side statistics.
+SELECT * FROM check_phv_estimated_rows($$
+  SELECT greatest(l.a, r.k COLLATE "C")
+    FROM phv_null_left l
+    LEFT JOIN (SELECT id, 'z'::text COLLATE "POSIX" AS k
+               FROM phv_null_right) r ON l.id = r.id
+    GROUP BY 1
+$$);
+-- Include lateral references when checking nulling dependencies.
+SELECT * FROM check_phv_estimated_rows($$
+  SELECT s.g FROM phv_null_left l
+    LEFT JOIN LATERAL (
+      SELECT t.id, greatest(l.a, r.k COLLATE "C") AS g
+        FROM phv_null_third t
+        LEFT JOIN (SELECT id, 'z'::text COLLATE "POSIX" AS k
+                   FROM phv_null_right) r ON t.id = r.id
+    ) s ON l.id = s.id
+    GROUP BY 1
+$$);
+TRUNCATE phv_null_right;
+INSERT INTO phv_null_right
+  SELECT i, chr(65 + i % 10) || i FROM generate_series(1, 1000) i;
+CREATE STATISTICS phv_null_concat_stats
+  ON (left(a, 1) || 'x') FROM phv_null_right;
+CREATE STATISTICS phv_null_coalesce_stats
+  ON (coalesce(left(a, 1), '')) FROM phv_null_right;
+ANALYZE phv_null_right;
+-- A multi-table PHV evaluation location need not prevent matching.
+SELECT * FROM check_phv_estimated_rows($$
+  SELECT left(s.a, 1) || s.k FROM phv_null_left l
+    LEFT JOIN (SELECT r.id, r.a, 'x'::text AS k
+               FROM phv_null_right r JOIN phv_null_third t ON r.id = t.id) s
+      ON l.id = s.id
+    GROUP BY 1
+$$);
+-- Grouping nulling relids must not be mistaken for base relations.
+SELECT * FROM check_phv_estimated_rows($$
+  SELECT s.x, count(*) FROM phv_null_left l
+    LEFT JOIN (SELECT id, coalesce(left(a, 1), '') AS x
+               FROM phv_null_right) s ON l.id = s.id
+    GROUP BY GROUPING SETS ((s.x), ())
+$$);
+DROP TABLE phv_null_left, phv_null_right, phv_null_third;
+
+DROP FUNCTION check_phv_estimated_rows(text);
+
 --
 -- Test for a nested loop join involving index scan, transforming OR-clauses
 -- to SAOP.

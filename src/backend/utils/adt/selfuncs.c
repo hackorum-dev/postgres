@@ -240,6 +240,14 @@ static char *convert_string_datum(Datum value, Oid typid, Oid collid,
 								  bool *failure);
 static double convert_timevalue_to_scalar(Datum value, Oid typid,
 										  bool *failure);
+typedef struct PHVNullingContext
+{
+	Relids		required;
+	Relids		available;
+	bool		strict_path;
+} PHVNullingContext;
+
+static bool collect_phv_nulling_walker(Node *node, PHVNullingContext *context);
 static Node *strip_all_phvs_deep(PlannerInfo *root, Node *node);
 static bool contain_placeholder_walker(Node *node, void *context);
 static Node *strip_all_phvs_mutator(Node *node, void *context);
@@ -5622,8 +5630,8 @@ ReleaseDummy(HeapTuple tuple)
  *	varRelid: see specs for restriction selectivity functions
  *
  * Outputs: *vardata is filled as follows:
- *	var: the input expression (with any phvs or binary relabeling stripped,
- *		if it is or contains a variable; but otherwise unchanged)
+ *	var: the input expression, possibly with PHVs and binary relabeling
+ *		stripped for statistics lookup
  *	rel: RelOptInfo for relation containing variable; NULL if expression
  *		contains no Vars (NOTE this could point to a RelOptInfo of a
  *		subquery, not one in the current query).
@@ -5661,19 +5669,12 @@ examine_variable(PlannerInfo *root, Node *node, int varRelid,
 	/* Save the exposed type of the expression */
 	vardata->vartype = exprType(node);
 
-	/*
-	 * PlaceHolderVars are transparent for the purpose of statistics lookup;
-	 * they do not alter the value distribution of the underlying expression.
-	 * However, they can obscure the structure, preventing us from recognizing
-	 * matches to base columns, index expressions, or extended statistics.  So
-	 * strip them out first.
-	 */
+	/* Strip PHVs where permitted, and normalize exposed relabels. */
 	basenode = strip_all_phvs_deep(root, node);
 
 	/*
-	 * Look inside any binary-compatible relabeling.  We need to handle nested
-	 * RelabelType nodes here, because the prior stripping of PlaceHolderVars
-	 * may have brought separate RelabelTypes into adjacency.
+	 * Look inside any remaining binary-compatible relabeling at the top
+	 * level.
 	 */
 	while (IsA(basenode, RelabelType))
 		basenode = (Node *) ((RelabelType *) basenode)->arg;
@@ -5988,13 +5989,89 @@ examine_variable(PlannerInfo *root, Node *node, int varRelid,
 static Node *
 strip_all_phvs_deep(PlannerInfo *root, Node *node)
 {
-	/* If there are no PHVs anywhere, we needn't work hard */
+	PHVNullingContext context = {NULL, NULL, true};
+	bool		safe;
+
 	if (root->glob->lastPHId == 0)
 		return node;
 
 	if (!contain_placeholder_walker(node, NULL))
 		return node;
+
+	/*
+	 * A PHV can be nulled without its contained expression being nulled.
+	 * Preserve it unless the expression retains these nulling dependencies
+	 * through a strict path.  Inspect phexpr directly, including lateral
+	 * references; the PHV's evaluation location is not its set of value
+	 * dependencies. Treat grouping nulling relids just like outer-join
+	 * nulling relids.
+	 */
+	collect_phv_nulling_walker(node, &context);
+	safe = bms_is_subset(context.required, context.available);
+	bms_free(context.required);
+	bms_free(context.available);
+	if (!safe)
+		return node;
+
 	return strip_all_phvs_mutator(node, NULL);
+}
+
+/*
+ * Record every removed PHV's nulling relids, and the nulling relids that
+ * still force the result to NULL through a strict path.  Nonconstant PHVs
+ * provide an anchor too: their expression statistics describe the values
+ * before null extension, just as statistics for a nullable Var do.
+ *
+ * Do not use evaluation relids here.  A constant can be evaluated at a join,
+ * and a lateral expression can read Vars outside its evaluation relids.
+ */
+static bool
+collect_phv_nulling_walker(Node *node, PHVNullingContext *context)
+{
+	bool		saved_strict = context->strict_path;
+
+	if (node == NULL)
+		return false;
+	if (IsA(node, Var))
+	{
+		Var		   *var = (Var *) node;
+
+		if (context->strict_path && var->varlevelsup == 0)
+			context->available = bms_add_members(context->available,
+												 var->varnullingrels);
+		return false;
+	}
+	if (IsA(node, PlaceHolderVar))
+	{
+		PlaceHolderVar *phv = (PlaceHolderVar *) node;
+		List	   *vars;
+
+		context->required = bms_add_members(context->required,
+											phv->phnullingrels);
+		vars = pull_var_clause((Node *) phv->phexpr,
+							   PVC_RECURSE_AGGREGATES |
+							   PVC_RECURSE_WINDOWFUNCS |
+							   PVC_RECURSE_PLACEHOLDERS);
+		if (context->strict_path && vars != NIL)
+			context->available = bms_add_members(context->available,
+												 phv->phnullingrels);
+		list_free(vars);
+		collect_phv_nulling_walker((Node *) phv->phexpr, context);
+		return false;
+	}
+
+	/* Only strict operations propagate an input NULL to their result. */
+	if (IsA(node, FuncExpr))
+		context->strict_path &= func_strict(((FuncExpr *) node)->funcid);
+	else if (IsA(node, OpExpr))
+		context->strict_path &= op_strict(((OpExpr *) node)->opno);
+	else if (!IsA(node, List) && !IsA(node, RelabelType) &&
+			 !IsA(node, CollateExpr))
+		context->strict_path = false;
+
+	expression_tree_walker(node, collect_phv_nulling_walker, context);
+	context->strict_path = saved_strict;
+	return false;
 }
 
 /*
@@ -6015,7 +6092,7 @@ contain_placeholder_walker(Node *node, void *context)
 
 /*
  * strip_all_phvs_mutator
- *		Mutator to deeply strip all PlaceHolderVars
+ *		Deeply strip all PlaceHolderVars and normalize RelabelTypes
  */
 static Node *
 strip_all_phvs_mutator(Node *node, void *context)
@@ -6028,6 +6105,22 @@ strip_all_phvs_mutator(Node *node, void *context)
 		PlaceHolderVar *phv = (PlaceHolderVar *) node;
 
 		return strip_all_phvs_mutator((Node *) phv->phexpr, context);
+	}
+
+	if (IsA(node, RelabelType))
+	{
+		RelabelType *relabel = (RelabelType *) node;
+		Node	   *arg;
+
+		/* Normalize relabels exposed by PHV removal, as in constant folding. */
+		arg = strip_all_phvs_mutator((Node *) relabel->arg, context);
+		return applyRelabelType(arg,
+								relabel->resulttype,
+								relabel->resulttypmod,
+								relabel->resultcollid,
+								relabel->relabelformat,
+								relabel->location,
+								true);
 	}
 
 	return expression_tree_mutator(node, strip_all_phvs_mutator, context);

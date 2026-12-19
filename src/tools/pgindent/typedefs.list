@@ -1981,6 +1981,7 @@ PGresAttValue
 PGresParamDesc
 PGresult
 PGresult_data
+PHVNullingContext
 PIO_STATUS_BLOCK
 PLAINTREE
 PLAssignStmt
