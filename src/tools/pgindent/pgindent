@@ -43,8 +43,8 @@ my $indent_opts =
 
 my $devnull = File::Spec->devnull;
 
-my ($typedefs_file, $typedef_str, @excludes, $indent, $diff,
-	$check, $help, @commits,);
+my ($typedefs_file, $typedef_str, @extra_typedefs_files, @excludes, $indent,
+	$diff, $check, $help, @commits,);
 
 $help = 0;
 
@@ -52,6 +52,7 @@ my %options = (
 	"help" => \$help,
 	"commit=s" => \@commits,
 	"typedefs=s" => \$typedefs_file,
+	"extra-typedefs=s" => \@extra_typedefs_files,
 	"list-of-typedefs=s" => \$typedef_str,
 	"excludes=s" => \@excludes,
 	"indent=s" => \$indent,
@@ -67,6 +68,11 @@ usage("Cannot use --commit with command line file list")
 # command line option wins, then environment, then locations based on current
 # dir, then default location
 $typedefs_file ||= $ENV{PGTYPEDEFS};
+
+# the environment can supply an extra typedefs file, used in addition to any
+# given on the command line
+push(@extra_typedefs_files, $ENV{PGEXTRATYPEDEFS})
+  if $ENV{PGEXTRATYPEDEFS};
 
 # get indent location for environment or default
 $indent ||= $ENV{PGINDENT} || $ENV{INDENT} || "pg_bsd_indent";
@@ -165,6 +171,21 @@ sub load_typedefs
 	  || die "cannot open typedefs file \"$typedefs_file\": $!\n";
 	my @typedefs = <$typedefs_fh>;
 	close($typedefs_fh);
+
+	# add typedefs from any extra files, e.g. for out-of-tree code that
+	# maintains its own list in addition to the core one
+	foreach my $extra_file (@extra_typedefs_files)
+	{
+		open(my $extra_fh, '<', $extra_file)
+		  || die "cannot open extra typedefs file \"$extra_file\": $!\n";
+		while (my $line = <$extra_fh>)
+		{
+			# ensure a trailing newline on the last line
+			$line .= "\n" unless $line =~ /\n\z/;
+			push(@typedefs, $line);
+		}
+		close($extra_fh);
+	}
 
 	# add command-line-supplied typedefs?
 	if (defined($typedef_str))
@@ -455,12 +476,15 @@ Options:
 	--help                  show this message and quit
 	--commit=gitref         use files modified by the named commit
 	--typedefs=FILE         file containing a list of typedefs
+	--extra-typedefs=FILE   file of additional typedefs, used together with
+	                        the main typedefs list
 	--list-of-typedefs=STR  string containing typedefs, space separated
 	--excludes=PATH         file containing list of filename patterns to ignore
 	--indent=PATH           path to pg_bsd_indent program
 	--diff                  show the changes that would be made
 	--check                 exit with status 2 if any changes would be made
-The --excludes and --commit options can be given more than once.
+The --excludes, --extra-typedefs and --commit options can be given more
+than once.
 EOF
 	if ($help)
 	{

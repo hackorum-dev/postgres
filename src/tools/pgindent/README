@@ -119,6 +119,16 @@ the comment block with some dashes:
 
 Odd spacing around typedef names might indicate an incomplete typedefs list.
 
+Out-of-tree code (e.g. an extension) that keeps its own typedefs list can
+use the core list as well by passing its list with --extra-typedefs; the
+option can be repeated:
+
+	pgindent --typedefs=/path/to/core/typedefs.list \
+		--extra-typedefs=my_typedefs.list myfile.c
+
+One more extra file can be supplied via the PGEXTRATYPEDEFS environment
+variable; it is used in addition to any --extra-typedefs files.
+
 pgindent will mangle both declaration and definition of a C function whose
 name matches a typedef.  Currently the best workaround is to choose
 non-conflicting names.
