@@ -43,7 +43,8 @@ my $indent_opts =
 
 my $devnull = File::Spec->devnull;
 
-my ($typedefs_file, $typedef_str, @excludes, $indent, $diff,
+my ($typedefs_file, $typedef_str, @extra_typedefs_files,
+	@excludes, $indent, $diff,
 	$check, $help, @commits,);
 
 $help = 0;
@@ -52,8 +53,9 @@ my %options = (
 	"help" => \$help,
 	"commit=s" => \@commits,
 	"typedefs=s" => \$typedefs_file,
+	"extra-typedefs=s" => \@extra_typedefs_files,
 	"list-of-typedefs=s" => \$typedef_str,
-	"excludes=s" => \@excludes,
+	"excludes|e=s" => \@excludes,
 	"indent=s" => \$indent,
 	"diff" => \$diff,
 	"check" => \$check,);
@@ -67,6 +69,11 @@ usage("Cannot use --commit with command line file list")
 # command line option wins, then environment, then locations based on current
 # dir, then default location
 $typedefs_file ||= $ENV{PGTYPEDEFS};
+
+# the environment can supply an extra typedefs file, used in addition to any
+# given on the command line
+push(@extra_typedefs_files, $ENV{PGEXTRATYPEDEFS})
+  if defined($ENV{PGEXTRATYPEDEFS}) && length($ENV{PGEXTRATYPEDEFS});
 
 # get indent location for environment or default
 $indent ||= $ENV{PGINDENT} || $ENV{INDENT} || "pg_bsd_indent";
@@ -146,6 +153,35 @@ sub locate_sourcedir
 	return;    # undef if nothing found
 }
 
+# Read one typedefs file, returning its lines with line endings normalized
+# (so that a missing final newline or CRLF endings can't hide a name).
+sub read_typedefs_file
+{
+	my ($file, $what) = @_;
+	my @lines;
+
+	open(my $fh, '<', $file)
+	  || fatal("cannot open $what \"$file\": $!\n");
+	fatal("cannot read $what \"$file\": not a regular file\n")
+	  unless -f $fh;
+	while (my $line = <$fh>)
+	{
+		$line =~ s/\s+\z//;
+		push(@lines, "$line\n") if length($line);
+	}
+	close($fh);
+
+	return @lines;
+}
+
+# Report a fatal error and exit with status 1, so that the exit status can't
+# be confused with the status 2 that --check uses for "changes needed".
+sub fatal
+{
+	print STDERR @_;
+	exit 1;
+}
+
 sub load_typedefs
 {
 	# try fairly hard to find the typedefs file if it's not set
@@ -158,13 +194,18 @@ sub load_typedefs
 		  if (-f "$try/typedefs.list");
 	}
 
-	die "cannot locate typedefs file \"$typedefs_file\"\n"
+	fatal("cannot locate typedefs file \"$typedefs_file\"\n")
 	  unless $typedefs_file && -f $typedefs_file;
 
-	open(my $typedefs_fh, '<', $typedefs_file)
-	  || die "cannot open typedefs file \"$typedefs_file\": $!\n";
-	my @typedefs = <$typedefs_fh>;
-	close($typedefs_fh);
+	my @typedefs = read_typedefs_file($typedefs_file, "typedefs file");
+
+	# add typedefs from any extra files, e.g. for out-of-tree code that
+	# maintains its own list in addition to the core one
+	foreach my $extra_file (@extra_typedefs_files)
+	{
+		push(@typedefs,
+			read_typedefs_file($extra_file, "extra typedefs file"));
+	}
 
 	# add command-line-supplied typedefs?
 	if (defined($typedef_str))
@@ -180,6 +221,11 @@ sub load_typedefs
 
 	# remove excluded entries
 	@typedefs = grep { !$excluded{$_} } @typedefs;
+
+	# pg_bsd_indent searches the list by bisection when it is sorted, and
+	# falls back to a slower scan otherwise, so sort the merged list once
+	my %seen;
+	@typedefs = sort grep { !$seen{$_}++ } @typedefs;
 
 	# write filtered typedefs
 	my $filter_typedefs_fh = new File::Temp(TEMPLATE => "pgtypedefXXXXX");
@@ -455,12 +501,15 @@ Options:
 	--help                  show this message and quit
 	--commit=gitref         use files modified by the named commit
 	--typedefs=FILE         file containing a list of typedefs
+	--extra-typedefs=FILE   file of additional typedefs, used together with
+	                        the main typedefs list
 	--list-of-typedefs=STR  string containing typedefs, space separated
 	--excludes=PATH         file containing list of filename patterns to ignore
 	--indent=PATH           path to pg_bsd_indent program
 	--diff                  show the changes that would be made
 	--check                 exit with status 2 if any changes would be made
-The --excludes and --commit options can be given more than once.
+The --excludes, --extra-typedefs and --commit options can be given more
+than once.
 EOF
 	if ($help)
 	{

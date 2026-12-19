@@ -23,6 +23,11 @@ specified using the PGTYPEDEFS environment variable, or via the command line
 --typedefs option. If neither is used, it will look for it within the
 current source tree, or in /usr/local/etc/typedefs.list.
 
+Additional typedefs files, e.g. for out-of-tree code that has its own list,
+can be given with the command line --extra-typedefs option (which can be
+repeated) or the PGEXTRATYPEDEFS environment variable. They are used in
+addition to the main list.
+
 We don't want to indent certain files in the PostgreSQL source. pgindent
 will honor a file containing a list of patterns of files to avoid. This
 file can be specified using the --excludes command line option. If indenting
