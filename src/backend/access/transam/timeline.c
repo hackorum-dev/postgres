@@ -40,6 +40,7 @@
 #include "access/xlogarchive.h"
 #include "access/xlogdefs.h"
 #include "common/pg_parse_lsn.h"
+#include "common/string.h"
 #include "pgstat.h"
 #include "storage/fd.h"
 #include "utils/wait_event.h"
@@ -314,7 +315,9 @@ findNewestTimeLine(TimeLineID startTLI)
  * Create a new timeline history file.
  *
  *	newTLI: ID of the new timeline
- *	parentTLI: ID of its immediate parent
+ *	parentTLI: ID of the timeline where recovery stopped
+ *	historyTLI: ID of the target timeline, which is either parentTLI or a
+ *		descendant of it
  *	switchpoint: WAL location where the system switched to the new timeline
  *	reason: human-readable explanation of why the timeline was switched
  *
@@ -324,17 +327,20 @@ findNewestTimeLine(TimeLineID startTLI)
  */
 void
 writeTimeLineHistory(TimeLineID newTLI, TimeLineID parentTLI,
-					 XLogRecPtr switchpoint, const char *reason)
+					 TimeLineID historyTLI, XLogRecPtr switchpoint,
+					 const char *reason)
 {
 	char		path[MAXPGPATH];
 	char		tmppath[MAXPGPATH];
 	char		histfname[MAXFNAMELEN];
 	char		buffer[BLCKSZ];
-	int			srcfd;
+	FILE	   *srcfp;
 	int			fd;
 	ssize_t		nbytes;
+	bool		needNewline = false;
 
-	Assert(newTLI > parentTLI); /* else bad selection of newTLI */
+	Assert(newTLI > historyTLI);	/* else bad selection of newTLI */
+	Assert(historyTLI >= parentTLI);
 
 	/*
 	 * Write into a temp file name.
@@ -351,42 +357,70 @@ writeTimeLineHistory(TimeLineID newTLI, TimeLineID parentTLI,
 				 errmsg("could not create file \"%s\": %m", tmppath)));
 
 	/*
-	 * If a history file exists for the parent, copy it verbatim
+	 * The parent's history file may be missing.  The target timeline's
+	 * history lists the known switches that led to the parent.  Copy those
+	 * entries as written, including the reason for each switch.
 	 */
 	if (ArchiveRecoveryRequested)
 	{
-		TLHistoryFileName(histfname, parentTLI);
+		TLHistoryFileName(histfname, historyTLI);
 		RestoreArchivedFile(path, histfname, "RECOVERYHISTORY", 0, false);
 	}
 	else
-		TLHistoryFilePath(path, parentTLI);
+		TLHistoryFilePath(path, historyTLI);
 
-	srcfd = OpenTransientFile(path, O_RDONLY);
-	if (srcfd < 0)
+	srcfp = AllocateFile(path, "r");
+	if (srcfp == NULL)
 	{
-		if (errno != ENOENT)
+		if (errno != ENOENT || historyTLI != parentTLI)
 			ereport(ERROR,
 					(errcode_for_file_access(),
 					 errmsg("could not open file \"%s\": %m", path)));
-		/* Not there, so assume parent has no parents */
+
+		/*
+		 * Timeline 1 has no history file.  For later timelines, the file may
+		 * be missing.  In either case, record only the new switch.
+		 */
 	}
 	else
 	{
+		StringInfoData line;
+
+		/* A timeline's history lists only its ancestors. */
+		bool		foundParent = (historyTLI == parentTLI);
+
+		initStringInfo(&line);
 		for (;;)
 		{
-			errno = 0;
+			bool		readLine;
+			TimeLineID	tli;
+
 			pgstat_report_wait_start(WAIT_EVENT_TIMELINE_HISTORY_READ);
-			nbytes = read(srcfd, buffer, sizeof(buffer));
+			readLine = pg_get_line_buf(srcfp, &line);
 			pgstat_report_wait_end();
-			if (nbytes < 0 || errno != 0)
-				ereport(ERROR,
-						(errcode_for_file_access(),
-						 errmsg("could not read file \"%s\": %m", path)));
-			if (nbytes == 0)
+			if (!readLine)
+			{
+				if (ferror(srcfp))
+					ereport(ERROR,
+							(errcode_for_file_access(),
+							 errmsg("could not read file \"%s\": %m", path)));
 				break;
+			}
+
+			/*
+			 * Stop before the parent's entry so we can replace its switchpoint
+			 * with the actual end of recovery.  Timeline IDs are in increasing
+			 * order, so a higher ID means the parent's entry is missing.
+			 */
+			if (sscanf(line.data, "%u", &tli) == 1 && tli >= parentTLI)
+			{
+				foundParent = (tli == parentTLI);
+				break;
+			}
+
 			errno = 0;
 			pgstat_report_wait_start(WAIT_EVENT_TIMELINE_HISTORY_WRITE);
-			if (write(fd, buffer, nbytes) != nbytes)
+			if (write(fd, line.data, line.len) != line.len)
 			{
 				int			save_errno = errno;
 
@@ -406,23 +440,28 @@ writeTimeLineHistory(TimeLineID newTLI, TimeLineID parentTLI,
 						 errmsg("could not write to file \"%s\": %m", tmppath)));
 			}
 			pgstat_report_wait_end();
-		}
 
-		if (CloseTransientFile(srcfd) != 0)
+			/* Finish an incomplete line or add a blank line after text. */
+			needNewline = (line.data[0] != '\n');
+		}
+		pfree(line.data);
+
+		if (FreeFile(srcfp) != 0)
 			ereport(ERROR,
 					(errcode_for_file_access(),
 					 errmsg("could not close file \"%s\": %m", path)));
+
+		if (!foundParent)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_CORRUPTED),
+					 errmsg("timeline %u is not in the history of timeline %u",
+							parentTLI, historyTLI)));
 	}
 
-	/*
-	 * Append one line with the details of this timeline split.
-	 *
-	 * If we did have a parent file, insert an extra newline just in case the
-	 * parent file failed to end with one.
-	 */
+	/* Record where the new timeline branches from its parent. */
 	snprintf(buffer, sizeof(buffer),
 			 "%s%u\t%X/%08X\t%s\n",
-			 (srcfd < 0) ? "" : "\n",
+			 needNewline ? "\n" : "",
 			 parentTLI,
 			 LSN_FORMAT_ARGS(switchpoint),
 			 reason);

@@ -6701,9 +6701,14 @@ StartupXLOG(void)
 		 * to the new timeline, and will try to connect to the new timeline.
 		 * To minimize the window for that, try to do as little as possible
 		 * between here and writing the end-of-recovery record.
+		 *
+		 * Recovery can stop on an ancestor of the target timeline.  The new
+		 * timeline branches from that ancestor, but we use the target's
+		 * history because the ancestor's own history file may be missing.
 		 */
-		writeTimeLineHistory(newTLI, recoveryTargetTLI,
-							 EndOfLog, endOfRecoveryInfo->recoveryStopReason);
+		writeTimeLineHistory(newTLI, endOfRecoveryInfo->lastRecTLI,
+							 recoveryTargetTLI, EndOfLog,
+							 endOfRecoveryInfo->recoveryStopReason);
 
 		ereport(LOG,
 				(errmsg("archive recovery complete")));
