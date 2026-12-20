@@ -214,6 +214,10 @@ select '12:16:14,13'::pg_snapshot;
 ERROR:  invalid input syntax for type pg_snapshot: "12:16:14,13"
 LINE 1: select '12:16:14,13'::pg_snapshot;
                ^
+select '12:13:13'::pg_snapshot;
+ERROR:  invalid input syntax for type pg_snapshot: "12:13:13"
+LINE 1: select '12:13:13'::pg_snapshot;
+               ^
 -- also try it with non-error-throwing API
 select pg_input_is_valid('12:13:', 'pg_snapshot');
  pg_input_is_valid 
@@ -532,3 +536,48 @@ NOTICE:  Got expected error for xid in the future
 (1 row)
 
 ROLLBACK;
+-- test binary input validation (pg_snapshot_recv / txid_snapshot_recv)
+\getenv abs_builddir PG_ABS_BUILDDIR
+\set snapfile :abs_builddir '/results/xid_snapshot_recv.data'
+CREATE TEMP TABLE snap_bin (s pg_snapshot);
+CREATE TEMP TABLE txid_snap_bin (s txid_snapshot);
+-- valid binary snapshot (xmin <= xip < xmax)
+COPY (SELECT pg_snapshot_send('10:20:19'::pg_snapshot))
+  TO :'snapfile' WITH (FORMAT binary);
+COPY snap_bin FROM :'snapfile' WITH (FORMAT binary);
+COPY txid_snap_bin FROM :'snapfile' WITH (FORMAT binary);
+SELECT s FROM snap_bin;
+    s     
+----------
+ 10:20:19
+(1 row)
+
+SELECT s FROM txid_snap_bin;
+    s     
+----------
+ 10:20:19
+(1 row)
+
+TRUNCATE snap_bin, txid_snap_bin;
+-- invalid: xip == xmax (10:20:20)
+COPY (SELECT set_byte(pg_snapshot_send('10:20:19'::pg_snapshot), 27, 20))
+  TO :'snapfile' WITH (FORMAT binary);
+COPY snap_bin FROM :'snapfile' WITH (FORMAT binary);
+ERROR:  invalid external pg_snapshot data
+CONTEXT:  COPY snap_bin, line 1, column s
+COPY txid_snap_bin FROM :'snapfile' WITH (FORMAT binary);
+ERROR:  invalid external pg_snapshot data
+CONTEXT:  COPY txid_snap_bin, line 1, column s
+-- invalid: xmin == xmax == xip (20:20:20)
+COPY (SELECT set_byte(set_byte(pg_snapshot_send('10:20:19'::pg_snapshot), 11, 20), 27, 20))
+  TO :'snapfile' WITH (FORMAT binary);
+COPY snap_bin FROM :'snapfile' WITH (FORMAT binary);
+ERROR:  invalid external pg_snapshot data
+CONTEXT:  COPY snap_bin, line 1, column s
+-- invalid: xip > xmax (10:20:21)
+COPY (SELECT set_byte(pg_snapshot_send('10:20:19'::pg_snapshot), 27, 21))
+  TO :'snapfile' WITH (FORMAT binary);
+COPY snap_bin FROM :'snapfile' WITH (FORMAT binary);
+ERROR:  invalid external pg_snapshot data
+CONTEXT:  COPY snap_bin, line 1, column s
+DROP TABLE snap_bin, txid_snap_bin;

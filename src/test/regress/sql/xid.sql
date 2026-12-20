@@ -75,6 +75,7 @@ select '31:12:'::pg_snapshot;
 select '0:1:'::pg_snapshot;
 select '12:13:0'::pg_snapshot;
 select '12:16:14,13'::pg_snapshot;
+select '12:13:13'::pg_snapshot;
 
 -- also try it with non-error-throwing API
 select pg_input_is_valid('12:13:', 'pg_snapshot');
@@ -169,3 +170,37 @@ END;
 $$;
 SELECT test_future_xid_status((:inprogress + 10000)::text::xid8);
 ROLLBACK;
+
+-- test binary input validation (pg_snapshot_recv / txid_snapshot_recv)
+\getenv abs_builddir PG_ABS_BUILDDIR
+\set snapfile :abs_builddir '/results/xid_snapshot_recv.data'
+
+CREATE TEMP TABLE snap_bin (s pg_snapshot);
+CREATE TEMP TABLE txid_snap_bin (s txid_snapshot);
+
+-- valid binary snapshot (xmin <= xip < xmax)
+COPY (SELECT pg_snapshot_send('10:20:19'::pg_snapshot))
+  TO :'snapfile' WITH (FORMAT binary);
+COPY snap_bin FROM :'snapfile' WITH (FORMAT binary);
+COPY txid_snap_bin FROM :'snapfile' WITH (FORMAT binary);
+SELECT s FROM snap_bin;
+SELECT s FROM txid_snap_bin;
+TRUNCATE snap_bin, txid_snap_bin;
+
+-- invalid: xip == xmax (10:20:20)
+COPY (SELECT set_byte(pg_snapshot_send('10:20:19'::pg_snapshot), 27, 20))
+  TO :'snapfile' WITH (FORMAT binary);
+COPY snap_bin FROM :'snapfile' WITH (FORMAT binary);
+COPY txid_snap_bin FROM :'snapfile' WITH (FORMAT binary);
+
+-- invalid: xmin == xmax == xip (20:20:20)
+COPY (SELECT set_byte(set_byte(pg_snapshot_send('10:20:19'::pg_snapshot), 11, 20), 27, 20))
+  TO :'snapfile' WITH (FORMAT binary);
+COPY snap_bin FROM :'snapfile' WITH (FORMAT binary);
+
+-- invalid: xip > xmax (10:20:21)
+COPY (SELECT set_byte(pg_snapshot_send('10:20:19'::pg_snapshot), 27, 21))
+  TO :'snapfile' WITH (FORMAT binary);
+COPY snap_bin FROM :'snapfile' WITH (FORMAT binary);
+
+DROP TABLE snap_bin, txid_snap_bin;
