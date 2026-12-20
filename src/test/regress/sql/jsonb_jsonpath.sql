@@ -1209,6 +1209,55 @@ select jsonb_path_query_tz(
 -- overflow during comparison
 select jsonb_path_query('"1000000-01-01"', '$.datetime() > "2020-01-01 12:00:00".datetime()'::jsonpath);
 
+-- Basic timestamp() and timestamp_tz() conversions
+select jsonb_path_query('"2000-01-01"', '$.timestamp()');
+select jsonb_path_query_tz('"2000-01-01"', '$.timestamp_tz()');
+
+-- timestamp() errors for dates outside the timestamp range
+select jsonb_path_query('"500000-01-01"', '$.timestamp()');
+select jsonb_path_query('"500000-01-01"', '$.timestamp()', silent => true);
+select jsonb_path_query('"500000-01-01"', '$.timestamp()', silent => false);
+
+-- @? suppresses errors raised by datetime methods
+select '"500000-01-01"'::jsonb @? '$.timestamp()';
+
+-- SQL/JSON ON ERROR handles errors raised by datetime methods
+select JSON_VALUE('"500000-01-01"'::jsonb,
+                  '$.timestamp()' DEFAULT 'err' ON ERROR);
+
+-- timestamp_tz() errors for dates outside the timestamp range
+select jsonb_path_query_tz('"500000-01-01"', '$.timestamp_tz()', silent => true);
+select jsonb_path_query_tz('"500000-01-01"', '$.timestamp_tz()');
+
+-- Negative dates outside the timestamp range
+select jsonb_path_query('"-500000-01-01"', '$.timestamp()', silent => true);
+
+-- @@: errors in datetime method operands and predicates
+select '"500000-01-01"'::jsonb @@
+       '$.timestamp() == "2000-01-01".timestamp()';
+
+select '"2000-01-01"'::jsonb @@
+       '$.timestamp() == "500000-01-01".timestamp()';
+
+select '"500000-01-01"'::jsonb @@
+       '$.timestamp() > "2000-01-01".timestamp()';
+
+-- @?: errors inside predicates and filters
+select '"500000-01-01"'::jsonb @?
+       '$.timestamp() ? (@ > "2000-01-01".timestamp())';
+
+select '"2000-01-01"'::jsonb @?
+       '$.timestamp() ? (@ > "500000-01-01".timestamp())';
+
+-- timestamp() upper and lower range boundaries
+select jsonb_path_query('"294277-01-01"', '$.timestamp()', silent => true);
+select jsonb_path_query('"-500000-01-01"', '$.timestamp()', silent => true);
+
+-- timestamp_tz() upper and lower range boundaries
+select jsonb_path_query_tz('"294277-01-01"', '$.timestamp_tz()', silent => true);
+select jsonb_path_query_tz('"-500000-01-01"', '$.timestamp_tz()', silent => true);
+
+
 set time zone default;
 
 -- jsonpath operators
