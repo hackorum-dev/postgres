@@ -499,7 +499,7 @@ pg_snapshot_recv(PG_FUNCTION_ARGS)
 
 		if (FullTransactionIdPrecedes(cur, last) ||
 			FullTransactionIdPrecedes(cur, xmin) ||
-			FullTransactionIdPrecedes(xmax, cur))
+			FullTransactionIdFollowsOrEquals(cur, xmax))
 			goto bad_format;
 
 		/* skip duplicate xips */
