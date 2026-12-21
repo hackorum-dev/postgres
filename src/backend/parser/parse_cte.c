@@ -27,6 +27,9 @@
 #include "utils/typcache.h"
 
 
+#define EXPR_KIND_CYCLE_MARK PG_EXPR_KIND(gettext_noop("CYCLE mark value"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+
 /* Enumeration of contexts in which a self-reference is disallowed */
 typedef enum
 {

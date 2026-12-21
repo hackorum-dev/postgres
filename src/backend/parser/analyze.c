@@ -56,6 +56,23 @@
 #include "utils/syscache.h"
 
 
+#define EXPR_KIND_HAVING PG_EXPR_KIND(gettext_noop("HAVING clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG)
+#define EXPR_KIND_UPDATE_SOURCE PG_EXPR_KIND(gettext_noop("UPDATE SET clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_SET_DEFAULT)
+#define EXPR_KIND_GROUP_BY PG_EXPR_KIND(gettext_noop("GROUP BY clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_SRF)
+#define EXPR_KIND_LIMIT PG_EXPR_KIND(gettext_noop("LIMIT clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_OFFSET PG_EXPR_KIND(gettext_noop("OFFSET clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_RETURNING PG_EXPR_KIND(gettext_noop("RETURNING list"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_VALUES PG_EXPR_KIND(gettext_noop("VALUES list"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_CALL_ARGUMENT PG_EXPR_KIND(gettext_noop("CALL argument"), \
+	EXPRKIND_ALLOWED_IN_UTILITY | EXPRKIND_VOID_PARAM_UNKNOWN)
+
 /* Passthrough data for transformPLAssignStmtTarget */
 typedef struct SelectStmtPassthrough
 {

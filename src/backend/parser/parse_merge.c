@@ -28,6 +28,11 @@
 #include "parser/parsetree.h"
 #include "utils/rel.h"
 
+#define EXPR_KIND_MERGE_WHEN PG_EXPR_KIND(gettext_noop("MERGE WHEN condition"), \
+	EXPRKIND_ALLOW_COLREF | EXPRKIND_ALLOW_SUBLINK)
+#define EXPR_KIND_MERGE_RETURNING PG_EXPR_KIND(gettext_noop("RETURNING list"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_MERGE_SUPPORT)
+
 static void setNamespaceForMergeWhen(ParseState *pstate,
 									 MergeWhenClause *mergeWhenClause,
 									 Index targetRTI,

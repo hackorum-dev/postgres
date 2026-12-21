@@ -28,8 +28,9 @@ typedef struct ParseNamespaceColumn ParseNamespaceColumn;
  * Expression kinds, as seen by transformExpr().  An expression kind is
  * described by the set of constructs that are allowed in it, plus a string
  * that identifies the context in error messages.  There is no fixed list of
- * expression kinds; the EXPR_KIND_* macros below cover the ones used by the
- * core code, and extensions can make up their own the same way, for example
+ * expression kinds.  The EXPR_KIND_* macros below are the ones used in more
+ * than one place; expression kinds used in only one source file are defined
+ * there.  Extensions can make up their own the same way, for example
  *
  *     PG_EXPR_KIND(gettext_noop("my expression"), EXPRKIND_ALLOW_COLREF)
  *
@@ -96,90 +97,28 @@ typedef struct ParseExprKind
 
 #define EXPR_KIND_JOIN_ON PG_EXPR_KIND(gettext_noop("JOIN ON condition"), \
 	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_JOIN_USING PG_EXPR_KIND(gettext_noop("JOIN USING clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_FROM_SUBSELECT PG_EXPR_KIND(gettext_noop("subquery in FROM"), \
-	EXPRKIND_ALLOWED_IN_QUERY)
 #define EXPR_KIND_FROM_FUNCTION PG_EXPR_KIND(gettext_noop("function in FROM"), \
 	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_FROM_SRF)
 #define EXPR_KIND_WHERE PG_EXPR_KIND(gettext_noop("WHERE clause"), \
 	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_HAVING PG_EXPR_KIND(gettext_noop("HAVING clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG)
 #define EXPR_KIND_FILTER PG_EXPR_KIND(gettext_noop("FILTER clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_WINDOW_PARTITION PG_EXPR_KIND(gettext_noop("window PARTITION BY clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG)
-#define EXPR_KIND_WINDOW_ORDER PG_EXPR_KIND(gettext_noop("window ORDER BY clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG)
-#define EXPR_KIND_WINDOW_FRAME_RANGE PG_EXPR_KIND(gettext_noop("window RANGE clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_WINDOW_FRAME_ROWS PG_EXPR_KIND(gettext_noop("window ROWS clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_WINDOW_FRAME_GROUPS PG_EXPR_KIND(gettext_noop("window GROUPS clause"), \
 	EXPRKIND_ALLOWED_IN_QUERY)
 #define EXPR_KIND_SELECT_TARGET PG_EXPR_KIND(gettext_noop("SELECT list"), \
 	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG | EXPRKIND_ALLOW_WINDOW | EXPRKIND_ALLOW_SRF)
 #define EXPR_KIND_INSERT_TARGET PG_EXPR_KIND(gettext_noop("INSERT target list"), \
 	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_SRF)
-#define EXPR_KIND_UPDATE_SOURCE PG_EXPR_KIND(gettext_noop("UPDATE SET clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_SET_DEFAULT)
 #define EXPR_KIND_UPDATE_TARGET PG_EXPR_KIND(gettext_noop("UPDATE SET target"), \
 	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_MERGE_WHEN PG_EXPR_KIND(gettext_noop("MERGE WHEN condition"), \
-	EXPRKIND_ALLOW_COLREF | EXPRKIND_ALLOW_SUBLINK)
-#define EXPR_KIND_GROUP_BY PG_EXPR_KIND(gettext_noop("GROUP BY clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_SRF)
 #define EXPR_KIND_ORDER_BY PG_EXPR_KIND(gettext_noop("ORDER BY clause"), \
 	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG | EXPRKIND_ALLOW_WINDOW | EXPRKIND_ALLOW_SRF)
-#define EXPR_KIND_DISTINCT_ON PG_EXPR_KIND(gettext_noop("DISTINCT ON clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG | EXPRKIND_ALLOW_WINDOW | EXPRKIND_ALLOW_SRF)
-#define EXPR_KIND_LIMIT PG_EXPR_KIND(gettext_noop("LIMIT clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_OFFSET PG_EXPR_KIND(gettext_noop("OFFSET clause"), \
-	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_RETURNING PG_EXPR_KIND(gettext_noop("RETURNING list"), \
-	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_MERGE_RETURNING PG_EXPR_KIND(gettext_noop("RETURNING list"), \
-	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_MERGE_SUPPORT)
-#define EXPR_KIND_VALUES PG_EXPR_KIND(gettext_noop("VALUES list"), \
-	EXPRKIND_ALLOWED_IN_QUERY)
 /* single-row VALUES (in INSERT only), processed like a SELECT list */
 #define EXPR_KIND_VALUES_SINGLE PG_EXPR_KIND(gettext_noop("VALUES list"), \
 	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_SRF)
-#define EXPR_KIND_CHECK_CONSTRAINT PG_EXPR_KIND(gettext_noop("check constraint"), \
-	EXPRKIND_ALLOW_COLREF)
-#define EXPR_KIND_DOMAIN_CHECK PG_EXPR_KIND(gettext_noop("domain check constraint"), \
-	EXPRKIND_ALLOWED_IN_UTILITY)
-#define EXPR_KIND_COLUMN_DEFAULT PG_EXPR_KIND(gettext_noop("column default expression"), \
-	0)
-#define EXPR_KIND_FUNCTION_DEFAULT PG_EXPR_KIND(gettext_noop("function parameter default expression"), \
-	EXPRKIND_ALLOWED_IN_UTILITY)
 #define EXPR_KIND_INDEX_EXPRESSION PG_EXPR_KIND(gettext_noop("index expression"), \
 	EXPRKIND_ALLOWED_IN_UTILITY)
 #define EXPR_KIND_INDEX_PREDICATE PG_EXPR_KIND(gettext_noop("index predicate"), \
 	EXPRKIND_ALLOWED_IN_UTILITY)
-#define EXPR_KIND_STATS_EXPRESSION PG_EXPR_KIND(gettext_noop("statistics expression"), \
-	EXPRKIND_ALLOWED_IN_UTILITY)
-#define EXPR_KIND_ALTER_COL_TRANSFORM PG_EXPR_KIND(gettext_noop("ALTER COLUMN TYPE USING expression"), \
-	EXPRKIND_ALLOWED_IN_UTILITY)
-#define EXPR_KIND_EXECUTE_PARAMETER PG_EXPR_KIND(gettext_noop("EXECUTE parameter"), \
-	EXPRKIND_ALLOWED_IN_UTILITY)
-#define EXPR_KIND_TRIGGER_WHEN PG_EXPR_KIND(gettext_noop("trigger WHEN condition"), \
-	EXPRKIND_ALLOWED_IN_UTILITY)
 #define EXPR_KIND_POLICY PG_EXPR_KIND(gettext_noop("policy expression"), \
-	EXPRKIND_ALLOWED_IN_QUERY)
-#define EXPR_KIND_PARTITION_BOUND PG_EXPR_KIND(gettext_noop("partition bound expression"), \
-	0)
-#define EXPR_KIND_PARTITION_EXPRESSION PG_EXPR_KIND(gettext_noop("partition key expression"), \
-	EXPRKIND_ALLOWED_IN_UTILITY)
-#define EXPR_KIND_CALL_ARGUMENT PG_EXPR_KIND(gettext_noop("CALL argument"), \
-	EXPRKIND_ALLOWED_IN_UTILITY | EXPRKIND_VOID_PARAM_UNKNOWN)
-#define EXPR_KIND_COPY_WHERE PG_EXPR_KIND(gettext_noop("COPY FROM WHERE condition"), \
-	EXPRKIND_ALLOWED_IN_UTILITY)
-#define EXPR_KIND_GENERATED_COLUMN PG_EXPR_KIND(gettext_noop("column generation expression"), \
-	EXPRKIND_ALLOW_COLREF)
-#define EXPR_KIND_CYCLE_MARK PG_EXPR_KIND(gettext_noop("CYCLE mark value"), \
 	EXPRKIND_ALLOWED_IN_QUERY)
 
 

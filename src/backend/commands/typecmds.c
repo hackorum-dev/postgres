@@ -75,6 +75,9 @@
 #include "utils/syscache.h"
 
 
+#define EXPR_KIND_DOMAIN_CHECK PG_EXPR_KIND(gettext_noop("domain check constraint"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+
 /* result structure for get_rels_with_domain() */
 typedef struct
 {
