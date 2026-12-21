@@ -651,8 +651,8 @@ neqsel(PG_FUNCTION_ARGS)
  */
 static double
 scalarineqsel(PlannerInfo *root, Oid operator, bool isgt, bool iseq,
-			  Oid collation,
-			  VariableStatData *vardata, Datum constval, Oid consttype)
+			  Oid collation, VariableStatData *vardata, Datum constval,
+			  Oid consttype, bool *isdefault)
 {
 	Form_pg_statistic stats;
 	FmgrInfo	opproc;
@@ -660,6 +660,8 @@ scalarineqsel(PlannerInfo *root, Oid operator, bool isgt, bool iseq,
 				hist_selec,
 				sumcommon;
 	double		selec;
+
+	*isdefault = false;
 
 	if (!HeapTupleIsValid(vardata->statsTuple))
 	{
@@ -739,6 +741,7 @@ scalarineqsel(PlannerInfo *root, Oid operator, bool isgt, bool iseq,
 			return selec;
 		}
 
+		*isdefault = true;
 		/* no stats available, so default result */
 		return DEFAULT_INEQ_SEL;
 	}
@@ -1484,6 +1487,7 @@ scalarineqsel_wrapper(PG_FUNCTION_ARGS, bool isgt, bool iseq)
 	Datum		constval;
 	Oid			consttype;
 	double		selec;
+	bool		isdefault;
 
 	/*
 	 * If expression is not variable op something or something op variable,
@@ -1531,7 +1535,7 @@ scalarineqsel_wrapper(PG_FUNCTION_ARGS, bool isgt, bool iseq)
 
 	/* The rest of the work is done by scalarineqsel(). */
 	selec = scalarineqsel(root, operator, isgt, iseq, collation,
-						  &vardata, constval, consttype);
+						  &vardata, constval, consttype, &isdefault);
 
 	ReleaseVariableStats(vardata);
 
@@ -3347,6 +3351,7 @@ mergejoinscansel(PlannerInfo *root, Node *clause,
 				rightmin,
 				rightmax;
 	double		selec;
+	bool		isdefault;
 
 	/* Set default results if we can't figure anything out. */
 	/* XXX should default "start" fraction be a bit more than 0? */
@@ -3522,14 +3527,14 @@ mergejoinscansel(PlannerInfo *root, Node *clause,
 	 * non-default estimates, else stick with our 1.0.
 	 */
 	selec = scalarineqsel(root, leop, isgt, true, collation, &leftvar,
-						  rightmax, op_righttype);
-	if (selec != DEFAULT_INEQ_SEL)
+						  rightmax, op_righttype, &isdefault);
+	if (!isdefault)
 		*leftend = selec;
 
 	/* And similarly for the right variable. */
 	selec = scalarineqsel(root, revleop, isgt, true, collation, &rightvar,
-						  leftmax, op_lefttype);
-	if (selec != DEFAULT_INEQ_SEL)
+						  leftmax, op_lefttype, &isdefault);
+	if (!isdefault)
 		*rightend = selec;
 
 	/*
@@ -3552,14 +3557,14 @@ mergejoinscansel(PlannerInfo *root, Node *clause,
 	 * our own default.
 	 */
 	selec = scalarineqsel(root, ltop, isgt, false, collation, &leftvar,
-						  rightmin, op_righttype);
-	if (selec != DEFAULT_INEQ_SEL)
+						  rightmin, op_righttype, &isdefault);
+	if (!isdefault)
 		*leftstart = selec;
 
 	/* And similarly for the right variable. */
 	selec = scalarineqsel(root, revltop, isgt, false, collation, &rightvar,
-						  leftmin, op_lefttype);
-	if (selec != DEFAULT_INEQ_SEL)
+						  leftmin, op_lefttype, &isdefault);
+	if (!isdefault)
 		*rightstart = selec;
 
 	/*
