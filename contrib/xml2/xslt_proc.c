@@ -160,7 +160,12 @@ xslt_process(PG_FUNCTION_ARGS)
 			if (reslen == 0)
 				result = cstring_to_text("");
 			else
+			{
+				if (resstr == NULL)
+					xml_ereport(xmlerrcxt, ERROR, ERRCODE_OUT_OF_MEMORY,
+								"could not allocate result");
 				result = cstring_to_text_with_len((char *) resstr, reslen);
+			}
 		}
 	}
 	PG_CATCH();
