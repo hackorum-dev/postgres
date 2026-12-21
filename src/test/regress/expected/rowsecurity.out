@@ -4504,7 +4504,8 @@ ROLLBACK; -- cleanup
 BEGIN;
 CREATE TABLE t (c) AS VALUES ('bar'::text);
 CREATE POLICY p ON t USING (max(c)); -- fails: aggregate functions are not allowed in policy expressions
-ERROR:  aggregate functions are not allowed in policy expressions
+ERROR:  aggregate functions are not allowed in this context
+CONTEXT:  policy expression
 ROLLBACK;
 --
 -- Non-target relations are only subject to SELECT policies

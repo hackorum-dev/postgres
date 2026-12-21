@@ -917,9 +917,10 @@ select ten, sum(distinct four) from onek a
 group by ten
 having exists (select 1 from onek b
                where sum(distinct a.four + b.four) = b.four);
-ERROR:  aggregate functions are not allowed in WHERE
+ERROR:  aggregate functions are not allowed in this context
 LINE 4:                where sum(distinct a.four + b.four) = b.four)...
                              ^
+CONTEXT:  WHERE clause
 -- Test handling of sublinks within outer-level aggregates.
 -- Per bug report from Daniel Grace.
 select
@@ -2777,17 +2778,19 @@ select (select max(0) filter (where b1)) from bool_test;
 
 -- check for correct detection of nested-aggregate errors in FILTER
 select max(unique1) filter (where sum(ten) > 0) from tenk1;
-ERROR:  aggregate functions are not allowed in FILTER
+ERROR:  aggregate functions are not allowed in this context
 LINE 1: select max(unique1) filter (where sum(ten) > 0) from tenk1;
                                           ^
+CONTEXT:  FILTER clause
 select (select max(unique1) filter (where sum(ten) > 0) from int8_tbl) from tenk1;
 ERROR:  aggregate function calls cannot be nested
 LINE 1: select (select max(unique1) filter (where sum(ten) > 0) from...
                                                   ^
 select max(unique1) filter (where bool_or(ten > 0)) from tenk1;
-ERROR:  aggregate functions are not allowed in FILTER
+ERROR:  aggregate functions are not allowed in this context
 LINE 1: select max(unique1) filter (where bool_or(ten > 0)) from ten...
                                           ^
+CONTEXT:  FILTER clause
 select (select max(unique1) filter (where bool_or(ten > 0)) from int8_tbl) from tenk1;
 ERROR:  aggregate function calls cannot be nested
 LINE 1: select (select max(unique1) filter (where bool_or(ten > 0)) ...

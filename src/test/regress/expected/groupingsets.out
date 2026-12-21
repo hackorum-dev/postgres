@@ -714,15 +714,19 @@ select a, b, sum(v.x)
 select *
   from (values (1),(2)) v(x),
        lateral (select a, b, sum(v.x) from gstest_data(v.x) group by rollup (a,b)) s;
-ERROR:  aggregate functions are not allowed in FROM clause of their own query level
+ERROR:  aggregate functions are not allowed in this context
 LINE 3:        lateral (select a, b, sum(v.x) from gstest_data(v.x) ...
                                      ^
+DETAIL:  The aggregate function belongs to an outer query level, because its arguments do not refer to any columns of the query level in which it appears.
+CONTEXT:  subquery in FROM
 select *
   from (values (1),(2)) v(x),
        lateral (select a, b, grouping(v.x) from gstest_data(v.x) group by rollup (a,b)) s;
-ERROR:  grouping operations are not allowed in FROM clause of their own query level
+ERROR:  grouping operations are not allowed in this context
 LINE 3:        lateral (select a, b, grouping(v.x) from gstest_data(...
                                      ^
+DETAIL:  The grouping operation belongs to an outer query level, because its arguments do not refer to any columns of the query level in which it appears.
+CONTEXT:  subquery in FROM
 -- min max optimization should still work with GROUP BY ()
 explain (costs off)
   select min(unique1) from tenk1 GROUP BY ();
@@ -1613,16 +1617,20 @@ explain (costs off)
 select *
   from (values (1),(2)) v(x),
        lateral (select a, b, sum(v.x) from gstest_data(v.x) group by grouping sets (a,b)) s;
-ERROR:  aggregate functions are not allowed in FROM clause of their own query level
+ERROR:  aggregate functions are not allowed in this context
 LINE 3:        lateral (select a, b, sum(v.x) from gstest_data(v.x) ...
                                      ^
+DETAIL:  The aggregate function belongs to an outer query level, because its arguments do not refer to any columns of the query level in which it appears.
+CONTEXT:  subquery in FROM
 explain (costs off)
   select *
     from (values (1),(2)) v(x),
          lateral (select a, b, sum(v.x) from gstest_data(v.x) group by grouping sets (a,b)) s;
-ERROR:  aggregate functions are not allowed in FROM clause of their own query level
+ERROR:  aggregate functions are not allowed in this context
 LINE 4:          lateral (select a, b, sum(v.x) from gstest_data(v.x...
                                        ^
+DETAIL:  The aggregate function belongs to an outer query level, because its arguments do not refer to any columns of the query level in which it appears.
+CONTEXT:  subquery in FROM
 -- Tests for chained aggregates
 select a, b, grouping(a,b), sum(v), count(*), max(v)
   from gstest1 group by grouping sets ((a,b),(a+1,b+1),(a+2,b+2)) order by 3,6;

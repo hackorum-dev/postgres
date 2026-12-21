@@ -2696,170 +2696,32 @@ LookupFuncWithArgs(ObjectType objtype, ObjectWithArgs *func, bool missing_ok)
 void
 check_srf_call_placement(ParseState *pstate, Node *last_srf, int location)
 {
-	const char *err;
-	bool		errkind;
-
 	/*
-	 * Check to see if the set-returning function is in an invalid place
-	 * within the query.  Basically, we don't allow SRFs anywhere except in
-	 * the targetlist (which includes GROUP BY/ORDER BY expressions), VALUES,
-	 * and functions in FROM.
-	 *
-	 * For brevity we support two schemes for reporting an error here: set
-	 * "err" to a custom message, or set "errkind" true if the error context
-	 * is sufficiently identified by what ParseExprKindName will return, *and*
-	 * what it will return is just a SQL keyword.  (Otherwise, use a custom
-	 * message to avoid creating translation problems.)
+	 * Check to see if set-returning functions are allowed in this kind of
+	 * expression.
 	 */
-	err = NULL;
-	errkind = false;
-	switch (pstate->p_expr_kind)
+	Assert(!ExprKindIsNone(pstate->p_expr_kind));
+	if (pstate->p_expr_kind.flags & EXPRKIND_ALLOW_SRF)
 	{
-		case EXPR_KIND_NONE:
-			Assert(false);		/* can't happen */
-			break;
-		case EXPR_KIND_OTHER:
-			/* Accept SRF here; caller must throw error if wanted */
-			break;
-		case EXPR_KIND_JOIN_ON:
-		case EXPR_KIND_JOIN_USING:
-			err = _("set-returning functions are not allowed in JOIN conditions");
-			break;
-		case EXPR_KIND_FROM_SUBSELECT:
-			/* can't get here, but just in case, throw an error */
-			errkind = true;
-			break;
-		case EXPR_KIND_FROM_FUNCTION:
-			/* okay, but we don't allow nested SRFs here */
-			/* errmsg is chosen to match transformRangeFunction() */
-			/* errposition should point to the inner SRF */
-			if (pstate->p_last_srf != last_srf)
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("set-returning functions must appear at top level of FROM"),
-						 parser_errposition(pstate,
-											exprLocation(pstate->p_last_srf))));
-			break;
-		case EXPR_KIND_WHERE:
-			errkind = true;
-			break;
-		case EXPR_KIND_POLICY:
-			err = _("set-returning functions are not allowed in policy expressions");
-			break;
-		case EXPR_KIND_HAVING:
-			errkind = true;
-			break;
-		case EXPR_KIND_FILTER:
-			errkind = true;
-			break;
-		case EXPR_KIND_WINDOW_PARTITION:
-		case EXPR_KIND_WINDOW_ORDER:
-		case EXPR_KIND_WINDOW_FRAME_RANGE:
-		case EXPR_KIND_WINDOW_FRAME_ROWS:
-		case EXPR_KIND_WINDOW_FRAME_GROUPS:
-			err = _("set-returning functions are not allowed in window definitions");
-			break;
-		case EXPR_KIND_SELECT_TARGET:
-		case EXPR_KIND_INSERT_TARGET:
-			/* okay */
-			pstate->p_hasTargetSRFs = true;
-			break;
-		case EXPR_KIND_UPDATE_SOURCE:
-		case EXPR_KIND_UPDATE_TARGET:
-			/* disallowed because it would be ambiguous what to do */
-			errkind = true;
-			break;
-		case EXPR_KIND_GROUP_BY:
-		case EXPR_KIND_ORDER_BY:
-			/* okay */
-			pstate->p_hasTargetSRFs = true;
-			break;
-		case EXPR_KIND_DISTINCT_ON:
-			/* okay */
-			pstate->p_hasTargetSRFs = true;
-			break;
-		case EXPR_KIND_LIMIT:
-		case EXPR_KIND_OFFSET:
-			errkind = true;
-			break;
-		case EXPR_KIND_RETURNING:
-		case EXPR_KIND_MERGE_RETURNING:
-			errkind = true;
-			break;
-		case EXPR_KIND_VALUES:
-			/* SRFs are presently not supported by nodeValuesscan.c */
-			errkind = true;
-			break;
-		case EXPR_KIND_VALUES_SINGLE:
-			/* okay, since we process this like a SELECT tlist */
-			pstate->p_hasTargetSRFs = true;
-			break;
-		case EXPR_KIND_MERGE_WHEN:
-			err = _("set-returning functions are not allowed in MERGE WHEN conditions");
-			break;
-		case EXPR_KIND_CHECK_CONSTRAINT:
-		case EXPR_KIND_DOMAIN_CHECK:
-			err = _("set-returning functions are not allowed in check constraints");
-			break;
-		case EXPR_KIND_COLUMN_DEFAULT:
-		case EXPR_KIND_FUNCTION_DEFAULT:
-			err = _("set-returning functions are not allowed in DEFAULT expressions");
-			break;
-		case EXPR_KIND_INDEX_EXPRESSION:
-			err = _("set-returning functions are not allowed in index expressions");
-			break;
-		case EXPR_KIND_INDEX_PREDICATE:
-			err = _("set-returning functions are not allowed in index predicates");
-			break;
-		case EXPR_KIND_STATS_EXPRESSION:
-			err = _("set-returning functions are not allowed in statistics expressions");
-			break;
-		case EXPR_KIND_ALTER_COL_TRANSFORM:
-			err = _("set-returning functions are not allowed in transform expressions");
-			break;
-		case EXPR_KIND_EXECUTE_PARAMETER:
-			err = _("set-returning functions are not allowed in EXECUTE parameters");
-			break;
-		case EXPR_KIND_TRIGGER_WHEN:
-			err = _("set-returning functions are not allowed in trigger WHEN conditions");
-			break;
-		case EXPR_KIND_PARTITION_BOUND:
-			err = _("set-returning functions are not allowed in partition bound");
-			break;
-		case EXPR_KIND_PARTITION_EXPRESSION:
-			err = _("set-returning functions are not allowed in partition key expressions");
-			break;
-		case EXPR_KIND_CALL_ARGUMENT:
-			err = _("set-returning functions are not allowed in CALL arguments");
-			break;
-		case EXPR_KIND_COPY_WHERE:
-			err = _("set-returning functions are not allowed in COPY FROM WHERE conditions");
-			break;
-		case EXPR_KIND_GENERATED_COLUMN:
-			err = _("set-returning functions are not allowed in column generation expressions");
-			break;
-		case EXPR_KIND_CYCLE_MARK:
-			errkind = true;
-			break;
-
-			/*
-			 * There is intentionally no default: case here, so that the
-			 * compiler will warn if we add a new ParseExprKind without
-			 * extending this switch.  If we do see an unrecognized value at
-			 * runtime, the behavior will be the same as for EXPR_KIND_OTHER,
-			 * which is sane anyway.
-			 */
+		/* okay, SRF in a target list or similar */
+		pstate->p_hasTargetSRFs = true;
 	}
-	if (err)
+	else if (pstate->p_expr_kind.flags & EXPRKIND_ALLOW_FROM_SRF)
+	{
+		/* okay, but we don't allow nested SRFs here */
+		/* errmsg is chosen to match transformRangeFunction() */
+		/* errposition should point to the inner SRF */
+		if (pstate->p_last_srf != last_srf)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("set-returning functions must appear at top level of FROM"),
+					 parser_errposition(pstate,
+										exprLocation(pstate->p_last_srf))));
+	}
+	else
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg_internal("%s", err),
-				 parser_errposition(pstate, location)));
-	if (errkind)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-		/* translator: %s is name of a SQL construct, eg GROUP BY */
-				 errmsg("set-returning functions are not allowed in %s",
-						ParseExprKindName(pstate->p_expr_kind)),
+				 errmsg("set-returning functions are not allowed in this context"),
+				 errcontext_exprkind(pstate->p_expr_kind),
 				 parser_errposition(pstate, location)));
 }

@@ -19,6 +19,7 @@ extern "C" {
 #include "fmgr.h"
 #include "nodes/pg_list.h"
 #include "nodes/primnodes.h"
+#include "parser/parse_node.h"
 
 PG_MODULE_MAGIC;
 
@@ -40,6 +41,7 @@ test_cplusplus_add(PG_FUNCTION_ARGS)
 	const RangeTblRef *nodec = node;
 	RangeTblRef *copy = copyObject(nodec);
 	List	   *list = list_make1(node);
+	ParseExprKind exprkind = EXPR_KIND_NONE;
 
 	foreach_ptr(RangeTblRef, rtr, list)
 	{
@@ -53,6 +55,16 @@ test_cplusplus_add(PG_FUNCTION_ARGS)
 
 	StaticAssertStmt(sizeof(int32) == 4, "int32 should be 4 bytes");
 	(void) StaticAssertExpr(sizeof(int64) == 8, "int64 should be 8 bytes");
+
+	exprkind = EXPR_KIND_WHERE;
+	Assert(!ExprKindIsNone(exprkind));
+	exprkind = PG_EXPR_KIND("test expression", EXPRKIND_ALLOW_COLREF);
+	ereport(DEBUG1,
+			errmsg("%d", (int) (exprkind.flags & EXPRKIND_ALLOW_COLREF)),
+			errcontext_exprkind(exprkind));
+	ereport(DEBUG1,
+			errmsg("x"),
+			errcontext_exprkind(EXPR_KIND_SELECT_TARGET));
 
 	list_free(list);
 	pfree(node);

@@ -117,37 +117,44 @@ DROP TABLE relation_filenode_check;
 -- check restriction with default expressions
 -- invalid use of column reference in default expressions
 CREATE TABLE default_expr_column (id int DEFAULT (id));
-ERROR:  cannot use column reference in DEFAULT expression
+ERROR:  cannot use column reference in this context
 LINE 1: CREATE TABLE default_expr_column (id int DEFAULT (id));
                                                           ^
+CONTEXT:  column default expression
 CREATE TABLE default_expr_column (id int DEFAULT (bar.id));
-ERROR:  cannot use column reference in DEFAULT expression
+ERROR:  cannot use column reference in this context
 LINE 1: CREATE TABLE default_expr_column (id int DEFAULT (bar.id));
                                                           ^
+CONTEXT:  column default expression
 CREATE TABLE default_expr_agg_column (id int DEFAULT (avg(id)));
-ERROR:  cannot use column reference in DEFAULT expression
+ERROR:  cannot use column reference in this context
 LINE 1: ...TE TABLE default_expr_agg_column (id int DEFAULT (avg(id)));
                                                                  ^
+CONTEXT:  column default expression
 -- invalid column definition
 CREATE TABLE default_expr_non_column (a int DEFAULT (avg(non_existent)));
-ERROR:  cannot use column reference in DEFAULT expression
+ERROR:  cannot use column reference in this context
 LINE 1: ...TABLE default_expr_non_column (a int DEFAULT (avg(non_existe...
                                                              ^
+CONTEXT:  column default expression
 -- invalid use of aggregate
 CREATE TABLE default_expr_agg (a int DEFAULT (avg(1)));
-ERROR:  aggregate functions are not allowed in DEFAULT expressions
+ERROR:  aggregate functions are not allowed in this context
 LINE 1: CREATE TABLE default_expr_agg (a int DEFAULT (avg(1)));
                                                       ^
+CONTEXT:  column default expression
 -- invalid use of subquery
 CREATE TABLE default_expr_agg (a int DEFAULT (select 1));
-ERROR:  cannot use subquery in DEFAULT expression
+ERROR:  cannot use subquery in this context
 LINE 1: CREATE TABLE default_expr_agg (a int DEFAULT (select 1));
                                                      ^
+CONTEXT:  column default expression
 -- invalid use of set-returning function
 CREATE TABLE default_expr_agg (a int DEFAULT (generate_series(1,3)));
-ERROR:  set-returning functions are not allowed in DEFAULT expressions
+ERROR:  set-returning functions are not allowed in this context
 LINE 1: CREATE TABLE default_expr_agg (a int DEFAULT (generate_serie...
                                                       ^
+CONTEXT:  column default expression
 -- Verify that subtransaction rollback restores rd_createSubid.
 BEGIN;
 CREATE TABLE remember_create_subid (c int);
@@ -186,21 +193,25 @@ CREATE FUNCTION retset (a int) RETURNS SETOF int AS $$ SELECT 1; $$ LANGUAGE SQL
 CREATE TABLE partitioned (
 	a int
 ) PARTITION BY RANGE (retset(a));
-ERROR:  set-returning functions are not allowed in partition key expressions
+ERROR:  set-returning functions are not allowed in this context
+CONTEXT:  partition key expression
 DROP FUNCTION retset(int);
 CREATE TABLE partitioned (
 	a int
 ) PARTITION BY RANGE ((avg(a)));
-ERROR:  aggregate functions are not allowed in partition key expressions
+ERROR:  aggregate functions are not allowed in this context
+CONTEXT:  partition key expression
 CREATE TABLE partitioned (
 	a int,
 	b int
 ) PARTITION BY RANGE ((avg(a) OVER (PARTITION BY b)));
-ERROR:  window functions are not allowed in partition key expressions
+ERROR:  window functions are not allowed in this context
+CONTEXT:  partition key expression
 CREATE TABLE partitioned (
 	a int
 ) PARTITION BY LIST ((a LIKE (SELECT 1)));
-ERROR:  cannot use subquery in partition key expression
+ERROR:  cannot use subquery in this context
+CONTEXT:  partition key expression
 CREATE TABLE partitioned (
 	a int
 ) PARTITION BY RANGE ((42));
@@ -439,37 +450,45 @@ Partitions:
 
 -- forbidden expressions for partition bound with list partitioned table
 CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (somename);
-ERROR:  cannot use column reference in partition bound expression
+ERROR:  cannot use column reference in this context
 LINE 1: ...expr_fail PARTITION OF list_parted FOR VALUES IN (somename);
                                                              ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (somename.somename);
-ERROR:  cannot use column reference in partition bound expression
+ERROR:  cannot use column reference in this context
 LINE 1: ...expr_fail PARTITION OF list_parted FOR VALUES IN (somename.s...
                                                              ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (a);
-ERROR:  cannot use column reference in partition bound expression
+ERROR:  cannot use column reference in this context
 LINE 1: ..._bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (a);
                                                                     ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (sum(a));
-ERROR:  cannot use column reference in partition bound expression
+ERROR:  cannot use column reference in this context
 LINE 1: ...s_expr_fail PARTITION OF list_parted FOR VALUES IN (sum(a));
                                                                    ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (sum(somename));
-ERROR:  cannot use column reference in partition bound expression
+ERROR:  cannot use column reference in this context
 LINE 1: ..._fail PARTITION OF list_parted FOR VALUES IN (sum(somename))...
                                                              ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (sum(1));
-ERROR:  aggregate functions are not allowed in partition bound
+ERROR:  aggregate functions are not allowed in this context
 LINE 1: ...s_expr_fail PARTITION OF list_parted FOR VALUES IN (sum(1));
                                                                ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN ((select 1));
-ERROR:  cannot use subquery in partition bound
+ERROR:  cannot use subquery in this context
 LINE 1: ...expr_fail PARTITION OF list_parted FOR VALUES IN ((select 1)...
                                                              ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (generate_series(4, 6));
-ERROR:  set-returning functions are not allowed in partition bound
+ERROR:  set-returning functions are not allowed in this context
 LINE 1: ...expr_fail PARTITION OF list_parted FOR VALUES IN (generate_s...
                                                              ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN ((1+1) collate "POSIX");
 ERROR:  collations are not supported by type integer
 LINE 1: ...ail PARTITION OF list_parted FOR VALUES IN ((1+1) collate "P...
@@ -529,44 +548,52 @@ CREATE TABLE range_parted (
 -- forbidden expressions for partition bounds with range partitioned table
 CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
   FOR VALUES FROM (somename) TO ('2019-01-01');
-ERROR:  cannot use column reference in partition bound expression
+ERROR:  cannot use column reference in this context
 LINE 2:   FOR VALUES FROM (somename) TO ('2019-01-01');
                            ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
   FOR VALUES FROM (somename.somename) TO ('2019-01-01');
-ERROR:  cannot use column reference in partition bound expression
+ERROR:  cannot use column reference in this context
 LINE 2:   FOR VALUES FROM (somename.somename) TO ('2019-01-01');
                            ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
   FOR VALUES FROM (a) TO ('2019-01-01');
-ERROR:  cannot use column reference in partition bound expression
+ERROR:  cannot use column reference in this context
 LINE 2:   FOR VALUES FROM (a) TO ('2019-01-01');
                            ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
   FOR VALUES FROM (max(a)) TO ('2019-01-01');
-ERROR:  cannot use column reference in partition bound expression
+ERROR:  cannot use column reference in this context
 LINE 2:   FOR VALUES FROM (max(a)) TO ('2019-01-01');
                                ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
   FOR VALUES FROM (max(somename)) TO ('2019-01-01');
-ERROR:  cannot use column reference in partition bound expression
+ERROR:  cannot use column reference in this context
 LINE 2:   FOR VALUES FROM (max(somename)) TO ('2019-01-01');
                                ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
   FOR VALUES FROM (max('2019-02-01'::date)) TO ('2019-01-01');
-ERROR:  aggregate functions are not allowed in partition bound
+ERROR:  aggregate functions are not allowed in this context
 LINE 2:   FOR VALUES FROM (max('2019-02-01'::date)) TO ('2019-01-01'...
                            ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
   FOR VALUES FROM ((select 1)) TO ('2019-01-01');
-ERROR:  cannot use subquery in partition bound
+ERROR:  cannot use subquery in this context
 LINE 2:   FOR VALUES FROM ((select 1)) TO ('2019-01-01');
                            ^
+CONTEXT:  partition bound expression
 CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
   FOR VALUES FROM (generate_series(1, 3)) TO ('2019-01-01');
-ERROR:  set-returning functions are not allowed in partition bound
+ERROR:  set-returning functions are not allowed in this context
 LINE 2:   FOR VALUES FROM (generate_series(1, 3)) TO ('2019-01-01');
                            ^
+CONTEXT:  partition bound expression
 -- trying to specify list for range partitioned table
 CREATE TABLE fail_part PARTITION OF range_parted FOR VALUES IN ('a');
 ERROR:  invalid bound specification for a range partition

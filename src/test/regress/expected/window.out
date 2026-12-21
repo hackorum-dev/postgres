@@ -3768,34 +3768,40 @@ SELECT rank() OVER (ORDER BY length('abc'));
 
 -- can't order by another window function
 SELECT rank() OVER (ORDER BY rank() OVER (ORDER BY random()));
-ERROR:  window functions are not allowed in window definitions
+ERROR:  window functions are not allowed in this context
 LINE 1: SELECT rank() OVER (ORDER BY rank() OVER (ORDER BY random())...
                                      ^
+CONTEXT:  window ORDER BY clause
 -- some other errors
 SELECT * FROM empsalary WHERE row_number() OVER (ORDER BY salary) < 10;
-ERROR:  window functions are not allowed in WHERE
+ERROR:  window functions are not allowed in this context
 LINE 1: SELECT * FROM empsalary WHERE row_number() OVER (ORDER BY sa...
                                       ^
+CONTEXT:  WHERE clause
 SELECT * FROM empsalary INNER JOIN tenk1 ON row_number() OVER (ORDER BY salary) < 10;
-ERROR:  window functions are not allowed in JOIN conditions
+ERROR:  window functions are not allowed in this context
 LINE 1: SELECT * FROM empsalary INNER JOIN tenk1 ON row_number() OVE...
                                                     ^
+CONTEXT:  JOIN ON condition
 SELECT rank() OVER (ORDER BY 1), count(*) FROM empsalary GROUP BY 1;
-ERROR:  window functions are not allowed in GROUP BY
+ERROR:  window functions are not allowed in this context
 LINE 1: SELECT rank() OVER (ORDER BY 1), count(*) FROM empsalary GRO...
                ^
+CONTEXT:  GROUP BY clause
 SELECT * FROM rank() OVER (ORDER BY random());
 ERROR:  syntax error at or near "ORDER"
 LINE 1: SELECT * FROM rank() OVER (ORDER BY random());
                                    ^
 DELETE FROM empsalary WHERE (rank() OVER (ORDER BY random())) > 10;
-ERROR:  window functions are not allowed in WHERE
+ERROR:  window functions are not allowed in this context
 LINE 1: DELETE FROM empsalary WHERE (rank() OVER (ORDER BY random())...
                                      ^
+CONTEXT:  WHERE clause
 DELETE FROM empsalary RETURNING rank() OVER (ORDER BY random());
-ERROR:  window functions are not allowed in RETURNING
+ERROR:  window functions are not allowed in this context
 LINE 1: DELETE FROM empsalary RETURNING rank() OVER (ORDER BY random...
                                         ^
+CONTEXT:  RETURNING list
 SELECT count(*) OVER w FROM tenk1 WINDOW w AS (ORDER BY unique1), w AS (ORDER BY unique1);
 ERROR:  window "w" is already defined
 LINE 1: ...w FROM tenk1 WINDOW w AS (ORDER BY unique1), w AS (ORDER BY ...
