@@ -70,6 +70,13 @@
 #include "utils/typcache.h"
 
 
+#define EXPR_KIND_STATS_EXPRESSION PG_EXPR_KIND(gettext_noop("statistics expression"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_ALTER_COL_TRANSFORM PG_EXPR_KIND(gettext_noop("ALTER COLUMN TYPE USING expression"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_PARTITION_BOUND PG_EXPR_KIND(gettext_noop("partition bound expression"), \
+	0)
+
 /* State shared by transformCreateStmt and its subroutines */
 typedef struct
 {

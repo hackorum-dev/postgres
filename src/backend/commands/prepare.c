@@ -40,6 +40,9 @@
 #include "utils/tuplestore.h"
 
 
+#define EXPR_KIND_EXECUTE_PARAMETER PG_EXPR_KIND(gettext_noop("EXECUTE parameter"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+
 /*
  * The hash table in which prepared queries are stored. This is
  * per-backend: query plans are not shared between backends.

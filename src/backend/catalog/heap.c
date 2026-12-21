@@ -79,6 +79,13 @@
 #include "utils/syscache.h"
 
 
+#define EXPR_KIND_CHECK_CONSTRAINT PG_EXPR_KIND(gettext_noop("check constraint"), \
+	EXPRKIND_ALLOW_COLREF)
+#define EXPR_KIND_COLUMN_DEFAULT PG_EXPR_KIND(gettext_noop("column default expression"), \
+	0)
+#define EXPR_KIND_GENERATED_COLUMN PG_EXPR_KIND(gettext_noop("column generation expression"), \
+	EXPRKIND_ALLOW_COLREF)
+
 /* Potentially set by pg_upgrade_support functions */
 Oid			binary_upgrade_next_heap_pg_class_oid = InvalidOid;
 Oid			binary_upgrade_next_toast_pg_class_oid = InvalidOid;

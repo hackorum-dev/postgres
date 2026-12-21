@@ -41,6 +41,9 @@
 #include "utils/rel.h"
 #include "utils/rls.h"
 
+#define EXPR_KIND_COPY_WHERE PG_EXPR_KIND(gettext_noop("COPY FROM WHERE condition"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+
 /*
  *	 DoCopy executes the SQL COPY statement
  *

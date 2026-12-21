@@ -48,6 +48,23 @@
 #include "utils/syscache.h"
 
 
+#define EXPR_KIND_JOIN_USING PG_EXPR_KIND(gettext_noop("JOIN USING clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_FROM_SUBSELECT PG_EXPR_KIND(gettext_noop("subquery in FROM"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_WINDOW_PARTITION PG_EXPR_KIND(gettext_noop("window PARTITION BY clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG)
+#define EXPR_KIND_WINDOW_ORDER PG_EXPR_KIND(gettext_noop("window ORDER BY clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG)
+#define EXPR_KIND_WINDOW_FRAME_RANGE PG_EXPR_KIND(gettext_noop("window RANGE clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_WINDOW_FRAME_ROWS PG_EXPR_KIND(gettext_noop("window ROWS clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_WINDOW_FRAME_GROUPS PG_EXPR_KIND(gettext_noop("window GROUPS clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_DISTINCT_ON PG_EXPR_KIND(gettext_noop("DISTINCT ON clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG | EXPRKIND_ALLOW_WINDOW | EXPRKIND_ALLOW_SRF)
+
 static int	extractRemainingColumns(ParseState *pstate,
 									ParseNamespaceColumn *src_nscolumns,
 									List *src_colnames,

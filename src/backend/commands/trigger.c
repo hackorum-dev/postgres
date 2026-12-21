@@ -61,6 +61,9 @@
 #include "utils/tuplestore.h"
 
 
+#define EXPR_KIND_TRIGGER_WHEN PG_EXPR_KIND(gettext_noop("trigger WHEN condition"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+
 /* GUC variables */
 int			SessionReplicationRole = SESSION_REPLICATION_ROLE_ORIGIN;
 

@@ -114,6 +114,9 @@
 #include "utils/typcache.h"
 #include "utils/usercontext.h"
 
+#define EXPR_KIND_PARTITION_EXPRESSION PG_EXPR_KIND(gettext_noop("partition key expression"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+
 /*
  * ON COMMIT action list
  */

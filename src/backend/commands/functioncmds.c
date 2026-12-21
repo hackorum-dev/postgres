@@ -73,6 +73,9 @@
 #include "utils/syscache.h"
 #include "utils/typcache.h"
 
+#define EXPR_KIND_FUNCTION_DEFAULT PG_EXPR_KIND(gettext_noop("function parameter default expression"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+
 /*
  *	 Examine the RETURNS clause of the CREATE FUNCTION statement
  *	 and return information about it as *prorettype_p and *returnsSet_p.
