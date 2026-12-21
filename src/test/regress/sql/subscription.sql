@@ -824,6 +824,24 @@ DROP ROLE regress_subscription_user2;
 DROP ROLE regress_subscription_user3;
 DROP ROLE regress_subscription_user_dummy;
 
+-- A database with subscriptions can't be used as a template
+SELECT current_database() AS regress_orig_db \gset
+CREATE DATABASE regression_sub_tmpl TEMPLATE template0;
+-- Show messages in English, so the output matches on any server locale
+ALTER DATABASE regression_sub_tmpl SET lc_messages TO 'C';
+\c regression_sub_tmpl
+CREATE SUBSCRIPTION regress_tmpl_sub CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub WITH (connect = false, slot_name = NONE);
+\c :"regress_orig_db"
+-- fail - the template has a subscription
+CREATE DATABASE regression_sub_copy TEMPLATE regression_sub_tmpl;
+\c regression_sub_tmpl
+DROP SUBSCRIPTION regress_tmpl_sub;
+\c :"regress_orig_db"
+-- ok - no subscriptions left
+CREATE DATABASE regression_sub_copy TEMPLATE regression_sub_tmpl;
+DROP DATABASE regression_sub_copy;
+DROP DATABASE regression_sub_tmpl;
+
 -- Any subscriptions left behind will make it difficult to drop the regression
 -- database, and not every buildfarm animal will catch that.
 \dRs
