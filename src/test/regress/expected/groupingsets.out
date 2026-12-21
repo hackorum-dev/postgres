@@ -717,6 +717,12 @@ select *
 ERROR:  aggregate functions are not allowed in FROM clause of their own query level
 LINE 3:        lateral (select a, b, sum(v.x) from gstest_data(v.x) ...
                                      ^
+select *
+  from (values (1),(2)) v(x),
+       lateral (select a, b, grouping(v.x) from gstest_data(v.x) group by rollup (a,b)) s;
+ERROR:  grouping operations are not allowed in FROM clause of their own query level
+LINE 3:        lateral (select a, b, grouping(v.x) from gstest_data(...
+                                     ^
 -- min max optimization should still work with GROUP BY ()
 explain (costs off)
   select min(unique1) from tenk1 GROUP BY ();

@@ -977,9 +977,13 @@ RETURNING (SELECT abbrev FROM merge_actions
           END AS description;
 ROLLBACK;
 
--- error when using merge_action() outside MERGE
+-- error when using merge_action() outside MERGE's RETURNING list
 SELECT merge_action() FROM sq_target;
 UPDATE sq_target SET balance = balance + 1 RETURNING merge_action();
+WITH x AS (SELECT merge_action())
+MERGE INTO sq_target t USING sq_source s ON tid = sid
+WHEN MATCHED THEN DELETE
+RETURNING merge_action();
 
 -- RETURNING in CTEs
 CREATE TABLE sq_target_merge_log (tid integer NOT NULL, last_change text);
