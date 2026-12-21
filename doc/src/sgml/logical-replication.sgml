@@ -1883,6 +1883,14 @@ Included in publications:
     each sequence to a sufficiently high value determined from the tables
     themselves.
    </para>
+   <para>
+    When using <command>ALTER SUBSCRIPTION ... REFRESH SEQUENCES</command>,
+    keep in mind that it only re-synchronizes sequences already known to the
+    subscription.  If sequences might have been added to or removed from the
+    publication since the subscription was created or last refreshed, run
+    <link linkend="sql-altersubscription-params-refresh-publication"><command>ALTER SUBSCRIPTION ... REFRESH PUBLICATION</command></link>
+    beforehand to update the subscription's list of sequences.
+   </para>
   </sect2>
 
   <sect2 id="logical-replication-sequences-examples">
