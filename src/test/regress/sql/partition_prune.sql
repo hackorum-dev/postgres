@@ -1420,6 +1420,34 @@ order by g.s;
 
 drop table hp_prefix_test;
 
+-- A non-null composite value with all fields null satisfies IS NULL.
+create type prunetype as (x int, y int);
+create table prunetest (a prunetype) partition by list (a);
+create table prunetest_null partition of prunetest for values in (null);
+create table prunetest_other partition of prunetest default;
+insert into prunetest values (null), (row(null, null)), (row(1, null)), (row(1, 2));
+
+select tableoid::regclass, a from prunetest where a is null order by a nulls first;
+-- Neither condition contradicts the row IS NULL test.
+select a from prunetest where a is null and a is distinct from null;
+select a from prunetest where a is null and a = row(null, null)::prunetype;
+-- IS NOT NULL still allows us to prune the null partition.
+explain (costs off) select a from prunetest where a is not null;
+select a from prunetest where a is not null;
+
+drop table prunetest;
+
+-- The row IS NULL test can still match a later Boolean partition key.
+create table prunehash (a prunetype) partition by hash (a, (a is null));
+create table prunehash0 partition of prunehash for values with (modulus 2, remainder 0);
+create table prunehash1 partition of prunehash for values with (modulus 2, remainder 1);
+
+explain (costs off)
+select * from prunehash where a is not distinct from null and a is null;
+
+drop table prunehash;
+drop type prunetype;
+
 --
 -- Check that gen_partprune_steps() detects self-contradiction from clauses
 -- regardless of the order of the clauses (Here we use a custom operator to
