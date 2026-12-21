@@ -682,6 +682,91 @@ logicalrep_worker_stop(LogicalRepWorkerType wtype, Oid subid, Oid relid)
 }
 
 /*
+ * Check whether a logical replication worker slot matches the stop target.
+ *
+ * If leader_pid is valid, match running parallel apply workers belonging to
+ * that leader; otherwise, match all non-parallel-apply workers for subid.
+ */
+static inline bool
+logicalrep_worker_matches_stop_target(LogicalRepWorker *w, Oid subid,
+									  pid_t leader_pid)
+{
+	if (!w->in_use || w->subid != subid)
+		return false;
+
+	if (leader_pid != InvalidPid)
+		return w->proc != NULL && isParallelApplyWorker(w) &&
+			w->leader_pid == leader_pid;
+	else
+		return !isParallelApplyWorker(w);
+}
+
+/*
+ * Stop matching logical replication workers for the given subscription.
+ *
+ * Returns true if at least one matching worker was found, false otherwise.
+ */
+static bool
+logicalrep_stop_matching_workers(Oid subid, pid_t leader_pid)
+{
+	struct
+	{
+		int			slot;
+		uint16		generation;
+	}		   *targets;
+	int			ntargets = 0;
+
+	targets = palloc(sizeof(*targets) * max_logical_replication_workers);
+
+	LWLockAcquire(LogicalRepWorkerLock, LW_SHARED);
+
+	for (int i = 0; i < max_logical_replication_workers; i++)
+	{
+		LogicalRepWorker *w = &LogicalRepCtx->workers[i];
+
+		if (logicalrep_worker_matches_stop_target(w, subid, leader_pid))
+		{
+			targets[ntargets].slot = i;
+			targets[ntargets].generation = w->generation;
+			ntargets++;
+		}
+	}
+
+	/*
+	 * Stop each worker found above.  Because logicalrep_worker_stop_internal()
+	 * temporarily releases and reacquires LogicalRepWorkerLock while waiting,
+	 * recheck the slot's generation and match criteria before stopping the
+	 * next worker so we never stop a worker that reused the slot.
+	 */
+	for (int i = 0; i < ntargets; i++)
+	{
+		LogicalRepWorker *w = &LogicalRepCtx->workers[targets[i].slot];
+
+		if (w->generation == targets[i].generation &&
+			logicalrep_worker_matches_stop_target(w, subid, leader_pid))
+			logicalrep_worker_stop_internal(w, SIGTERM);
+	}
+
+	LWLockRelease(LogicalRepWorkerLock);
+
+	pfree(targets);
+
+	return (ntargets > 0);
+}
+
+/*
+ * Stop all non-parallel-apply logical replication workers for the given
+ * subscription.
+ *
+ * Returns true if at least one matching worker was found, false otherwise.
+ */
+bool
+logicalrep_workers_stop(Oid subid)
+{
+	return logicalrep_stop_matching_workers(subid, InvalidPid);
+}
+
+/*
  * Stop the given logical replication parallel apply worker.
  *
  * Node that the function sends SIGUSR2 instead of SIGTERM to the parallel apply
@@ -808,9 +893,6 @@ logicalrep_worker_detach(void)
 	/* Stop the parallel apply workers. */
 	if (am_leader_apply_worker())
 	{
-		List	   *workers;
-		ListCell   *lc;
-
 		/*
 		 * Detach from the error_mq_handle for all parallel apply workers
 		 * before terminating them. This prevents the leader apply worker from
@@ -819,20 +901,7 @@ logicalrep_worker_detach(void)
 		 */
 		pa_detach_all_error_mq();
 
-		LWLockAcquire(LogicalRepWorkerLock, LW_SHARED);
-
-		workers = logicalrep_workers_find(MyLogicalRepWorker->subid, true, false);
-		foreach(lc, workers)
-		{
-			LogicalRepWorker *w = (LogicalRepWorker *) lfirst(lc);
-
-			if (isParallelApplyWorker(w))
-				logicalrep_worker_stop_internal(w, SIGTERM);
-		}
-
-		LWLockRelease(LogicalRepWorkerLock);
-
-		list_free(workers);
+		logicalrep_stop_matching_workers(MyLogicalRepWorker->subid, MyProcPid);
 	}
 
 	/* Block concurrent access. */
