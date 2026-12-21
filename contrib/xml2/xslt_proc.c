@@ -154,6 +154,15 @@ xslt_process(PG_FUNCTION_ARGS)
 		if (resstat >= 0)
 		{
 			/*
+			 * xsltSaveResultToString() returns a NULL string only for an empty
+			 * result tree.  For a non-empty tree, it means it ran out of
+			 * memory, either while serializing or while copying the result.
+			 */
+			if (resstr == NULL && restree->children != NULL)
+				xml_ereport(xmlerrcxt, ERROR, ERRCODE_OUT_OF_MEMORY,
+							"could not allocate result");
+
+			/*
 			 * If an empty string has been returned, resstr would be NULL. In
 			 * this case, assume that the result is an empty string.
 			 */
