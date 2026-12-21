@@ -25,64 +25,162 @@ typedef struct ParseNamespaceItem ParseNamespaceItem;
 typedef struct ParseNamespaceColumn ParseNamespaceColumn;
 
 /*
- * Expression kinds distinguished by transformExpr().  Many of these are not
- * semantically distinct so far as expression transformation goes; rather,
- * we distinguish them so that context-specific error messages can be printed.
+ * Expression kinds, as seen by transformExpr().  An expression kind is
+ * described by the set of constructs that are allowed in it, plus a string
+ * that identifies the context in error messages.  There is no fixed list of
+ * expression kinds; the EXPR_KIND_* macros below cover the ones used by the
+ * core code, and extensions can make up their own the same way, for example
  *
- * Note: EXPR_KIND_OTHER is not used in the core code, but is left for use
- * by extension code that might need to call transformExpr().  The core code
- * will not enforce any context-driven restrictions on EXPR_KIND_OTHER
- * expressions, so the caller would have to check for sub-selects, aggregates,
- * window functions, SRFs, etc if those need to be disallowed.
+ *     PG_EXPR_KIND(gettext_noop("my expression"), EXPRKIND_ALLOW_COLREF)
+ *
+ * The context string must not be NULL, because a NULL context is what
+ * identifies EXPR_KIND_NONE ("not in an expression").  It is translated when
+ * the error is reported, using the message domain (TEXTDOMAIN) in effect
+ * where PG_EXPR_KIND is expanded, so an extension's context strings are
+ * looked up in its own message catalog.  If the string is not found there,
+ * the backend's catalog is used, so that the EXPR_KIND_* macros in this file
+ * are translated even when used by an extension.
+ *
+ * EXPR_KIND_OTHER allows nearly everything, so code using it would have to
+ * check for sub-selects, aggregates, window functions, SRFs, etc. itself if
+ * those need to be disallowed.
  */
-typedef enum ParseExprKind
+typedef struct ParseExprKind
 {
-	EXPR_KIND_NONE = 0,			/* "not in an expression" */
-	EXPR_KIND_OTHER,			/* reserved for extensions */
-	EXPR_KIND_JOIN_ON,			/* JOIN ON */
-	EXPR_KIND_JOIN_USING,		/* JOIN USING */
-	EXPR_KIND_FROM_SUBSELECT,	/* sub-SELECT in FROM clause */
-	EXPR_KIND_FROM_FUNCTION,	/* function in FROM clause */
-	EXPR_KIND_WHERE,			/* WHERE */
-	EXPR_KIND_HAVING,			/* HAVING */
-	EXPR_KIND_FILTER,			/* FILTER */
-	EXPR_KIND_WINDOW_PARTITION, /* window definition PARTITION BY */
-	EXPR_KIND_WINDOW_ORDER,		/* window definition ORDER BY */
-	EXPR_KIND_WINDOW_FRAME_RANGE,	/* window frame clause with RANGE */
-	EXPR_KIND_WINDOW_FRAME_ROWS,	/* window frame clause with ROWS */
-	EXPR_KIND_WINDOW_FRAME_GROUPS,	/* window frame clause with GROUPS */
-	EXPR_KIND_SELECT_TARGET,	/* SELECT target list item */
-	EXPR_KIND_INSERT_TARGET,	/* INSERT target list item */
-	EXPR_KIND_UPDATE_SOURCE,	/* UPDATE assignment source item */
-	EXPR_KIND_UPDATE_TARGET,	/* UPDATE assignment target item */
-	EXPR_KIND_MERGE_WHEN,		/* MERGE WHEN [NOT] MATCHED condition */
-	EXPR_KIND_GROUP_BY,			/* GROUP BY */
-	EXPR_KIND_ORDER_BY,			/* ORDER BY */
-	EXPR_KIND_DISTINCT_ON,		/* DISTINCT ON */
-	EXPR_KIND_LIMIT,			/* LIMIT */
-	EXPR_KIND_OFFSET,			/* OFFSET */
-	EXPR_KIND_RETURNING,		/* RETURNING in INSERT/UPDATE/DELETE */
-	EXPR_KIND_MERGE_RETURNING,	/* RETURNING in MERGE */
-	EXPR_KIND_VALUES,			/* VALUES */
-	EXPR_KIND_VALUES_SINGLE,	/* single-row VALUES (in INSERT only) */
-	EXPR_KIND_CHECK_CONSTRAINT, /* CHECK constraint for a table */
-	EXPR_KIND_DOMAIN_CHECK,		/* CHECK constraint for a domain */
-	EXPR_KIND_COLUMN_DEFAULT,	/* default value for a table column */
-	EXPR_KIND_FUNCTION_DEFAULT, /* default parameter value for function */
-	EXPR_KIND_INDEX_EXPRESSION, /* index expression */
-	EXPR_KIND_INDEX_PREDICATE,	/* index predicate */
-	EXPR_KIND_STATS_EXPRESSION, /* extended statistics expression */
-	EXPR_KIND_ALTER_COL_TRANSFORM,	/* transform expr in ALTER COLUMN TYPE */
-	EXPR_KIND_EXECUTE_PARAMETER,	/* parameter value in EXECUTE */
-	EXPR_KIND_TRIGGER_WHEN,		/* WHEN condition in CREATE TRIGGER */
-	EXPR_KIND_POLICY,			/* USING or WITH CHECK expr in policy */
-	EXPR_KIND_PARTITION_BOUND,	/* partition bound expression */
-	EXPR_KIND_PARTITION_EXPRESSION, /* PARTITION BY expression */
-	EXPR_KIND_CALL_ARGUMENT,	/* procedure argument in CALL */
-	EXPR_KIND_COPY_WHERE,		/* WHERE condition in COPY FROM */
-	EXPR_KIND_GENERATED_COLUMN, /* generation expression for a column */
-	EXPR_KIND_CYCLE_MARK,		/* cycle mark value */
+	const char *contextstr;		/* error context string, or NULL if not in an
+								 * expression; mark with gettext_noop() */
+	uint32		flags;			/* EXPRKIND_* flags */
+	const char *domain;			/* message domain for contextstr, or NULL for
+								 * the backend's */
 } ParseExprKind;
+
+#define EXPRKIND_ALLOW_COLREF		0x0001	/* column references */
+#define EXPRKIND_ALLOW_SYSCOL		0x0002	/* system columns other than
+											 * tableoid */
+#define EXPRKIND_ALLOW_SUBLINK		0x0004	/* sub-selects */
+#define EXPRKIND_ALLOW_AGG			0x0008	/* aggregates and grouping
+											 * operations */
+#define EXPRKIND_ALLOW_WINDOW		0x0010	/* window functions */
+#define EXPRKIND_ALLOW_SRF			0x0020	/* set-returning functions, as in
+											 * a target list */
+#define EXPRKIND_ALLOW_FROM_SRF		0x0040	/* set-returning functions, at top
+											 * level only (function in FROM) */
+#define EXPRKIND_ALLOW_SET_DEFAULT	0x0080	/* bare DEFAULT as target list
+											 * entry */
+#define EXPRKIND_ALLOW_MERGE_SUPPORT 0x0100 /* MERGE support functions */
+#define EXPRKIND_VOID_PARAM_UNKNOWN	0x0200	/* treat parameters of type void
+											 * as unknown */
+
+/* what is allowed in most clauses of a query */
+#define EXPRKIND_ALLOWED_IN_QUERY \
+	(EXPRKIND_ALLOW_COLREF | EXPRKIND_ALLOW_SYSCOL | EXPRKIND_ALLOW_SUBLINK)
+/* what is allowed in most expressions in utility statements */
+#define EXPRKIND_ALLOWED_IN_UTILITY \
+	(EXPRKIND_ALLOW_COLREF | EXPRKIND_ALLOW_SYSCOL)
+
+#ifdef __cplusplus
+#define PG_EXPR_KIND_DOMAIN(contextstr, flags, domain) ParseExprKind{contextstr, flags, domain}
+#else
+#define PG_EXPR_KIND_DOMAIN(contextstr, flags, domain) (ParseExprKind){contextstr, flags, domain}
+#endif
+
+#define PG_EXPR_KIND(contextstr, flags) PG_EXPR_KIND_DOMAIN(contextstr, flags, TEXTDOMAIN)
+
+#define ExprKindIsNone(kind) ((kind).contextstr == NULL)
+
+/* "not in an expression" */
+#define EXPR_KIND_NONE PG_EXPR_KIND(NULL, 0)
+/* for use by extensions */
+#define EXPR_KIND_OTHER PG_EXPR_KIND(gettext_noop("extension expression"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG | EXPRKIND_ALLOW_WINDOW | EXPRKIND_ALLOW_SRF)
+
+#define EXPR_KIND_JOIN_ON PG_EXPR_KIND(gettext_noop("JOIN ON condition"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_JOIN_USING PG_EXPR_KIND(gettext_noop("JOIN USING clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_FROM_SUBSELECT PG_EXPR_KIND(gettext_noop("subquery in FROM"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_FROM_FUNCTION PG_EXPR_KIND(gettext_noop("function in FROM"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_FROM_SRF)
+#define EXPR_KIND_WHERE PG_EXPR_KIND(gettext_noop("WHERE clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_HAVING PG_EXPR_KIND(gettext_noop("HAVING clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG)
+#define EXPR_KIND_FILTER PG_EXPR_KIND(gettext_noop("FILTER clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_WINDOW_PARTITION PG_EXPR_KIND(gettext_noop("window PARTITION BY clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG)
+#define EXPR_KIND_WINDOW_ORDER PG_EXPR_KIND(gettext_noop("window ORDER BY clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG)
+#define EXPR_KIND_WINDOW_FRAME_RANGE PG_EXPR_KIND(gettext_noop("window RANGE clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_WINDOW_FRAME_ROWS PG_EXPR_KIND(gettext_noop("window ROWS clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_WINDOW_FRAME_GROUPS PG_EXPR_KIND(gettext_noop("window GROUPS clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_SELECT_TARGET PG_EXPR_KIND(gettext_noop("SELECT list"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG | EXPRKIND_ALLOW_WINDOW | EXPRKIND_ALLOW_SRF)
+#define EXPR_KIND_INSERT_TARGET PG_EXPR_KIND(gettext_noop("INSERT target list"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_SRF)
+#define EXPR_KIND_UPDATE_SOURCE PG_EXPR_KIND(gettext_noop("UPDATE SET clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_SET_DEFAULT)
+#define EXPR_KIND_UPDATE_TARGET PG_EXPR_KIND(gettext_noop("UPDATE SET target"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_MERGE_WHEN PG_EXPR_KIND(gettext_noop("MERGE WHEN condition"), \
+	EXPRKIND_ALLOW_COLREF | EXPRKIND_ALLOW_SUBLINK)
+#define EXPR_KIND_GROUP_BY PG_EXPR_KIND(gettext_noop("GROUP BY clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_SRF)
+#define EXPR_KIND_ORDER_BY PG_EXPR_KIND(gettext_noop("ORDER BY clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG | EXPRKIND_ALLOW_WINDOW | EXPRKIND_ALLOW_SRF)
+#define EXPR_KIND_DISTINCT_ON PG_EXPR_KIND(gettext_noop("DISTINCT ON clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_AGG | EXPRKIND_ALLOW_WINDOW | EXPRKIND_ALLOW_SRF)
+#define EXPR_KIND_LIMIT PG_EXPR_KIND(gettext_noop("LIMIT clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_OFFSET PG_EXPR_KIND(gettext_noop("OFFSET clause"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_RETURNING PG_EXPR_KIND(gettext_noop("RETURNING list"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_MERGE_RETURNING PG_EXPR_KIND(gettext_noop("RETURNING list"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_MERGE_SUPPORT)
+#define EXPR_KIND_VALUES PG_EXPR_KIND(gettext_noop("VALUES list"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+/* single-row VALUES (in INSERT only), processed like a SELECT list */
+#define EXPR_KIND_VALUES_SINGLE PG_EXPR_KIND(gettext_noop("VALUES list"), \
+	EXPRKIND_ALLOWED_IN_QUERY | EXPRKIND_ALLOW_SRF)
+#define EXPR_KIND_CHECK_CONSTRAINT PG_EXPR_KIND(gettext_noop("check constraint"), \
+	EXPRKIND_ALLOW_COLREF)
+#define EXPR_KIND_DOMAIN_CHECK PG_EXPR_KIND(gettext_noop("domain check constraint"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_COLUMN_DEFAULT PG_EXPR_KIND(gettext_noop("column default expression"), \
+	0)
+#define EXPR_KIND_FUNCTION_DEFAULT PG_EXPR_KIND(gettext_noop("function parameter default expression"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_INDEX_EXPRESSION PG_EXPR_KIND(gettext_noop("index expression"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_INDEX_PREDICATE PG_EXPR_KIND(gettext_noop("index predicate"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_STATS_EXPRESSION PG_EXPR_KIND(gettext_noop("statistics expression"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_ALTER_COL_TRANSFORM PG_EXPR_KIND(gettext_noop("ALTER COLUMN TYPE USING expression"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_EXECUTE_PARAMETER PG_EXPR_KIND(gettext_noop("EXECUTE parameter"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_TRIGGER_WHEN PG_EXPR_KIND(gettext_noop("trigger WHEN condition"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_POLICY PG_EXPR_KIND(gettext_noop("policy expression"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
+#define EXPR_KIND_PARTITION_BOUND PG_EXPR_KIND(gettext_noop("partition bound expression"), \
+	0)
+#define EXPR_KIND_PARTITION_EXPRESSION PG_EXPR_KIND(gettext_noop("partition key expression"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_CALL_ARGUMENT PG_EXPR_KIND(gettext_noop("CALL argument"), \
+	EXPRKIND_ALLOWED_IN_UTILITY | EXPRKIND_VOID_PARAM_UNKNOWN)
+#define EXPR_KIND_COPY_WHERE PG_EXPR_KIND(gettext_noop("COPY FROM WHERE condition"), \
+	EXPRKIND_ALLOWED_IN_UTILITY)
+#define EXPR_KIND_GENERATED_COLUMN PG_EXPR_KIND(gettext_noop("column generation expression"), \
+	EXPRKIND_ALLOW_COLREF)
+#define EXPR_KIND_CYCLE_MARK PG_EXPR_KIND(gettext_noop("CYCLE mark value"), \
+	EXPRKIND_ALLOWED_IN_QUERY)
 
 
 /*
@@ -159,7 +257,7 @@ typedef Node *(*CoerceParamHook) (ParseState *pstate, Param *param,
  * clauses end up at the end of the query tlist).  A WindowDef's location in
  * this list, counting from 1, is the winref number to use to reference it.
  *
- * p_expr_kind: kind of expression we're currently parsing, as per enum above;
+ * p_expr_kind: kind of expression we're currently parsing, see above;
  * EXPR_KIND_NONE when not in an expression.
  *
  * p_next_resno: next TargetEntry.resno to assign, starting from 1.
@@ -345,6 +443,7 @@ typedef struct ParseCallbackState
 extern ParseState *make_parsestate(ParseState *parentParseState);
 extern void free_parsestate(ParseState *pstate);
 extern int	parser_errposition(ParseState *pstate, int location);
+extern int	errcontext_exprkind(ParseExprKind exprKind);
 
 extern void setup_parser_errposition_callback(ParseCallbackState *pcbstate,
 											  ParseState *pstate, int location);

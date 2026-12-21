@@ -166,7 +166,7 @@ variable_paramref_hook(ParseState *pstate, ParamRef *pref)
 	 * function and procedure calls.  See also another component of this hack
 	 * in ParseFuncOrColumn().
 	 */
-	if (*pptype == VOIDOID && pstate->p_expr_kind == EXPR_KIND_CALL_ARGUMENT)
+	if (*pptype == VOIDOID && (pstate->p_expr_kind.flags & EXPRKIND_VOID_PARAM_UNKNOWN))
 		*pptype = UNKNOWNOID;
 
 	param = makeNode(Param);

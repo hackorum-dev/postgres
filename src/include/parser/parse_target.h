@@ -18,7 +18,7 @@
 
 
 extern List *transformTargetList(ParseState *pstate, List *targetlist,
-								 ParseExprKind exprKind);
+								 ParseExprKind exprKind, bool expand_star);
 extern List *transformExpressionList(ParseState *pstate, List *exprlist,
 									 ParseExprKind exprKind, bool allowDefault);
 extern void resolveTargetListUnknowns(ParseState *pstate, List *targetlist);
@@ -27,7 +27,7 @@ extern TargetEntry *transformTargetEntry(ParseState *pstate,
 										 Node *node, Node *expr, ParseExprKind exprKind,
 										 char *colname, bool resjunk);
 extern Expr *transformAssignedExpr(ParseState *pstate, Expr *expr,
-								   ParseExprKind exprKind,
+								   bool is_insert,
 								   const char *colname,
 								   int attrno,
 								   List *indirection,

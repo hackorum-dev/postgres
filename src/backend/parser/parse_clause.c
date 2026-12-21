@@ -83,7 +83,9 @@ static void setNamespaceLateralState(List *namespace,
 static void checkExprIsVarFree(ParseState *pstate, Node *n,
 							   const char *constructName);
 static TargetEntry *findTargetlistEntrySQL92(ParseState *pstate, Node *node,
-											 List **tlist, ParseExprKind exprKind);
+											 List **tlist, ParseExprKind exprKind,
+											 const char *constructName,
+											 bool isGroupBy);
 static TargetEntry *findTargetlistEntrySQL99(ParseState *pstate, Node *node,
 											 List **tlist, ParseExprKind exprKind);
 static int	get_matching_location(int sortgroupref,
@@ -413,7 +415,7 @@ transformRangeSubselect(ParseState *pstate, RangeSubselect *r)
 	 * We can't be nested within any expression, so don't need save-restore
 	 * logic here.
 	 */
-	Assert(pstate->p_expr_kind == EXPR_KIND_NONE);
+	Assert(ExprKindIsNone(pstate->p_expr_kind));
 	pstate->p_expr_kind = EXPR_KIND_FROM_SUBSELECT;
 
 	/*
@@ -1877,6 +1879,9 @@ transformWhereClause(ParseState *pstate, Node *clause,
  * rather than int4 as before.
  *
  * constructName does not affect the semantics, but is used in error messages
+ *
+ * limitOption is the query's limit option for the LIMIT clause, and should be
+ * LIMIT_OPTION_COUNT for OFFSET.
  */
 Node *
 transformLimitClause(ParseState *pstate, Node *clause,
@@ -1901,7 +1906,7 @@ transformLimitClause(ParseState *pstate, Node *clause,
 	 * inside an expression -- but this protects ruleutils against emitting an
 	 * unadorned NULL that's not accepted back by the grammar.
 	 */
-	if (exprKind == EXPR_KIND_LIMIT && limitOption == LIMIT_OPTION_WITH_TIES &&
+	if (limitOption == LIMIT_OPTION_WITH_TIES &&
 		IsA(clause, A_Const) && castNode(A_Const, clause)->isnull)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_ROW_COUNT_IN_LIMIT_CLAUSE),
@@ -1951,39 +1956,25 @@ static void
 checkTargetlistEntrySQL92(ParseState *pstate, TargetEntry *tle,
 						  ParseExprKind exprKind)
 {
-	switch (exprKind)
-	{
-		case EXPR_KIND_GROUP_BY:
-			/* reject aggregates and window functions */
-			if (pstate->p_hasAggs &&
-				contain_aggs_of_level((Node *) tle->expr, 0))
-				ereport(ERROR,
-						(errcode(ERRCODE_GROUPING_ERROR),
-				/* translator: %s is name of a SQL construct, eg GROUP BY */
-						 errmsg("aggregate functions are not allowed in %s",
-								ParseExprKindName(exprKind)),
-						 parser_errposition(pstate,
-											locate_agg_of_level((Node *) tle->expr, 0))));
-			if (pstate->p_hasWindowFuncs &&
-				contain_windowfuncs((Node *) tle->expr))
-				ereport(ERROR,
-						(errcode(ERRCODE_WINDOWING_ERROR),
-				/* translator: %s is name of a SQL construct, eg GROUP BY */
-						 errmsg("window functions are not allowed in %s",
-								ParseExprKindName(exprKind)),
-						 parser_errposition(pstate,
-											locate_windowfunc((Node *) tle->expr))));
-			break;
-		case EXPR_KIND_ORDER_BY:
-			/* no extra checks needed */
-			break;
-		case EXPR_KIND_DISTINCT_ON:
-			/* no extra checks needed */
-			break;
-		default:
-			elog(ERROR, "unexpected exprKind in checkTargetlistEntrySQL92");
-			break;
-	}
+	/* reject aggregates and window functions if not allowed */
+	if (!(exprKind.flags & EXPRKIND_ALLOW_AGG) &&
+		pstate->p_hasAggs &&
+		contain_aggs_of_level((Node *) tle->expr, 0))
+		ereport(ERROR,
+				(errcode(ERRCODE_GROUPING_ERROR),
+				 errmsg("aggregate functions are not allowed in this context"),
+				 errcontext_exprkind(exprKind),
+				 parser_errposition(pstate,
+									locate_agg_of_level((Node *) tle->expr, 0))));
+	if (!(exprKind.flags & EXPRKIND_ALLOW_WINDOW) &&
+		pstate->p_hasWindowFuncs &&
+		contain_windowfuncs((Node *) tle->expr))
+		ereport(ERROR,
+				(errcode(ERRCODE_WINDOWING_ERROR),
+				 errmsg("window functions are not allowed in this context"),
+				 errcontext_exprkind(exprKind),
+				 parser_errposition(pstate,
+									locate_windowfunc((Node *) tle->expr))));
 }
 
 /*
@@ -2001,11 +1992,14 @@ checkTargetlistEntrySQL92(ParseState *pstate, TargetEntry *tle,
  *
  * node		the ORDER BY, GROUP BY, or DISTINCT ON expression to be matched
  * tlist	the target list (passed by reference so we can append to it)
- * exprKind identifies clause type being processed
+ * exprKind kind of expression being processed
+ * constructName name of the clause, for error messages
+ * isGroupBy true if processing GROUP BY
  */
 static TargetEntry *
 findTargetlistEntrySQL92(ParseState *pstate, Node *node, List **tlist,
-						 ParseExprKind exprKind)
+						 ParseExprKind exprKind, const char *constructName,
+						 bool isGroupBy)
 {
 	ListCell   *tl;
 
@@ -2054,7 +2048,7 @@ findTargetlistEntrySQL92(ParseState *pstate, Node *node, List **tlist,
 		char	   *name = strVal(linitial(((ColumnRef *) node)->fields));
 		int			location = ((ColumnRef *) node)->location;
 
-		if (exprKind == EXPR_KIND_GROUP_BY)
+		if (isGroupBy)
 		{
 			/*
 			 * In GROUP BY, we must prefer a match against a FROM-clause
@@ -2071,9 +2065,16 @@ findTargetlistEntrySQL92(ParseState *pstate, Node *node, List **tlist,
 			 * SQL99 do not allow GROUPing BY an outer reference, so this
 			 * breaks no cases that are legal per spec, and it seems a more
 			 * self-consistent behavior.
+			 *
+			 * Set p_expr_kind while doing this, so that the column lookup
+			 * applies the restrictions of the expression kind.
 			 */
+			ParseExprKind sv_expr_kind = pstate->p_expr_kind;
+
+			pstate->p_expr_kind = exprKind;
 			if (colNameToVar(pstate, name, true, location) != NULL)
 				name = NULL;
+			pstate->p_expr_kind = sv_expr_kind;
 		}
 
 		if (name != NULL)
@@ -2096,7 +2097,7 @@ findTargetlistEntrySQL92(ParseState *pstate, Node *node, List **tlist,
 							/*------
 							  translator: first %s is name of a SQL construct, eg ORDER BY */
 									 errmsg("%s \"%s\" is ambiguous",
-											ParseExprKindName(exprKind),
+											constructName,
 											name),
 									 parser_errposition(pstate, location)));
 					}
@@ -2124,7 +2125,7 @@ findTargetlistEntrySQL92(ParseState *pstate, Node *node, List **tlist,
 					(errcode(ERRCODE_SYNTAX_ERROR),
 			/* translator: %s is name of a SQL construct, eg ORDER BY */
 					 errmsg("non-integer constant in %s",
-							ParseExprKindName(exprKind)),
+							constructName),
 					 parser_errposition(pstate, aconst->location)));
 
 		target_pos = intVal(&aconst->val);
@@ -2146,7 +2147,7 @@ findTargetlistEntrySQL92(ParseState *pstate, Node *node, List **tlist,
 				(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
 		/* translator: %s is name of a SQL construct, eg ORDER BY */
 				 errmsg("%s position %d is not in select list",
-						ParseExprKindName(exprKind), target_pos),
+						constructName, target_pos),
 				 parser_errposition(pstate, aconst->location)));
 	}
 
@@ -2378,7 +2379,8 @@ transformGroupClauseExpr(List **flatresult, Bitmapset *seen_local,
 									   targetlist, exprKind);
 	else
 		tle = findTargetlistEntrySQL92(pstate, gexpr,
-									   targetlist, exprKind);
+									   targetlist, exprKind,
+									   "GROUP BY", true);
 
 	if (tle->ressortgroupref > 0)
 	{
@@ -2749,7 +2751,8 @@ transformSortClause(ParseState *pstate,
 										   targetlist, exprKind);
 		else
 			tle = findTargetlistEntrySQL92(pstate, sortby->node,
-										   targetlist, exprKind);
+										   targetlist, exprKind,
+										   "ORDER BY", false);
 
 		sortlist = addTargetToSortList(pstate, tle,
 									   sortlist, *targetlist, sortby);
@@ -3091,7 +3094,8 @@ transformDistinctOnClause(ParseState *pstate, List *distinctlist,
 		TargetEntry *tle;
 
 		tle = findTargetlistEntrySQL92(pstate, dexpr, targetlist,
-									   EXPR_KIND_DISTINCT_ON);
+									   EXPR_KIND_DISTINCT_ON,
+									   "DISTINCT ON", false);
 		sortgroupref = assignSortGroupRef(tle, *targetlist);
 		sortgrouprefs = lappend_int(sortgrouprefs, sortgroupref);
 	}

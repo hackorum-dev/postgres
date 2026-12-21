@@ -119,6 +119,35 @@ parser_errposition(ParseState *pstate, int location)
 	return errposition(pos);
 }
 
+/*
+ * errcontext_exprkind --- add an errcontext line identifying the expression kind
+ *
+ * Use this in ereport() calls that complain about a construct not being
+ * allowed in the current kind of expression.  The context string is
+ * translated using the message domain recorded in the expression kind,
+ * which might be an extension's.  If it is not found there, we fall back to
+ * the backend's domain, since extensions can also use the expression kinds
+ * defined in parse_node.h.
+ */
+int
+errcontext_exprkind(ParseExprKind exprKind)
+{
+	const char *str = exprKind.contextstr;
+
+	if (str == NULL)
+		return 0;
+
+	if (exprKind.domain)
+		str = dgettext(exprKind.domain, str);
+	/* dgettext() returns its argument if no translation was found */
+	if (str == exprKind.contextstr)
+		str = dgettext(PG_TEXTDOMAIN("postgres"), str);
+
+	errcontext("%s", str);
+
+	return 0;					/* return value does not matter */
+}
+
 
 /*
  * setup_parser_errposition_callback

@@ -190,21 +190,25 @@ ERROR:  column "f" does not exist
 LINE 1: COPY x from stdin WHERE f > 60003;
                                 ^
 COPY x from stdin WHERE a = max(x.b);
-ERROR:  aggregate functions are not allowed in COPY FROM WHERE conditions
+ERROR:  aggregate functions are not allowed in this context
 LINE 1: COPY x from stdin WHERE a = max(x.b);
                                     ^
+CONTEXT:  COPY FROM WHERE condition
 COPY x from stdin WHERE a IN (SELECT 1 FROM x);
-ERROR:  cannot use subquery in COPY FROM WHERE condition
+ERROR:  cannot use subquery in this context
 LINE 1: COPY x from stdin WHERE a IN (SELECT 1 FROM x);
                                   ^
+CONTEXT:  COPY FROM WHERE condition
 COPY x from stdin WHERE a IN (generate_series(1,5));
-ERROR:  set-returning functions are not allowed in COPY FROM WHERE conditions
+ERROR:  set-returning functions are not allowed in this context
 LINE 1: COPY x from stdin WHERE a IN (generate_series(1,5));
                                       ^
+CONTEXT:  COPY FROM WHERE condition
 COPY x from stdin WHERE a = row_number() over(b);
-ERROR:  window functions are not allowed in COPY FROM WHERE conditions
+ERROR:  window functions are not allowed in this context
 LINE 1: COPY x from stdin WHERE a = row_number() over(b);
                                     ^
+CONTEXT:  COPY FROM WHERE condition
 COPY x from stdin WHERE tableoid = 'x'::regclass;
 ERROR:  system columns are not supported in COPY FROM WHERE conditions
 DETAIL:  Column "tableoid" is a system column.

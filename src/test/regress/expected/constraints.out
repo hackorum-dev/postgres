@@ -250,9 +250,10 @@ DROP TABLE SYS_COL_CHECK_TBL;
 CREATE TABLE SYS_COL_CHECK_TBL (city text, state text, is_capital bool,
                   altitude int,
 				  CHECK (NOT (is_capital AND ctid::text = 'sys_col_check_tbl')));
-ERROR:  system column "ctid" reference in check constraint is invalid
+ERROR:  cannot use system column "ctid" in this context
 LINE 3:       CHECK (NOT (is_capital AND ctid::text = 'sys_col_check...
                                          ^
+CONTEXT:  check constraint
 --
 -- Check inheritance of defaults and constraints
 --

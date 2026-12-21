@@ -86,7 +86,7 @@ transformTargetEntry(ParseState *pstate,
 		 * through unmodified.  (transformExpr will throw the appropriate
 		 * error if we're disallowing it.)
 		 */
-		if (exprKind == EXPR_KIND_UPDATE_SOURCE && IsA(node, SetToDefault))
+		if ((exprKind.flags & EXPRKIND_ALLOW_SET_DEFAULT) && IsA(node, SetToDefault))
 			expr = node;
 		else
 			expr = transformExpr(pstate, node, exprKind);
@@ -114,21 +114,18 @@ transformTargetEntry(ParseState *pstate,
  *
  * This code acts mostly the same for SELECT, UPDATE, or RETURNING lists;
  * the main thing is to transform the given expressions (the "val" fields).
- * The exprKind parameter distinguishes these cases when necessary.
+ * expand_star specifies whether to expand "something.*" into multiple
+ * entries, which is wanted in SELECT and RETURNING, but not UPDATE.
  */
 List *
 transformTargetList(ParseState *pstate, List *targetlist,
-					ParseExprKind exprKind)
+					ParseExprKind exprKind, bool expand_star)
 {
 	List	   *p_target = NIL;
-	bool		expand_star;
 	ListCell   *o_target;
 
 	/* Shouldn't have any leftover multiassign items at start */
 	Assert(pstate->p_multiassign_exprs == NIL);
-
-	/* Expand "something.*" in SELECT and RETURNING, but not UPDATE */
-	expand_star = (exprKind != EXPR_KIND_UPDATE_SOURCE);
 
 	foreach(o_target, targetlist)
 	{
@@ -193,7 +190,7 @@ transformTargetList(ParseState *pstate, List *targetlist,
 	 */
 	if (pstate->p_multiassign_exprs)
 	{
-		Assert(exprKind == EXPR_KIND_UPDATE_SOURCE);
+		Assert(!expand_star);
 		p_target = list_concat(p_target, pstate->p_multiassign_exprs);
 		pstate->p_multiassign_exprs = NIL;
 	}
@@ -437,8 +434,7 @@ markTargetListOrigin(ParseState *pstate, TargetEntry *tle,
  *
  * pstate		parse state
  * expr			expression to be modified
- * exprKind		indicates which type of statement we're dealing with
- *				(EXPR_KIND_INSERT_TARGET or EXPR_KIND_UPDATE_TARGET)
+ * is_insert	true for INSERT, false for UPDATE
  * colname		target column name (ie, name of attribute to be assigned to)
  * attrno		target attribute number
  * indirection	subscripts/field names for target column, if any
@@ -454,13 +450,14 @@ markTargetListOrigin(ParseState *pstate, TargetEntry *tle,
 Expr *
 transformAssignedExpr(ParseState *pstate,
 					  Expr *expr,
-					  ParseExprKind exprKind,
+					  bool is_insert,
 					  const char *colname,
 					  int attrno,
 					  List *indirection,
 					  int location)
 {
 	Relation	rd = pstate->p_target_relation;
+	ParseExprKind exprKind = is_insert ? EXPR_KIND_INSERT_TARGET : EXPR_KIND_UPDATE_TARGET;
 	Oid			type_id;		/* type of value provided */
 	Oid			attrtype;		/* type of target column */
 	int32		attrtypmod;
@@ -472,8 +469,6 @@ transformAssignedExpr(ParseState *pstate,
 	 * set p_expr_kind here because we can parse subscripts without going
 	 * through transformExpr().
 	 */
-	Assert(exprKind == EXPR_KIND_INSERT_TARGET ||
-		   exprKind == EXPR_KIND_UPDATE_TARGET);
 	sv_expr_kind = pstate->p_expr_kind;
 	pstate->p_expr_kind = exprKind;
 
@@ -532,7 +527,7 @@ transformAssignedExpr(ParseState *pstate,
 	{
 		Node	   *colVar;
 
-		if (exprKind == EXPR_KIND_INSERT_TARGET)
+		if (is_insert)
 		{
 			/*
 			 * The command is INSERT INTO table (col.something) ... so there
@@ -630,7 +625,7 @@ updateTargetListEntry(ParseState *pstate,
 	/* Fix up expression as needed */
 	tle->expr = transformAssignedExpr(pstate,
 									  tle->expr,
-									  EXPR_KIND_UPDATE_TARGET,
+									  false,
 									  colname,
 									  attrno,
 									  indirection,

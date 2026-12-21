@@ -1151,7 +1151,7 @@ transformInsertRow(ParseState *pstate, List *exprlist,
 		 * columns for each row and then once more.
 		 */
 		expr = transformAssignedExpr(pstate, expr,
-									 EXPR_KIND_INSERT_TARGET,
+									 true,
 									 col->name,
 									 attno,
 									 copyObject(col->indirection),
@@ -1461,7 +1461,7 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 
 	/* transform targetlist */
 	qry->targetList = transformTargetList(pstate, stmt->targetList,
-										  EXPR_KIND_SELECT_TARGET);
+										  EXPR_KIND_SELECT_TARGET, true);
 
 	/*
 	 * If we're within a PLAssignStmt, do further transformation of the
@@ -1530,7 +1530,7 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 	/* transform LIMIT */
 	qry->limitOffset = transformLimitClause(pstate, stmt->limitOffset,
 											EXPR_KIND_OFFSET, "OFFSET",
-											stmt->limitOption);
+											LIMIT_OPTION_COUNT);
 	qry->limitCount = transformLimitClause(pstate, stmt->limitCount,
 										   EXPR_KIND_LIMIT, "LIMIT",
 										   stmt->limitOption);
@@ -1759,7 +1759,7 @@ transformValuesClause(ParseState *pstate, SelectStmt *stmt)
 
 	qry->limitOffset = transformLimitClause(pstate, stmt->limitOffset,
 											EXPR_KIND_OFFSET, "OFFSET",
-											stmt->limitOption);
+											LIMIT_OPTION_COUNT);
 	qry->limitCount = transformLimitClause(pstate, stmt->limitCount,
 										   EXPR_KIND_LIMIT, "LIMIT",
 										   stmt->limitOption);
@@ -2015,7 +2015,7 @@ transformSetOperationStmt(ParseState *pstate, SelectStmt *stmt)
 
 	qry->limitOffset = transformLimitClause(pstate, limitOffset,
 											EXPR_KIND_OFFSET, "OFFSET",
-											stmt->limitOption);
+											LIMIT_OPTION_COUNT);
 	qry->limitCount = transformLimitClause(pstate, limitCount,
 										   EXPR_KIND_LIMIT, "LIMIT",
 										   stmt->limitOption);
@@ -2615,7 +2615,7 @@ transformUpdateTargetList(ParseState *pstate, List *origTlist)
 	ListCell   *tl;
 
 	tlist = transformTargetList(pstate, origTlist,
-								EXPR_KIND_UPDATE_SOURCE);
+								EXPR_KIND_UPDATE_SOURCE, false);
 
 	/* Prepare to assign non-conflicting resnos to resjunk attributes */
 	if (pstate->p_next_resno <= RelationGetNumberOfAttributes(pstate->p_target_relation))
@@ -2803,7 +2803,7 @@ transformReturningClause(ParseState *pstate, Query *qry,
 	/* transform RETURNING expressions identically to a SELECT targetlist */
 	qry->returningList = transformTargetList(pstate,
 											 returningClause->exprs,
-											 exprKind);
+											 exprKind, true);
 
 	/*
 	 * Complain if the nonempty tlist expanded to nothing (which is possible

@@ -918,9 +918,10 @@ MERGE INTO wq_target t
 USING wq_source s ON t.tid = s.sid
 WHEN MATCHED AND t.xmin = t.xmax THEN
 	UPDATE SET balance = t.balance + s.balance;
-ERROR:  cannot use system column "xmin" in MERGE WHEN condition
+ERROR:  cannot use system column "xmin" in this context
 LINE 3: WHEN MATCHED AND t.xmin = t.xmax THEN
                          ^
+CONTEXT:  MERGE WHEN condition
 MERGE INTO wq_target t
 USING wq_source s ON t.tid = s.sid
 WHEN MATCHED AND t.tableoid >= 0 THEN

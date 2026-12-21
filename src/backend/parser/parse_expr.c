@@ -123,7 +123,7 @@ transformExpr(ParseState *pstate, Node *expr, ParseExprKind exprKind)
 	ParseExprKind sv_expr_kind;
 
 	/* Save and restore identity of expression type we're parsing */
-	Assert(exprKind != EXPR_KIND_NONE);
+	Assert(!ExprKindIsNone(exprKind));
 	sv_expr_kind = pstate->p_expr_kind;
 	pstate->p_expr_kind = exprKind;
 
@@ -522,83 +522,17 @@ transformColumnRef(ParseState *pstate, ColumnRef *cref)
 		CRERR_WRONG_DB,
 		CRERR_TOO_MANY
 	}			crerr = CRERR_NO_COLUMN;
-	const char *err;
 
 	/*
-	 * Check to see if the column reference is in an invalid place within the
-	 * query.  We allow column references in most places, except in default
-	 * expressions and partition bound expressions.
+	 * Check to see if column references are allowed in this kind of
+	 * expression.
 	 */
-	err = NULL;
-	switch (pstate->p_expr_kind)
-	{
-		case EXPR_KIND_NONE:
-			Assert(false);		/* can't happen */
-			break;
-		case EXPR_KIND_OTHER:
-		case EXPR_KIND_JOIN_ON:
-		case EXPR_KIND_JOIN_USING:
-		case EXPR_KIND_FROM_SUBSELECT:
-		case EXPR_KIND_FROM_FUNCTION:
-		case EXPR_KIND_WHERE:
-		case EXPR_KIND_POLICY:
-		case EXPR_KIND_HAVING:
-		case EXPR_KIND_FILTER:
-		case EXPR_KIND_WINDOW_PARTITION:
-		case EXPR_KIND_WINDOW_ORDER:
-		case EXPR_KIND_WINDOW_FRAME_RANGE:
-		case EXPR_KIND_WINDOW_FRAME_ROWS:
-		case EXPR_KIND_WINDOW_FRAME_GROUPS:
-		case EXPR_KIND_SELECT_TARGET:
-		case EXPR_KIND_INSERT_TARGET:
-		case EXPR_KIND_UPDATE_SOURCE:
-		case EXPR_KIND_UPDATE_TARGET:
-		case EXPR_KIND_MERGE_WHEN:
-		case EXPR_KIND_GROUP_BY:
-		case EXPR_KIND_ORDER_BY:
-		case EXPR_KIND_DISTINCT_ON:
-		case EXPR_KIND_LIMIT:
-		case EXPR_KIND_OFFSET:
-		case EXPR_KIND_RETURNING:
-		case EXPR_KIND_MERGE_RETURNING:
-		case EXPR_KIND_VALUES:
-		case EXPR_KIND_VALUES_SINGLE:
-		case EXPR_KIND_CHECK_CONSTRAINT:
-		case EXPR_KIND_DOMAIN_CHECK:
-		case EXPR_KIND_FUNCTION_DEFAULT:
-		case EXPR_KIND_INDEX_EXPRESSION:
-		case EXPR_KIND_INDEX_PREDICATE:
-		case EXPR_KIND_STATS_EXPRESSION:
-		case EXPR_KIND_ALTER_COL_TRANSFORM:
-		case EXPR_KIND_EXECUTE_PARAMETER:
-		case EXPR_KIND_TRIGGER_WHEN:
-		case EXPR_KIND_PARTITION_EXPRESSION:
-		case EXPR_KIND_CALL_ARGUMENT:
-		case EXPR_KIND_COPY_WHERE:
-		case EXPR_KIND_GENERATED_COLUMN:
-		case EXPR_KIND_CYCLE_MARK:
-			/* okay */
-			break;
-
-		case EXPR_KIND_COLUMN_DEFAULT:
-			err = _("cannot use column reference in DEFAULT expression");
-			break;
-		case EXPR_KIND_PARTITION_BOUND:
-			err = _("cannot use column reference in partition bound expression");
-			break;
-
-			/*
-			 * There is intentionally no default: case here, so that the
-			 * compiler will warn if we add a new ParseExprKind without
-			 * extending this switch.  If we do see an unrecognized value at
-			 * runtime, the behavior will be the same as for EXPR_KIND_OTHER,
-			 * which is sane anyway.
-			 */
-	}
-	if (err)
+	Assert(!ExprKindIsNone(pstate->p_expr_kind));
+	if (!(pstate->p_expr_kind.flags & EXPRKIND_ALLOW_COLREF))
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg_internal("%s", err),
+				 errmsg("cannot use column reference in this context"),
+				 errcontext_exprkind(pstate->p_expr_kind),
 				 parser_errposition(pstate, cref->location)));
 
 	/*
@@ -1392,12 +1326,12 @@ transformMergeSupportFunc(ParseState *pstate, MergeSupportFunc *f)
 	 * All we need to do is check that we're in the RETURNING list of a MERGE
 	 * command.  If so, we just return the node as-is.
 	 */
-	if (pstate->p_expr_kind != EXPR_KIND_MERGE_RETURNING)
+	if (!(pstate->p_expr_kind.flags & EXPRKIND_ALLOW_MERGE_SUPPORT))
 	{
 		ParseState *parent_pstate = pstate->parentParseState;
 
 		while (parent_pstate &&
-			   parent_pstate->p_expr_kind != EXPR_KIND_MERGE_RETURNING)
+			   !(parent_pstate->p_expr_kind.flags & EXPRKIND_ALLOW_MERGE_SUPPORT))
 			parent_pstate = parent_pstate->parentParseState;
 
 		if (!parent_pstate)
@@ -1503,7 +1437,7 @@ transformMultiAssignRef(ParseState *pstate, MultiAssignRef *maref)
 	TargetEntry *tle;
 
 	/* We should only see this in first-stage processing of UPDATE tlists */
-	Assert(pstate->p_expr_kind == EXPR_KIND_UPDATE_SOURCE);
+	Assert(pstate->p_expr_kind.flags & EXPRKIND_ALLOW_SET_DEFAULT);
 
 	/* We only need to transform the source if this is the first column */
 	if (maref->colno == 1)
@@ -1787,106 +1721,16 @@ transformSubLink(ParseState *pstate, SubLink *sublink)
 {
 	Node	   *result = (Node *) sublink;
 	Query	   *qtree;
-	const char *err;
 
 	/*
-	 * Check to see if the sublink is in an invalid place within the query. We
-	 * allow sublinks everywhere in SELECT/INSERT/UPDATE/DELETE/MERGE, but
-	 * generally not in utility statements.
+	 * Check to see if sublinks are allowed in this kind of expression.
 	 */
-	err = NULL;
-	switch (pstate->p_expr_kind)
-	{
-		case EXPR_KIND_NONE:
-			Assert(false);		/* can't happen */
-			break;
-		case EXPR_KIND_OTHER:
-			/* Accept sublink here; caller must throw error if wanted */
-			break;
-		case EXPR_KIND_JOIN_ON:
-		case EXPR_KIND_JOIN_USING:
-		case EXPR_KIND_FROM_SUBSELECT:
-		case EXPR_KIND_FROM_FUNCTION:
-		case EXPR_KIND_WHERE:
-		case EXPR_KIND_POLICY:
-		case EXPR_KIND_HAVING:
-		case EXPR_KIND_FILTER:
-		case EXPR_KIND_WINDOW_PARTITION:
-		case EXPR_KIND_WINDOW_ORDER:
-		case EXPR_KIND_WINDOW_FRAME_RANGE:
-		case EXPR_KIND_WINDOW_FRAME_ROWS:
-		case EXPR_KIND_WINDOW_FRAME_GROUPS:
-		case EXPR_KIND_SELECT_TARGET:
-		case EXPR_KIND_INSERT_TARGET:
-		case EXPR_KIND_UPDATE_SOURCE:
-		case EXPR_KIND_UPDATE_TARGET:
-		case EXPR_KIND_MERGE_WHEN:
-		case EXPR_KIND_GROUP_BY:
-		case EXPR_KIND_ORDER_BY:
-		case EXPR_KIND_DISTINCT_ON:
-		case EXPR_KIND_LIMIT:
-		case EXPR_KIND_OFFSET:
-		case EXPR_KIND_RETURNING:
-		case EXPR_KIND_MERGE_RETURNING:
-		case EXPR_KIND_VALUES:
-		case EXPR_KIND_VALUES_SINGLE:
-		case EXPR_KIND_CYCLE_MARK:
-			/* okay */
-			break;
-		case EXPR_KIND_CHECK_CONSTRAINT:
-		case EXPR_KIND_DOMAIN_CHECK:
-			err = _("cannot use subquery in check constraint");
-			break;
-		case EXPR_KIND_COLUMN_DEFAULT:
-		case EXPR_KIND_FUNCTION_DEFAULT:
-			err = _("cannot use subquery in DEFAULT expression");
-			break;
-		case EXPR_KIND_INDEX_EXPRESSION:
-			err = _("cannot use subquery in index expression");
-			break;
-		case EXPR_KIND_INDEX_PREDICATE:
-			err = _("cannot use subquery in index predicate");
-			break;
-		case EXPR_KIND_STATS_EXPRESSION:
-			err = _("cannot use subquery in statistics expression");
-			break;
-		case EXPR_KIND_ALTER_COL_TRANSFORM:
-			err = _("cannot use subquery in transform expression");
-			break;
-		case EXPR_KIND_EXECUTE_PARAMETER:
-			err = _("cannot use subquery in EXECUTE parameter");
-			break;
-		case EXPR_KIND_TRIGGER_WHEN:
-			err = _("cannot use subquery in trigger WHEN condition");
-			break;
-		case EXPR_KIND_PARTITION_BOUND:
-			err = _("cannot use subquery in partition bound");
-			break;
-		case EXPR_KIND_PARTITION_EXPRESSION:
-			err = _("cannot use subquery in partition key expression");
-			break;
-		case EXPR_KIND_CALL_ARGUMENT:
-			err = _("cannot use subquery in CALL argument");
-			break;
-		case EXPR_KIND_COPY_WHERE:
-			err = _("cannot use subquery in COPY FROM WHERE condition");
-			break;
-		case EXPR_KIND_GENERATED_COLUMN:
-			err = _("cannot use subquery in column generation expression");
-			break;
-
-			/*
-			 * There is intentionally no default: case here, so that the
-			 * compiler will warn if we add a new ParseExprKind without
-			 * extending this switch.  If we do see an unrecognized value at
-			 * runtime, the behavior will be the same as for EXPR_KIND_OTHER,
-			 * which is sane anyway.
-			 */
-	}
-	if (err)
+	Assert(!ExprKindIsNone(pstate->p_expr_kind));
+	if (!(pstate->p_expr_kind.flags & EXPRKIND_ALLOW_SUBLINK))
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg_internal("%s", err),
+				 errmsg("cannot use subquery in this context"),
+				 errcontext_exprkind(pstate->p_expr_kind),
 				 parser_errposition(pstate, sublink->location)));
 
 	pstate->p_hasSubLinks = true;
@@ -3138,113 +2982,6 @@ make_nulltest_from_distinct(ParseState *pstate, A_Expr *distincta, Node *arg)
 	return (Node *) nt;
 }
 
-/*
- * Produce a string identifying an expression by kind.
- *
- * Note: when practical, use a simple SQL keyword for the result.  If that
- * doesn't work well, check call sites to see whether custom error message
- * strings are required.
- */
-const char *
-ParseExprKindName(ParseExprKind exprKind)
-{
-	switch (exprKind)
-	{
-		case EXPR_KIND_NONE:
-			return "invalid expression context";
-		case EXPR_KIND_OTHER:
-			return "extension expression";
-		case EXPR_KIND_JOIN_ON:
-			return "JOIN/ON";
-		case EXPR_KIND_JOIN_USING:
-			return "JOIN/USING";
-		case EXPR_KIND_FROM_SUBSELECT:
-			return "sub-SELECT in FROM";
-		case EXPR_KIND_FROM_FUNCTION:
-			return "function in FROM";
-		case EXPR_KIND_WHERE:
-			return "WHERE";
-		case EXPR_KIND_POLICY:
-			return "POLICY";
-		case EXPR_KIND_HAVING:
-			return "HAVING";
-		case EXPR_KIND_FILTER:
-			return "FILTER";
-		case EXPR_KIND_WINDOW_PARTITION:
-			return "window PARTITION BY";
-		case EXPR_KIND_WINDOW_ORDER:
-			return "window ORDER BY";
-		case EXPR_KIND_WINDOW_FRAME_RANGE:
-			return "window RANGE";
-		case EXPR_KIND_WINDOW_FRAME_ROWS:
-			return "window ROWS";
-		case EXPR_KIND_WINDOW_FRAME_GROUPS:
-			return "window GROUPS";
-		case EXPR_KIND_SELECT_TARGET:
-			return "SELECT";
-		case EXPR_KIND_INSERT_TARGET:
-			return "INSERT";
-		case EXPR_KIND_UPDATE_SOURCE:
-		case EXPR_KIND_UPDATE_TARGET:
-			return "UPDATE";
-		case EXPR_KIND_MERGE_WHEN:
-			return "MERGE WHEN";
-		case EXPR_KIND_GROUP_BY:
-			return "GROUP BY";
-		case EXPR_KIND_ORDER_BY:
-			return "ORDER BY";
-		case EXPR_KIND_DISTINCT_ON:
-			return "DISTINCT ON";
-		case EXPR_KIND_LIMIT:
-			return "LIMIT";
-		case EXPR_KIND_OFFSET:
-			return "OFFSET";
-		case EXPR_KIND_RETURNING:
-		case EXPR_KIND_MERGE_RETURNING:
-			return "RETURNING";
-		case EXPR_KIND_VALUES:
-		case EXPR_KIND_VALUES_SINGLE:
-			return "VALUES";
-		case EXPR_KIND_CHECK_CONSTRAINT:
-		case EXPR_KIND_DOMAIN_CHECK:
-			return "CHECK";
-		case EXPR_KIND_COLUMN_DEFAULT:
-		case EXPR_KIND_FUNCTION_DEFAULT:
-			return "DEFAULT";
-		case EXPR_KIND_INDEX_EXPRESSION:
-			return "index expression";
-		case EXPR_KIND_INDEX_PREDICATE:
-			return "index predicate";
-		case EXPR_KIND_STATS_EXPRESSION:
-			return "statistics expression";
-		case EXPR_KIND_ALTER_COL_TRANSFORM:
-			return "USING";
-		case EXPR_KIND_EXECUTE_PARAMETER:
-			return "EXECUTE";
-		case EXPR_KIND_TRIGGER_WHEN:
-			return "WHEN";
-		case EXPR_KIND_PARTITION_BOUND:
-			return "partition bound";
-		case EXPR_KIND_PARTITION_EXPRESSION:
-			return "PARTITION BY";
-		case EXPR_KIND_CALL_ARGUMENT:
-			return "CALL";
-		case EXPR_KIND_COPY_WHERE:
-			return "WHERE";
-		case EXPR_KIND_GENERATED_COLUMN:
-			return "GENERATED AS";
-		case EXPR_KIND_CYCLE_MARK:
-			return "CYCLE";
-
-			/*
-			 * There is intentionally no default: case here, so that the
-			 * compiler will warn if we add a new ParseExprKind without
-			 * extending this switch.  If we do see an unrecognized value at
-			 * runtime, we'll fall through to the "unrecognized" return.
-			 */
-	}
-	return "unrecognized expression kind";
-}
 
 /*
  * Make string Const node from JSON encoding name.
