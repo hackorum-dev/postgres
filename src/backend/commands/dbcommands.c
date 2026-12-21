@@ -775,6 +775,7 @@ createdb(ParseState *pstate, const CreatedbStmt *stmt)
 	char	   *dbcollversion = NULL;
 	int			notherbackends;
 	int			npreparedxacts;
+	int			nsubscriptions;
 	CreateDBStrategy dbstrategy = CREATEDB_WAL_LOG;
 	createdb_failure_params fparms;
 
@@ -1467,6 +1468,22 @@ createdb(ParseState *pstate, const CreatedbStmt *stmt)
 				 errmsg("source database \"%s\" is being accessed by other users",
 						dbtemplate),
 				 errdetail_busy_db(notherbackends, npreparedxacts)));
+
+	/*
+	 * The source DB can't have subscriptions. Subscriptions are shared and
+	 * not copied, but their conflict log tables and pg_subscription_rel rows
+	 * would be, and couldn't be removed from the new DB. Do this after the
+	 * check above, so no one can create a subscription meanwhile.
+	 */
+	if ((nsubscriptions = CountDBSubscriptions(src_dboid)) > 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("cannot use database \"%s\" as template because it has subscriptions",
+						dbtemplate),
+				 errdetail_plural("There is %d subscription.",
+								  "There are %d subscriptions.",
+								  nsubscriptions, nsubscriptions),
+				 errhint("Drop the subscriptions first, or use pg_dump and pg_restore to copy the database.")));
 
 	/*
 	 * Select an OID for the new database, checking that it doesn't have a
