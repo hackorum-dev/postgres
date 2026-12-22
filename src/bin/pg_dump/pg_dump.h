@@ -527,6 +527,8 @@ typedef struct _constraintInfo
 	bool		conperiod;		/* true if the constraint is WITHOUT OVERLAPS */
 	bool		conislocal;		/* true if constraint has local definition */
 	bool		separate;		/* true if must dump as separate item */
+	bool		conname_shared; /* domain not-null: another constraint in the
+								 * schema has the same name */
 } ConstraintInfo;
 
 typedef struct _procLangInfo

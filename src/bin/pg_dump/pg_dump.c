@@ -363,6 +363,7 @@ static void determineNotNullFlags(Archive *fout, PGresult *res, int r,
 								  int i_notnull_invalidoid,
 								  int i_notnull_noinherit,
 								  int i_notnull_islocal,
+								  int i_notnull_name_shared,
 								  PQExpBuffer *invalidnotnulloids);
 static char *format_function_arguments(const FuncInfo *finfo, const char *funcargs,
 									   bool is_agg);
@@ -8494,7 +8495,8 @@ getDomainConstraints(Archive *fout, TypeInfo *tyinfo)
 				i_conname,
 				i_consrc,
 				i_convalidated,
-				i_contype;
+				i_contype,
+				i_conname_shared;
 	int			ntups;
 
 	if (!fout->is_prepared[PREPQUERY_GETDOMAINCONSTRAINTS])
@@ -8508,8 +8510,12 @@ getDomainConstraints(Archive *fout, TypeInfo *tyinfo)
 						  "PREPARE getDomainConstraints(pg_catalog.oid) AS\n"
 						  "SELECT tableoid, oid, conname, "
 						  "pg_catalog.pg_get_constraintdef(oid) AS consrc, "
-						  "convalidated, contype "
-						  "FROM pg_catalog.pg_constraint "
+						  "convalidated, contype, "
+						  "EXISTS (SELECT FROM pg_catalog.pg_constraint oc "
+						  "WHERE oc.connamespace = c.connamespace "
+						  "AND oc.conname = c.conname "
+						  "AND oc.oid <> c.oid) AS conname_shared "
+						  "FROM pg_catalog.pg_constraint c "
 						  "WHERE contypid = $1 AND contype IN (%s) "
 						  "ORDER BY conname",
 						  fout->remoteVersion < 170000 ? "'c'" : "'c', 'n'");
@@ -8533,6 +8539,7 @@ getDomainConstraints(Archive *fout, TypeInfo *tyinfo)
 	i_consrc = PQfnumber(res, "consrc");
 	i_convalidated = PQfnumber(res, "convalidated");
 	i_contype = PQfnumber(res, "contype");
+	i_conname_shared = PQfnumber(res, "conname_shared");
 
 	constrinfo = pg_malloc_array(ConstraintInfo, ntups);
 	tyinfo->domChecks = constrinfo;
@@ -8568,6 +8575,7 @@ getDomainConstraints(Archive *fout, TypeInfo *tyinfo)
 		constraint->condomain = tyinfo;
 		constraint->contype = contype;
 		constraint->condef = pg_strdup(PQgetvalue(res, i, i_consrc));
+		constraint->conname_shared = (PQgetvalue(res, i, i_conname_shared)[0] == 't');
 		constraint->confrelid = InvalidOid;
 		constraint->conindex = 0;
 		constraint->condeferrable = false;
@@ -9261,6 +9269,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	int			i_notnull_comment;
 	int			i_notnull_noinherit;
 	int			i_notnull_islocal;
+	int			i_notnull_name_shared;
 	int			i_notnull_invalidoid;
 	int			i_attoptions;
 	int			i_attversion;
@@ -9420,6 +9429,37 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 							 "     ELSE false\n"
 							 "END AS notnull_islocal,\n");
 
+	/*
+	 * For a not-null constraint with the default name, whether another
+	 * constraint in the same schema has the same name.  If so, restoring
+	 * cannot be trusted to regenerate that name (see determineNotNullFlags).
+	 * Inheritance children are always created after their parents, so their
+	 * copies of the name don't count.  Only default names need this, which
+	 * keeps the check cheap with many partitions: theirs are inherited, not
+	 * defaults.
+	 */
+	if (fout->remoteVersion >= 180000)
+		appendPQExpBufferStr(q,
+							 "CASE WHEN co.conname = (SELECT c.relname\n"
+							 "                          FROM pg_catalog.pg_class c\n"
+							 "                         WHERE c.oid = a.attrelid)\n"
+							 "                       || '_' || a.attname || '_not_null'\n"
+							 "THEN EXISTS (WITH RECURSIVE d(relid) AS\n"
+							 "               (SELECT i.inhrelid FROM pg_catalog.pg_inherits i\n"
+							 "                 WHERE i.inhparent = co.conrelid\n"
+							 "                UNION\n"
+							 "                SELECT i.inhrelid FROM pg_catalog.pg_inherits i\n"
+							 "                  JOIN d ON i.inhparent = d.relid)\n"
+							 "             SELECT FROM pg_catalog.pg_constraint oc\n"
+							 "               LEFT JOIN d ON d.relid = oc.conrelid\n"
+							 "              WHERE oc.connamespace = co.connamespace\n"
+							 "                AND oc.conname = co.conname\n"
+							 "                AND oc.oid <> co.oid\n"
+							 "                AND d.relid IS NULL)\n"
+							 "ELSE false END AS notnull_name_shared,\n");
+	else
+		appendPQExpBufferStr(q, "false AS notnull_name_shared,\n");
+
 	if (fout->remoteVersion >= 140000)
 		appendPQExpBufferStr(q,
 							 "a.attcompression AS attcompression,\n");
@@ -9503,6 +9543,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	i_notnull_invalidoid = PQfnumber(res, "notnull_invalidoid");
 	i_notnull_noinherit = PQfnumber(res, "notnull_noinherit");
 	i_notnull_islocal = PQfnumber(res, "notnull_islocal");
+	i_notnull_name_shared = PQfnumber(res, "notnull_name_shared");
 	i_attoptions = PQfnumber(res, "attoptions");
 	i_attversion = PQfnumber(res, "attversion");
 	i_attcollation = PQfnumber(res, "attcollation");
@@ -9620,6 +9661,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 								  i_notnull_invalidoid,
 								  i_notnull_noinherit,
 								  i_notnull_islocal,
+								  i_notnull_name_shared,
 								  &invalidnotnulloids);
 
 			tbinfo->notnull_comment[j] = PQgetisnull(res, r, i_notnull_comment) ?
@@ -10039,9 +10081,10 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
  * 4) The column has a constraint with a known name; in that case
  *    notnull_constrs carries that name and dumpTableSchema will print
  *    "CONSTRAINT the_name NOT NULL".  However, if the name is the default
- *    (table_column_not_null) and there's no comment on the constraint,
- *    there's no need to print that name in the dump, so notnull_constrs
- *    is set to the empty string and it behaves as case 2.
+ *    (table_column_not_null), there's no comment on the constraint and no
+ *    other constraint in the same schema has that name, there's no need to
+ *    print that name in the dump, so notnull_constrs is set to the empty
+ *    string and it behaves as case 2.
  *
  * In a child table that inherits from a parent already containing NOT NULL
  * constraints and the columns in the child don't have their own NOT NULL
@@ -10056,9 +10099,12 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
  * ->notnull_noinh and NO INHERIT will be printed by dumpTableSchema.
  *
  * In case 4 above, the name comparison is a bit of a hack; it actually fails
- * to do the right thing in all but the trivial case.  However, the downside
- * of getting it wrong is simply that the name is printed rather than
- * suppressed, so it's not a big deal.
+ * to do the right thing in all but the trivial case.  Printing a name that
+ * could have been suppressed is harmless.  Suppressing a name is only safe
+ * if restoring is certain to generate that same name again, which is not the
+ * case when another constraint in the schema already uses it: the server
+ * avoids names in use anywhere in the schema, so the result would depend on
+ * which object the restore creates first.
  *
  * invalidnotnulloids is expected to be given as NULL; if any invalid not-null
  * constraints are found, it is initialized and filled with the array of
@@ -10072,6 +10118,7 @@ determineNotNullFlags(Archive *fout, PGresult *res, int r,
 					  int i_notnull_invalidoid,
 					  int i_notnull_noinherit,
 					  int i_notnull_islocal,
+					  int i_notnull_name_shared,
 					  PQExpBuffer *invalidnotnulloids)
 {
 	DumpOptions *dopt = fout->dopt;
@@ -10143,12 +10190,15 @@ determineNotNullFlags(Archive *fout, PGresult *res, int r,
 			/*
 			 * In binary upgrade of inheritance child tables, must have a
 			 * constraint name that we can UPDATE later; same if there's a
-			 * comment on the constraint.
+			 * comment on the constraint, or if another constraint in the
+			 * schema has the same name, since then restoring would not
+			 * reliably regenerate it.
 			 */
 			if ((dopt->binary_upgrade &&
 				 !tbinfo->ispartition &&
 				 !tbinfo->notnull_islocal[j]) ||
-				!PQgetisnull(res, r, i_notnull_comment))
+				!PQgetisnull(res, r, i_notnull_comment) ||
+				PQgetvalue(res, r, i_notnull_name_shared)[0] == 't')
 			{
 				tbinfo->notnull_constrs[j] =
 					pstrdup(PQgetvalue(res, r, i_notnull_name));
@@ -12880,7 +12930,14 @@ dumpDomain(Archive *fout, const TypeInfo *tyinfo)
 				/* XXX should match ChooseConstraintName better */
 				default_name = psprintf("%s_not_null", tyinfo->dobj.name);
 
-				if (strcmp(default_name, notnull->dobj.name) == 0)
+				/*
+				 * Omit the name only when restoring is sure to regenerate
+				 * this same one; not when another constraint in the schema
+				 * has the same name, since then the generated name depends on
+				 * which one is created first.
+				 */
+				if (strcmp(default_name, notnull->dobj.name) == 0 &&
+					!notnull->conname_shared)
 					appendPQExpBufferStr(q, " NOT NULL");
 				else
 					appendPQExpBuffer(q, " CONSTRAINT %s %s",

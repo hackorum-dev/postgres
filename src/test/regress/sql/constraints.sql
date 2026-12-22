@@ -1281,3 +1281,22 @@ SELECT conrelid::regclass AS rel, conname, convalidated, coninhcount, conislocal
 DROP TABLE nnv_q1, nnv_q2, nnv_qc;
 
 DROP VIEW nnv_state;
+
+--
+-- Not-null constraint names must survive dump/restore and pg_upgrade
+-- whatever the restore order.  Here the default name of one constraint is
+-- used explicitly by another constraint in the same schema; pg_dump must not
+-- rely on the server regenerating the default name.  Left in place so that
+-- the pg_upgrade and dump/restore tests see them.
+--
+CREATE TABLE notnull_name_b (a int NOT NULL);
+CREATE TABLE notnull_name_a (x int CONSTRAINT notnull_name_b_a_not_null NOT NULL);
+CREATE TABLE notnull_name_t (a int NOT NULL);
+CREATE DOMAIN notnull_name_d AS int CONSTRAINT notnull_name_t_a_not_null NOT NULL;
+-- the domain depends on the table, so it is restored after it
+CREATE TABLE notnull_name_r (a int);
+CREATE DOMAIN notnull_name_dr AS notnull_name_r NOT NULL;
+ALTER TABLE notnull_name_r ADD CONSTRAINT notnull_name_dr_not_null NOT NULL a;
+SELECT conrelid::regclass, contypid::regtype, conname
+  FROM pg_constraint WHERE conname LIKE 'notnull_name_%'
+  ORDER BY conname, conrelid::regclass::text, contypid::regtype::text;
