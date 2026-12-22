@@ -3519,6 +3519,19 @@ rewriteTargetView(Query *parsetree, Relation view)
 	base_rte->relkind = base_rel->rd_rel->relkind;
 
 	/*
+	 * Apply the same restriction as transformMergeStmt() to the new
+	 * target.  The planner might exclude a foreign inheritance parent
+	 * from the scan even though it remains the target of INSERT actions.
+	 */
+	if (parsetree->commandType == CMD_MERGE &&
+		base_rte->relkind == RELKIND_FOREIGN_TABLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot execute MERGE on relation \"%s\"",
+						RelationGetRelationName(base_rel)),
+				 errdetail_relkind_not_supported(base_rte->relkind)));
+
+	/*
 	 * If the view query contains any sublink subqueries then we need to also
 	 * acquire locks on any relations they refer to.  We know that there won't
 	 * be any subqueries in the range table or CTEs, so we can skip those, as

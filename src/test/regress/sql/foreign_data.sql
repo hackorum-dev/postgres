@@ -673,6 +673,12 @@ ALTER FOREIGN TABLE ft2 INHERIT fd_pt1;
 \d+ fd_pt1
 \d+ ft2
 CREATE TABLE ct3() INHERITS(ft2);
+-- Reject a foreign MERGE target exposed by rewriting an updatable view.
+CREATE VIEW ft2_view AS SELECT c1 FROM ft2;
+EXPLAIN (COSTS OFF)
+MERGE INTO ft2_view t USING (VALUES (1)) s(c1) ON t.c1 = s.c1
+  WHEN NOT MATCHED THEN INSERT (c1) VALUES (s.c1);
+DROP VIEW ft2_view;
 CREATE FOREIGN TABLE ft3 (
 	c1 integer NOT NULL,
 	c2 text,
