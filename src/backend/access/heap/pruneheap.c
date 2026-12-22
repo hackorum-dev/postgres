@@ -563,7 +563,8 @@ prune_freeze_plan(PruneState *prstate, OffsetNumber *off_loc)
 {
 	Page		page = prstate->page;
 	BlockNumber blockno = prstate->block;
-	OffsetNumber maxoff = PageGetMaxOffsetNumber(prstate->page);
+	OffsetNumber maxoff = HeapPageGetMaxOffsetNumber(prstate->relation,
+													 blockno, page);
 	OffsetNumber offnum;
 	HeapTupleData tup;
 
@@ -633,6 +634,23 @@ prune_freeze_plan(PruneState *prstate, OffsetNumber *off_loc)
 		}
 
 		Assert(ItemIdIsNormal(itemid));
+
+		/*
+		 * The tuple must lie within the page.  Below we read its header, and
+		 * pruning may move it with PageRepairFragmentation(), which checks
+		 * this too but inside a critical section.
+		 */
+		if (unlikely(ItemIdGetOffset(itemid) < ((PageHeader) page)->pd_upper ||
+					 ItemIdGetLength(itemid) < SizeofHeapTupleHeader ||
+					 ItemIdGetOffset(itemid) + MAXALIGN(ItemIdGetLength(itemid)) >
+					 ((PageHeader) page)->pd_special))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_CORRUPTED),
+					 errmsg("relation \"%s\" contains corrupted page at block %u",
+							RelationGetRelationName(prstate->relation), blockno),
+					 errdetail("Line pointer %u has offset %u and length %u, which do not fit in the page.",
+							   offnum, ItemIdGetOffset(itemid),
+							   ItemIdGetLength(itemid))));
 
 		/*
 		 * Get the tuple's visibility status and queue it up for processing.
@@ -2399,7 +2417,7 @@ heap_get_root_tuples(Page page, OffsetNumber *root_offsets)
 	MemSet(root_offsets, InvalidOffsetNumber,
 		   MaxHeapTuplesPerPage * sizeof(OffsetNumber));
 
-	maxoff = PageGetMaxOffsetNumber(page);
+	maxoff = HeapPageGetMaxOffsetNumber(NULL, InvalidBlockNumber, page);
 	for (offnum = FirstOffsetNumber; offnum <= maxoff; offnum = OffsetNumberNext(offnum))
 	{
 		ItemId		lp = PageGetItemId(page, offnum);

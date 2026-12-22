@@ -586,6 +586,31 @@ heap_setscanlimits(TableScanDesc sscan, BlockNumber startBlk, BlockNumber numBlk
 }
 
 /*
+ * heap_page_too_many_line_pointers
+ *		Report a heap page with more line pointers than MaxHeapTuplesPerPage.
+ *
+ * Out of line so that HeapPageGetMaxOffsetNumber() stays small.
+ */
+void
+heap_page_too_many_line_pointers(Relation rel, BlockNumber blkno,
+								 OffsetNumber maxoff)
+{
+	if (rel != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_CORRUPTED),
+				 errmsg("relation \"%s\" contains corrupted page at block %u",
+						RelationGetRelationName(rel), blkno),
+				 errdetail("The page has %u line pointers, more than the maximum of %d.",
+						   maxoff, MaxHeapTuplesPerPage)));
+	else
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_CORRUPTED),
+				 errmsg("corrupted heap page"),
+				 errdetail("The page has %u line pointers, more than the maximum of %d.",
+						   maxoff, MaxHeapTuplesPerPage)));
+}
+
+/*
  * Per-tuple loop for heap_prepare_pagescan(). Pulled out so it can be called
  * multiple times, with constant arguments for all_visible,
  * check_serializable.
@@ -717,7 +742,7 @@ heap_prepare_pagescan(TableScanDesc sscan)
 	LockBuffer(buffer, BUFFER_LOCK_SHARE);
 
 	page = BufferGetPage(buffer);
-	lines = PageGetMaxOffsetNumber(page);
+	lines = HeapPageGetMaxOffsetNumber(scan->rs_base.rs_rd, block, page);
 
 	/*
 	 * If the all-visible flag indicates that all tuples on the page are

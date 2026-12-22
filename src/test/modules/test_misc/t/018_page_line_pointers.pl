@@ -131,6 +131,24 @@ CREATE TABLE t_redo_index (a int);
 INSERT INTO t_redo_index SELECT generate_series(1, 10);
 CREATE INDEX t_redo_index_i ON t_redo_index (a);
 });
+# Heap pages corrupted on the primary, one tuple each.
+my @heap_cases = qw(ok sel vac idx pinned end);
+$primary->safe_psql('postgres',
+	"CREATE TABLE t_$_ (a int); INSERT INTO t_$_ VALUES (1)")
+  for @heap_cases;
+$primary->safe_psql('postgres',
+	'INSERT INTO t_end VALUES (2); DELETE FROM t_end WHERE a = 2');
+# Heap pages corrupted on a standby, where scans do not prune first.
+# t_bitmap is large enough, with a low fillfactor, for its bitmap to go lossy
+# under the smallest work_mem.
+$primary->safe_psql(
+	'postgres', q{
+CREATE TABLE t_scan (a int); INSERT INTO t_scan VALUES (1);
+CREATE TABLE t_bitmap (a int) WITH (fillfactor = 10);
+INSERT INTO t_bitmap SELECT g FROM generate_series(1, 200000) g;
+CREATE INDEX ON t_bitmap (a);
+VACUUM t_bitmap;
+});
 
 $primary->backup('backup');
 my %standby;
@@ -150,8 +168,15 @@ $primary->wait_for_catchup($standby{$_}) for keys %standby;
 
 my %relpath = map { $_ => relpath($primary, $_) } qw(t_redo_count t_redo_end
   t_redo_index_i);
+$relpath{$_} = relpath($primary, $_)
+  for ((map { "t_$_" } @heap_cases), qw(t_scan t_bitmap));
 
 $primary->stop;
+set_line_pointers($primary, $relpath{t_ok}, 0, $heap_max, 'copy');
+set_line_pointers($primary, $relpath{"t_$_"}, 0, $heap_max + 1, 'copy')
+  for qw(sel vac idx);
+set_line_pointers($primary, $relpath{t_pinned}, 0, $heap_max + 1, 'dead');
+set_first_item_length($primary, $relpath{t_end}, 4000);
 $primary->start;
 
 $_->stop for values %standby;
@@ -161,9 +186,61 @@ set_line_pointers($standby{a}, $relpath{t_redo_count}, 0, $heap_max + 2,
 	'copy');
 set_first_item_length($standby{b}, $relpath{t_redo_end}, 4000);
 set_line_pointers($standby{c}, $relpath{t_redo_index_i}, 1, undef, 'copy');
+set_line_pointers($standby{a}, $relpath{$_}, 0, $heap_max + 1, 'copy')
+  for qw(t_scan t_bitmap);
 $_->start for values %standby;
 
 my ($ret, $stdout, $stderr);
+
+# Heap pages on the primary.
+my $heap_detail =
+  qr/The page has @{[$heap_max + 1]} line pointers, more than the maximum of $heap_max/;
+is($primary->safe_psql('postgres', 'SELECT count(*) FROM t_ok'),
+	$heap_max, 'MaxHeapTuplesPerPage line pointers are accepted');
+($ret, $stdout, $stderr) =
+  $primary->psql('postgres', 'SELECT count(*) FROM t_sel');
+like(
+	$stderr,
+	qr/relation "t_sel" contains corrupted page at block 0.*\n.*$heap_detail/,
+	'sequential scan reports the heap page');
+($ret, $stdout, $stderr) = $primary->psql('postgres', 'VACUUM t_vac');
+like($stderr, $heap_detail, 'VACUUM reports the heap page');
+($ret, $stdout, $stderr) =
+  $primary->psql('postgres', 'CREATE INDEX ON t_idx (a)');
+like($stderr, $heap_detail, 'CREATE INDEX reports the heap page');
+# With the page pinned by another session, VACUUM cannot get a cleanup lock
+# and takes the path that does not prune.  A TID scan pins the page without
+# walking its line pointers.
+my $pin = $primary->background_psql('postgres');
+$pin->query_safe(
+	q{BEGIN;
+DECLARE c CURSOR FOR SELECT * FROM t_pinned WHERE ctid = '(0,1)';
+FETCH 1 FROM c});
+($ret, $stdout, $stderr) = $primary->psql('postgres', 'VACUUM t_pinned');
+like($stderr, $heap_detail,
+	'VACUUM without a cleanup lock reports the heap page');
+$pin->query_safe('COMMIT');
+$pin->quit;
+# Pruning reports an item running past the end of the page before its
+# critical section, so this is an ERROR, not a PANIC.
+($ret, $stdout, $stderr) = $primary->psql('postgres', 'VACUUM t_end');
+like(
+	$stderr,
+	qr/Line pointer 1 has offset \d+ and length 4000, which do not fit in the page/,
+	'pruning reports an item past the end of the page');
+
+# Heap pages on a standby.
+($ret, $stdout, $stderr) =
+  $standby{a}->psql('postgres', 'SELECT count(*) FROM t_scan');
+like($stderr, $heap_detail,
+	'sequential scan on a standby reports the heap page');
+($ret, $stdout, $stderr) = $standby{a}->psql(
+	'postgres', q{
+SET enable_seqscan = off; SET enable_indexscan = off;
+SET enable_indexonlyscan = off; SET work_mem = '64kB';
+SELECT count(*) FROM t_bitmap WHERE a > 0});
+like($stderr, $heap_detail,
+	'lossy bitmap heap scan on a standby reports the heap page');
 
 # WAL replay on the standbys, which stops recovery: the primary's pages are
 # intact, so it writes the records that the standbys replay on theirs.
