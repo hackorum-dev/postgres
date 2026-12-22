@@ -807,6 +807,10 @@ _bt_checkpage(Relation rel, Buffer buf)
 						RelationGetRelationName(rel),
 						BufferGetBlockNumber(buf)),
 				 errhint("Please REINDEX it.")));
+
+	/* And that the line pointers fit our work arrays */
+	if (!P_ISMETA(BTPageGetOpaque(page)))
+		(void) IndexBufferGetMaxOffsetNumber(rel, buf);
 }
 
 /*

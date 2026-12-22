@@ -149,6 +149,38 @@ INSERT INTO t_bitmap SELECT g FROM generate_series(1, 200000) g;
 CREATE INDEX ON t_bitmap (a);
 VACUUM t_bitmap;
 });
+# Index pages corrupted on the primary: for each access method, one index
+# that is scanned and one that is vacuumed.  GIN keeps the scanned index's
+# entry in its pending list, and the vacuumed one's in its entry tree.
+my %index_cases = (
+	btree => [ 'a', 'a = 1', 1 ],
+	hash => [ 'a', 'a = 1', 1 ],
+	gist => [ 'p', "p <@ box '((0,0),(2,2))'", 0 ],
+	spgist => [ 'p', "p <@ box '((0,0),(2,2))'", 1 ],
+	gin => [ 'r', "r @> '{1}'", 1 ]);
+for my $am (sort keys %index_cases)
+{
+	my $col = $index_cases{$am}[0];
+	for my $t ("ix_$am", "ix_${am}_vac")
+	{
+		my $with = $t eq 'ix_gin_vac' ? 'WITH (fastupdate = off)' : '';
+		$primary->safe_psql(
+			'postgres', qq{
+CREATE TABLE $t (a int, p point, r int[]);
+CREATE INDEX ${t}_i ON $t USING $am ($col) $with;
+INSERT INTO $t VALUES (1, point(1, 1), '{1}');
+});
+	}
+}
+# An SP-GiST index large enough for its root to be an inner page.  VACUUM
+# cleans up placeholders on inner pages too.
+$primary->safe_psql(
+	'postgres', q{
+CREATE TABLE ix_spgist_inner (p point);
+CREATE INDEX ix_spgist_inner_i ON ix_spgist_inner USING spgist (p);
+INSERT INTO ix_spgist_inner
+  SELECT point(g % 100, g / 100) FROM generate_series(1, 5000) g;
+});
 
 $primary->backup('backup');
 my %standby;
@@ -170,6 +202,9 @@ my %relpath = map { $_ => relpath($primary, $_) } qw(t_redo_count t_redo_end
   t_redo_index_i);
 $relpath{$_} = relpath($primary, $_)
   for ((map { "t_$_" } @heap_cases), qw(t_scan t_bitmap));
+$relpath{$_} = relpath($primary, $_)
+  for ((map { ("ix_${_}_i", "ix_${_}_vac_i") } keys %index_cases),
+	'ix_spgist_inner_i');
 
 $primary->stop;
 set_line_pointers($primary, $relpath{t_ok}, 0, $heap_max, 'copy');
@@ -177,6 +212,17 @@ set_line_pointers($primary, $relpath{"t_$_"}, 0, $heap_max + 1, 'copy')
   for qw(sel vac idx);
 set_line_pointers($primary, $relpath{t_pinned}, 0, $heap_max + 1, 'dead');
 set_first_item_length($primary, $relpath{t_end}, 4000);
+for my $am (keys %index_cases)
+{
+	for my $t ("ix_${am}_i", "ix_${am}_vac_i")
+	{
+		my $blkno =
+		  first_used_block($primary, $relpath{$t}, $index_cases{$am}[2]);
+		set_line_pointers($primary, $relpath{$t}, $blkno, undef, 'copy');
+	}
+}
+set_first_tuple_placeholder($primary, $relpath{ix_spgist_inner_i}, 1);
+set_line_pointers($primary, $relpath{ix_spgist_inner_i}, 1, undef, 'copy');
 $primary->start;
 
 $_->stop for values %standby;
@@ -241,6 +287,35 @@ SET enable_indexonlyscan = off; SET work_mem = '64kB';
 SELECT count(*) FROM t_bitmap WHERE a > 0});
 like($stderr, $heap_detail,
 	'lossy bitmap heap scan on a standby reports the heap page');
+
+# Index pages on the primary.
+my $index_detail =
+  qr/The page has \d+ line pointers, more than the maximum of $index_max/;
+for my $am (sort keys %index_cases)
+{
+	my ($col, $qual) = @{ $index_cases{$am} }[ 0, 1 ];
+	my $bitmap = $am eq 'gin' ? 'on' : 'off';
+	($ret, $stdout, $stderr) = $primary->psql(
+		'postgres', qq{
+SET enable_seqscan = off; SET enable_bitmapscan = $bitmap;
+SELECT count(*) FROM ix_$am WHERE $qual});
+	like(
+		$stderr,
+		qr/index "ix_${am}_i" contains corrupted page at block \d+.*\n.*$index_detail/,
+		"$am index scan reports the index page");
+	($ret, $stdout, $stderr) = $primary->psql('postgres',
+		"DELETE FROM ix_${am}_vac; VACUUM ix_${am}_vac");
+	like(
+		$stderr,
+		qr/index "ix_${am}_vac_i" contains corrupted page at block \d+/,
+		"VACUUM reports the $am index page");
+}
+($ret, $stdout, $stderr) =
+  $primary->psql('postgres', 'VACUUM ix_spgist_inner');
+like(
+	$stderr,
+	qr/index "ix_spgist_inner_i" contains corrupted page at block 1/,
+	'VACUUM reports the inner spgist index page');
 
 # WAL replay on the standbys, which stops recovery: the primary's pages are
 # intact, so it writes the records that the standbys replay on theirs.

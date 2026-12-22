@@ -208,6 +208,8 @@ extern bytea *index_opclass_options(Relation indrel, AttrNumber attnum,
 /*
  * index access method support routines (in genam.c)
  */
+extern OffsetNumber IndexBufferGetMaxOffsetNumber(Relation indexRelation,
+												  Buffer buf);
 extern IndexScanDesc RelationGetIndexScan(Relation indexRelation,
 										  int nkeys, int norderbys);
 extern void IndexScanEnd(IndexScanDesc scan);

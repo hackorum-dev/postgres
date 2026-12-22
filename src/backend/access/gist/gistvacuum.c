@@ -350,7 +350,7 @@ restart:
 		int			ntodelete = 0;
 		int			nremain;
 		GISTPageOpaque opaque = GistPageGetOpaque(page);
-		OffsetNumber maxoff = PageGetMaxOffsetNumber(page);
+		OffsetNumber maxoff = IndexBufferGetMaxOffsetNumber(rel, buffer);
 
 		/*
 		 * Check whether we need to recurse back to earlier pages.  What we

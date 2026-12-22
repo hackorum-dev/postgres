@@ -810,6 +810,9 @@ gistcheckpage(Relation rel, Buffer buf)
 						RelationGetRelationName(rel),
 						BufferGetBlockNumber(buf)),
 				 errhint("Please REINDEX it.")));
+
+	/* And that the line pointers fit our work arrays */
+	(void) IndexBufferGetMaxOffsetNumber(rel, buf);
 }
 
 

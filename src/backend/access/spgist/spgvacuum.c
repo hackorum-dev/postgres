@@ -641,6 +641,7 @@ spgvacuumpage(spgBulkDeleteState *bds, Buffer buffer)
 	}
 	else if (SpGistPageIsLeaf(page))
 	{
+		(void) IndexBufferGetMaxOffsetNumber(index, buffer);
 		if (SpGistBlockIsRoot(blkno))
 		{
 			vacuumLeafRoot(bds, index, buffer);
@@ -655,6 +656,7 @@ spgvacuumpage(spgBulkDeleteState *bds, Buffer buffer)
 	else
 	{
 		/* inner page */
+		(void) IndexBufferGetMaxOffsetNumber(index, buffer);
 		vacuumRedirectAndPlaceholder(index, bds->info->heaprel, buffer);
 	}
 

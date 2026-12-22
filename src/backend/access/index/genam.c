@@ -21,6 +21,7 @@
 
 #include "access/genam.h"
 #include "access/heapam.h"
+#include "access/itup.h"
 #include "access/relscan.h"
 #include "access/tableam.h"
 #include "access/transam.h"
@@ -60,6 +61,34 @@
  *		worth cleaning up now.
  * ----------------------------------------------------------------
  */
+
+/* ----------------
+ *	IndexBufferGetMaxOffsetNumber -- PageGetMaxOffsetNumber(), checked
+ *
+ *	Index AMs size their per-page work arrays by MaxIndexTuplesPerPage and
+ *	fill them by walking a page's line pointer array, but the page header
+ *	checks do not bound the length of that array.  An AM calls this on each
+ *	page of index tuples that it reads, so that a corrupted page is reported
+ *	instead of making those loops write past their arrays.  Not for pages
+ *	that use pd_lower for something else, like metapages.
+ * ----------------
+ */
+OffsetNumber
+IndexBufferGetMaxOffsetNumber(Relation indexRelation, Buffer buf)
+{
+	OffsetNumber maxoff = PageGetMaxOffsetNumber(BufferGetPage(buf));
+
+	if (unlikely(maxoff > MaxIndexTuplesPerPage))
+		ereport(ERROR,
+				(errcode(ERRCODE_INDEX_CORRUPTED),
+				 errmsg("index \"%s\" contains corrupted page at block %u",
+						RelationGetRelationName(indexRelation),
+						BufferGetBlockNumber(buf)),
+				 errdetail("The page has %u line pointers, more than the maximum of %d.",
+						   maxoff, MaxIndexTuplesPerPage),
+				 errhint("Please REINDEX it.")));
+	return maxoff;
+}
 
 /* ----------------
  *	RelationGetIndexScan -- Create and fill an IndexScanDesc.
