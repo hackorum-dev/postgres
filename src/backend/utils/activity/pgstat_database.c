@@ -359,11 +359,14 @@ pgstat_update_dbstats(TimestampTz ts)
 
 		/*
 		 * pgLastSessionReportTime is initialized to MyStartTimestamp by
-		 * pgstat_report_connect().
+		 * pgstat_report_connect().  It is 0 if the backend exits before that.
 		 */
-		TimestampDifference(pgLastSessionReportTime, ts, &secs, &usecs);
-		pgLastSessionReportTime = ts;
-		dbentry->session_time += (PgStat_Counter) secs * 1000000 + usecs;
+		if (pgLastSessionReportTime != 0)
+		{
+			TimestampDifference(pgLastSessionReportTime, ts, &secs, &usecs);
+			pgLastSessionReportTime = ts;
+			dbentry->session_time += (PgStat_Counter) secs * 1000000 + usecs;
+		}
 		dbentry->active_time += pgStatActiveTime;
 		dbentry->idle_in_transaction_time += pgStatTransactionIdleTime;
 	}
