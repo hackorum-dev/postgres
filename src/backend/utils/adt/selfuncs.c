@@ -7296,11 +7296,29 @@ get_actual_variable_endpoint(Relation heapRel,
 								 SO_NONE);
 	Assert(index_scan->xs_want_itup);
 	index_scan->xs_visited_pages_limit = VISITED_PAGES_LIMIT;
+
+	/*
+	 * Nearly always, the first index tuple is all we need, so tell the index
+	 * AM not to bother with the rest of the leaf page.
+	 */
+	index_scan->xs_want_one = true;
 	index_rescan(index_scan, scankeys, 1, NULL, 0);
 
 	/* Fetch first/next tuple in specified direction */
-	while (table_index_getnext_slot(index_scan, indexscandir, slot))
+	for (;;)
 	{
+		if (!table_index_getnext_slot(index_scan, indexscandir, slot))
+		{
+			if (!index_scan->xs_ended_early)
+				break;
+
+			/* The first index tuple was no good, so read whole pages now */
+			index_scan->xs_ended_early = false;
+			index_scan->xs_want_one = false;
+			index_rescan(index_scan, scankeys, 1, NULL, 0);
+			continue;
+		}
+
 		/*
 		 * We do not yet support recheck here.
 		 */
