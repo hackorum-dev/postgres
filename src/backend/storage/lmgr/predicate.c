@@ -410,6 +410,7 @@ static SERIALIZABLEXACT *CreatePredXact(void);
 static void ReleasePredXact(SERIALIZABLEXACT *sxact);
 
 static bool RWConflictExists(const SERIALIZABLEXACT *reader, const SERIALIZABLEXACT *writer);
+static RWConflict AllocRWConflict(void);
 static void SetRWConflict(SERIALIZABLEXACT *reader, SERIALIZABLEXACT *writer);
 static void SetPossibleUnsafeConflict(SERIALIZABLEXACT *roXact, SERIALIZABLEXACT *activeXact);
 static void ReleaseRWConflict(RWConflict conflict);
@@ -556,11 +557,18 @@ CreatePredXact(void)
 {
 	SERIALIZABLEXACT *sxact;
 
-	if (dlist_is_empty(&PredXact->availableList))
+	if (!dlist_is_empty(&PredXact->availableList))
+		sxact = dlist_container(SERIALIZABLEXACT, xactLink,
+								dlist_pop_head_node(&PredXact->availableList));
+	else if (PredXact->nused < PredXact->nelements)
+	{
+		sxact = &PredXact->element[PredXact->nused++];
+		LWLockInitialize(&sxact->perXactPredicateListLock,
+						 LWTRANCHE_PER_XACT_PREDICATE_LIST);
+	}
+	else
 		return NULL;
 
-	sxact = dlist_container(SERIALIZABLEXACT, xactLink,
-							dlist_pop_head_node(&PredXact->availableList));
 	dlist_push_tail(&PredXact->activeList, &sxact->xactLink);
 	return sxact;
 }
@@ -612,6 +620,18 @@ RWConflictExists(const SERIALIZABLEXACT *reader, const SERIALIZABLEXACT *writer)
 	return false;
 }
 
+/* Get a free RWConflict, or NULL if there are none */
+static RWConflict
+AllocRWConflict(void)
+{
+	if (!dlist_is_empty(&RWConflictPool->availableList))
+		return dlist_container(RWConflictData, outLink,
+							   dlist_pop_head_node(&RWConflictPool->availableList));
+	if (RWConflictPool->nused < RWConflictPool->nelements)
+		return &RWConflictPool->element[RWConflictPool->nused++];
+	return NULL;
+}
+
 static void
 SetRWConflict(SERIALIZABLEXACT *reader, SERIALIZABLEXACT *writer)
 {
@@ -620,14 +640,12 @@ SetRWConflict(SERIALIZABLEXACT *reader, SERIALIZABLEXACT *writer)
 	Assert(reader != writer);
 	Assert(!RWConflictExists(reader, writer));
 
-	if (dlist_is_empty(&RWConflictPool->availableList))
+	conflict = AllocRWConflict();
+	if (conflict == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_OUT_OF_MEMORY),
 				 errmsg("not enough elements in RWConflictPool to record a read/write conflict"),
 				 errhint("You might need to run fewer transactions at a time or increase \"max_connections\".")));
-
-	conflict = dlist_head_element(RWConflictData, outLink, &RWConflictPool->availableList);
-	dlist_delete(&conflict->outLink);
 
 	conflict->sxactOut = reader;
 	conflict->sxactIn = writer;
@@ -645,14 +663,12 @@ SetPossibleUnsafeConflict(SERIALIZABLEXACT *roXact,
 	Assert(SxactIsReadOnly(roXact));
 	Assert(!SxactIsReadOnly(activeXact));
 
-	if (dlist_is_empty(&RWConflictPool->availableList))
+	conflict = AllocRWConflict();
+	if (conflict == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_OUT_OF_MEMORY),
 				 errmsg("not enough elements in RWConflictPool to record a potential read/write conflict"),
 				 errhint("You might need to run fewer transactions at a time or increase \"max_connections\".")));
-
-	conflict = dlist_head_element(RWConflictData, outLink, &RWConflictPool->availableList);
-	dlist_delete(&conflict->outLink);
 
 	conflict->sxactOut = activeXact;
 	conflict->sxactIn = roXact;
@@ -1224,13 +1240,9 @@ PredicateLockShmemInit(void *arg)
 	PredXact->HavePartialClearedThrough = 0;
 	PredXact->element
 		= (SERIALIZABLEXACT *) ((char *) PredXact + PredXactListDataSize);
-	/* Add all elements to available list, clean. */
-	for (int i = 0; i < max_serializable_xacts; i++)
-	{
-		LWLockInitialize(&PredXact->element[i].perXactPredicateListLock,
-						 LWTRANCHE_PER_XACT_PREDICATE_LIST);
-		dlist_push_tail(&PredXact->availableList, &PredXact->element[i].xactLink);
-	}
+	/* CreatePredXact() initializes the elements when they're first used */
+	PredXact->nused = 0;
+	PredXact->nelements = max_serializable_xacts;
 	PredXact->OldCommittedSxact = CreatePredXact();
 	SetInvalidVirtualTransactionId(PredXact->OldCommittedSxact->vxid);
 	PredXact->OldCommittedSxact->prepareSeqNo = 0;
@@ -1255,12 +1267,8 @@ PredicateLockShmemInit(void *arg)
 
 	max_rw_conflicts = max_serializable_xacts * 5;
 
-	/* Add all elements to available list, clean. */
-	for (int i = 0; i < max_rw_conflicts; i++)
-	{
-		dlist_push_tail(&RWConflictPool->availableList,
-						&RWConflictPool->element[i].outLink);
-	}
+	RWConflictPool->nused = 0;
+	RWConflictPool->nelements = max_rw_conflicts;
 
 	/* Initialize the list of finished serializable transactions */
 	dlist_init(FinishedSerializableTransactions);

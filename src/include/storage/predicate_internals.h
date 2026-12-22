@@ -143,7 +143,9 @@ typedef struct SERIALIZABLEXACT
 
 typedef struct PredXactListData
 {
-	dlist_head	availableList;
+	dlist_head	availableList;	/* recycled elements */
+	int64		nused;			/* element[nused] and up were never used */
+	int64		nelements;		/* size of element[] */
 	dlist_head	activeList;
 
 	/*
@@ -187,8 +189,9 @@ typedef struct PredXactListData *PredXactList;
  * for purposes of identifying safe snapshots for read-only transactions.
  *
  * When a RWConflictData is not in use to record either type of relationship
- * between a pair of transactions, it is kept on an "available" list.  The
- * outLink field is used for maintaining that list.
+ * between a pair of transactions, it is kept on an "available" list, unless
+ * it has never been used.  The outLink field is used for maintaining that
+ * list.
  */
 typedef struct RWConflictData
 {
@@ -205,7 +208,9 @@ typedef struct RWConflictData *RWConflict;
 
 typedef struct RWConflictPoolHeaderData
 {
-	dlist_head	availableList;
+	dlist_head	availableList;	/* recycled elements */
+	int64		nused;			/* element[nused] and up were never used */
+	int64		nelements;		/* size of element[] */
 	RWConflict	element;
 }			RWConflictPoolHeaderData;
 
