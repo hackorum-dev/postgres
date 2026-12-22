@@ -2082,7 +2082,7 @@ XLogRecPtrToBytePos(XLogRecPtr ptr)
  * Initialize XLOG buffers, writing out old buffers if they still contain
  * unwritten data, upto the page containing 'upto'. Or if 'opportunistic' is
  * true, initialize as many pages as we can without having to write out
- * unwritten data. Any new pages are initialized to zeros, with pages headers
+ * unwritten data, or using buffers that were never used before. Any new pages are initialized to zeros, with pages headers
  * initialized properly.
  */
 static void
@@ -2112,6 +2112,15 @@ AdvanceXLInsertBuffer(XLogRecPtr upto, TimeLineID tli, bool opportunistic)
 		 * already written out.
 		 */
 		OldPageRqstPtr = pg_atomic_read_u64(&XLogCtl->xlblocks[nextidx]);
+
+		/*
+		 * Don't pre-initialize buffers that have never been used.  Otherwise
+		 * the walwriter would make all of wal_buffers resident at its first
+		 * flush, even if the server then stays idle.
+		 */
+		if (opportunistic && !XLogRecPtrIsValid(OldPageRqstPtr))
+			break;
+
 		if (LogwrtResult.Write < OldPageRqstPtr)
 		{
 			/*
@@ -5637,7 +5646,12 @@ XLOGShmemInit(void *arg)
 	 */
 	allocptr = (char *) TYPEALIGN(XLOG_BLCKSZ, allocptr);
 	XLogCtl->pages = allocptr;
-	memset(XLogCtl->pages, 0, (Size) XLOG_BLCKSZ * XLOGbuffers);
+
+	/*
+	 * Don't touch the page buffers here, to avoid making them resident before
+	 * they're needed.  Each one is initialized in full before xlblocks says
+	 * that it contains a valid page.
+	 */
 
 	/*
 	 * Do basic initialization of XLogCtl shared data. (StartupXLOG will fill
