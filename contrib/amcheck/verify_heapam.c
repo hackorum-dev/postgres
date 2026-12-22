@@ -521,6 +521,22 @@ verify_heapam(PG_FUNCTION_ARGS)
 
 		/* Perform tuple checks */
 		maxoff = PageGetMaxOffsetNumber(ctx.page);
+
+		/*
+		 * Heap code assumes the line pointers fit its per-page work arrays.
+		 * Our own arrays are sized by MaxOffsetNumber, so check the items
+		 * anyway.
+		 */
+		if (maxoff > MaxHeapTuplesPerPage)
+		{
+			ctx.offnum = InvalidOffsetNumber;
+			ctx.attnum = -1;
+			report_corruption(&ctx,
+							  psprintf("number of line pointers %u exceeds maximum %u",
+									   (unsigned) maxoff,
+									   (unsigned) MaxHeapTuplesPerPage));
+		}
+
 		for (ctx.offnum = FirstOffsetNumber; ctx.offnum <= maxoff;
 			 ctx.offnum = OffsetNumberNext(ctx.offnum))
 		{
