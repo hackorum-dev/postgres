@@ -3326,6 +3326,7 @@ UniqueState
 UnlistenStmt
 UnresolvedTup
 UnresolvedTupData
+UnusedRange
 UpdateContext
 UpdateStmt
 UpgradeTask
