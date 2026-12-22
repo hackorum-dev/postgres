@@ -156,8 +156,18 @@ typedef struct
 {
 	slock_t		mutex;			/* spinlock for this freelist */
 	int64		nentries;		/* number of entries in associated buckets */
-	HASHELEMENT *freeList;		/* chain of free elements */
+	HASHELEMENT *freeList;		/* chain of previously-used free elements */
 } FreeListData;
+
+/*
+ * Range of allocated elements that have never been used, and so are not in any
+ * freelist yet.  It's empty if both pointers are equal.
+ */
+typedef struct
+{
+	char	   *next;
+	char	   *end;
+} UnusedRange;
 
 /*
  * Header structure for a hash table --- contains all changeable info
@@ -210,7 +220,18 @@ struct HASHHDR
 	uint64		collisions;
 	uint64		expansions;
 #endif
+
+	/*
+	 * Never-used elements for each entry of freeList[], protected by the same
+	 * mutexes.  To keep the many small local hash tables small, there's just
+	 * one of these if the table isn't shared.
+	 */
+	UnusedRange unused[FLEXIBLE_ARRAY_MEMBER];
 };
+
+#define HASHHDR_SIZE(shared) \
+	(offsetof(HASHHDR, unused) + \
+	 ((shared) ? NUM_FREELISTS : 1) * sizeof(UnusedRange))
 
 #define IS_PARTITIONED(hctl)  ((hctl)->num_partitions != 0)
 
@@ -272,6 +293,7 @@ static HASHSEGMENT seg_alloc(HTAB *hashp);
 static bool element_alloc(HTAB *hashp, int nelem, int freelist_idx);
 static bool dir_realloc(HTAB *hashp);
 static bool expand_table(HTAB *hashp);
+static HASHELEMENT *freelist_pop(HTAB *hashp, int freelist_idx);
 static HASHBUCKET get_hash_entry(HTAB *hashp, int freelist_idx);
 static void hdefault(HTAB *hashp);
 static int	choose_nelem_alloc(Size entrysize);
@@ -490,6 +512,9 @@ hash_create(const char *tabname, int64 nelem, const HASHCTL *info, int flags)
 
 	if (flags & HASH_SHARED_MEM)
 	{
+		/* element_alloc() relies on shared tables not growing */
+		Assert(flags & HASH_FIXED_SIZE);
+
 		hashp->hcxt = NULL;
 		hashp->isshared = true;
 
@@ -525,7 +550,8 @@ hash_create(const char *tabname, int64 nelem, const HASHCTL *info, int flags)
 	 * that this is the first allocation made with the alloc function.  That's
 	 * a little ugly, but works for now.
 	 */
-	hashp->hctl = (HASHHDR *) hashp->alloc(sizeof(HASHHDR), hashp->alloc_arg);
+	hashp->hctl = (HASHHDR *) hashp->alloc(HASHHDR_SIZE(hashp->isshared),
+										   hashp->alloc_arg);
 	if (!hashp->hctl)
 		ereport(ERROR,
 				(errcode(ERRCODE_OUT_OF_MEMORY),
@@ -626,7 +652,7 @@ hdefault(HTAB *hashp)
 {
 	HASHHDR    *hctl = hashp->hctl;
 
-	MemSet(hctl, 0, sizeof(HASHHDR));
+	MemSet(hctl, 0, HASHHDR_SIZE(hashp->isshared));
 
 	hctl->num_partitions = 0;	/* not partitioned */
 
@@ -773,7 +799,7 @@ hash_estimate_size(int64 num_entries, Size entrysize)
 	nDirEntries = Max(DEF_DIRSIZE, nSegments);
 
 	/* fixed control info */
-	size = MAXALIGN(sizeof(HASHHDR));	/* but not HTAB, per above */
+	size = MAXALIGN(HASHHDR_SIZE(true));	/* but not HTAB, per above */
 	/* directory */
 	size = add_size(size, mul_size(nDirEntries, sizeof(HASHSEGMENT)));
 	/* segments */
@@ -1167,6 +1193,33 @@ hash_update_hash_key(HTAB *hashp,
 }
 
 /*
+ * Take a free element from the given freelist, or return NULL if it has none.
+ *
+ * Recycled elements are preferred, so that never-used memory stays untouched
+ * for as long as possible.  Caller must hold the freelist's mutex if the table
+ * is partitioned; for that reason we don't access a never-used element here,
+ * since that is likely to cause a page fault.
+ */
+static HASHELEMENT *
+freelist_pop(HTAB *hashp, int freelist_idx)
+{
+	HASHHDR    *hctl = hashp->hctl;
+	FreeListData *fl = &hctl->freeList[freelist_idx];
+	UnusedRange *range = &hctl->unused[freelist_idx];
+	HASHELEMENT *element = fl->freeList;
+
+	if (element != NULL)
+		fl->freeList = element->link;
+	else if (range->next != range->end)
+	{
+		element = (HASHELEMENT *) range->next;
+		range->next += MAXALIGN(sizeof(HASHELEMENT)) + MAXALIGN(hctl->entrysize);
+	}
+
+	return element;
+}
+
+/*
  * Allocate a new hashtable entry if possible; return NULL if out of memory.
  * (Or, if the underlying space allocator throws error for out-of-memory,
  * we won't return at all.)
@@ -1184,7 +1237,7 @@ get_hash_entry(HTAB *hashp, int freelist_idx)
 			SpinLockAcquire(&hctl->freeList[freelist_idx].mutex);
 
 		/* try to get an entry from the freelist */
-		newElement = hctl->freeList[freelist_idx].freeList;
+		newElement = freelist_pop(hashp, freelist_idx);
 
 		if (newElement != NULL)
 			break;
@@ -1220,11 +1273,10 @@ get_hash_entry(HTAB *hashp, int freelist_idx)
 					break;		/* examined all freelists, fail */
 
 				SpinLockAcquire(&(hctl->freeList[borrow_from_idx].mutex));
-				newElement = hctl->freeList[borrow_from_idx].freeList;
+				newElement = freelist_pop(hashp, borrow_from_idx);
 
 				if (newElement != NULL)
 				{
-					hctl->freeList[borrow_from_idx].freeList = newElement->link;
 					SpinLockRelease(&(hctl->freeList[borrow_from_idx].mutex));
 
 					/* careful: count the new element in its proper freelist */
@@ -1243,8 +1295,7 @@ get_hash_entry(HTAB *hashp, int freelist_idx)
 		}
 	}
 
-	/* remove entry from freelist, bump nentries */
-	hctl->freeList[freelist_idx].freeList = newElement->link;
+	/* entry has been removed from freelist, bump nentries */
 	hctl->freeList[freelist_idx].nentries++;
 
 	if (IS_PARTITIONED(hctl))
@@ -1584,13 +1635,25 @@ seg_alloc(HTAB *hashp)
 	if (!segp)
 		return NULL;
 
-	MemSet(segp, 0, sizeof(HASHBUCKET) * HASH_SEGSIZE);
+	/*
+	 * Shared hash tables are only built in newly created shared memory, which
+	 * the OS guarantees to be zeroed (also after a crash restart, since that
+	 * creates a new segment).  Don't make the pages resident needlessly.
+	 */
+	if (hashp->isshared)
+		Assert(pg_memory_is_all_zeros(segp, sizeof(HASHBUCKET) * HASH_SEGSIZE));
+	else
+		MemSet(segp, 0, sizeof(HASHBUCKET) * HASH_SEGSIZE);
 
 	return segp;
 }
 
 /*
- * allocate some new elements and link them into the indicated free list
+ * allocate some new elements and hand them to the indicated free list
+ *
+ * The elements are not initialized or linked together here; freelist_pop()
+ * carves them off one at a time.  That way, the memory of a shared hash table
+ * that is sized for the worst case isn't touched until it's needed.
  */
 static bool
 element_alloc(HTAB *hashp, int nelem, int freelist_idx)
@@ -1599,10 +1662,7 @@ element_alloc(HTAB *hashp, int nelem, int freelist_idx)
 	Size		elementSize;
 	Size		requestSize;
 	char	   *allocedBlock;
-	HASHELEMENT *firstElement;
-	HASHELEMENT *tmpElement;
-	HASHELEMENT *prevElement;
-	int			i;
+	char	   *firstElement;
 
 	if (hctl->isfixed)
 		return false;
@@ -1631,36 +1691,24 @@ element_alloc(HTAB *hashp, int nelem, int freelist_idx)
 	 */
 #ifdef USE_VALGRIND
 	if (hashp->isshared)
-		firstElement = (HASHELEMENT *) allocedBlock;
+		firstElement = allocedBlock;
 	else
 	{
 		slist_push_head(&hashp->element_blocks, (slist_node *) allocedBlock);
-		firstElement = (HASHELEMENT *) (allocedBlock + MAXALIGN(sizeof(slist_node)));
+		firstElement = allocedBlock + MAXALIGN(sizeof(slist_node));
 	}
 #else
-	firstElement = (HASHELEMENT *) allocedBlock;
+	firstElement = allocedBlock;
 #endif
 
-	/* prepare to link all the new entries into the freelist */
-	prevElement = NULL;
-	tmpElement = firstElement;
-	for (i = 0; i < nelem; i++)
-	{
-		tmpElement->link = prevElement;
-		prevElement = tmpElement;
-		tmpElement = (HASHELEMENT *) (((char *) tmpElement) + elementSize);
-	}
-
-	/* if partitioned, must lock to touch freeList */
-	if (IS_PARTITIONED(hctl))
-		SpinLockAcquire(&hctl->freeList[freelist_idx].mutex);
-
-	/* freelist could be nonempty if two backends did this concurrently */
-	firstElement->link = hctl->freeList[freelist_idx].freeList;
-	hctl->freeList[freelist_idx].freeList = prevElement;
-
-	if (IS_PARTITIONED(hctl))
-		SpinLockRelease(&hctl->freeList[freelist_idx].mutex);
+	/*
+	 * No locking needed: shared hash tables get here only while being
+	 * created, because they are always fixed-size after that.  We're only
+	 * called when the previous batch of elements has been used up.
+	 */
+	Assert(hctl->unused[freelist_idx].next == hctl->unused[freelist_idx].end);
+	hctl->unused[freelist_idx].next = firstElement;
+	hctl->unused[freelist_idx].end = firstElement + nelem * elementSize;
 
 	return true;
 }
