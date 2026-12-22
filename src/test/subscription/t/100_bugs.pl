@@ -447,6 +447,51 @@ foreach my $table ('tab_swap_a', 'tab_swap_b')
 $node_subscriber->safe_psql('postgres', "DROP SUBSCRIPTION sub_swap");
 $node_publisher->safe_psql('postgres', "DROP PUBLICATION pub_swap");
 
+# The bug was that renaming a schema on the subscriber did not invalidate the
+# apply worker's relation map, so the worker kept applying changes to the old
+# table.
+foreach my $node ($node_publisher, $node_subscriber)
+{
+	$node->safe_psql(
+		'postgres', qq(
+		CREATE SCHEMA sch_swap_a;
+		CREATE SCHEMA sch_swap_b;
+		CREATE TABLE sch_swap_a.tab (v text);
+		CREATE TABLE sch_swap_b.tab (v text);
+	));
+}
+$node_publisher->safe_psql('postgres',
+	"CREATE PUBLICATION pub_swap FOR TABLE sch_swap_a.tab, sch_swap_b.tab");
+$node_subscriber->safe_psql('postgres',
+	"CREATE SUBSCRIPTION sub_swap CONNECTION '$publisher_connstr' PUBLICATION pub_swap"
+);
+$node_subscriber->wait_for_subscription_sync($node_publisher, 'sub_swap');
+
+# Make the apply worker cache the table.
+$node_publisher->safe_psql('postgres',
+	"INSERT INTO sch_swap_a.tab VALUES ('init')");
+$node_publisher->wait_for_catchup('sub_swap');
+
+# Swap the names of the two schemas, on the subscriber only.
+$node_subscriber->safe_psql(
+	'postgres', qq(
+	BEGIN;
+	ALTER SCHEMA sch_swap_a RENAME TO sch_swap_tmp;
+	ALTER SCHEMA sch_swap_b RENAME TO sch_swap_a;
+	ALTER SCHEMA sch_swap_tmp RENAME TO sch_swap_b;
+	COMMIT;
+));
+$node_publisher->safe_psql('postgres',
+	"INSERT INTO sch_swap_a.tab VALUES ('swapped')");
+$node_publisher->wait_for_catchup('sub_swap');
+
+is( $node_subscriber->safe_psql('postgres', "SELECT v FROM sch_swap_a.tab"),
+	'swapped',
+	'change is applied to the right table after swapping schema names');
+
+$node_subscriber->safe_psql('postgres', "DROP SUBSCRIPTION sub_swap");
+$node_publisher->safe_psql('postgres', "DROP PUBLICATION pub_swap");
+
 $node_publisher->stop('fast');
 $node_subscriber->stop('fast');
 
