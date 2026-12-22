@@ -14,8 +14,10 @@ my $depfile;
 our @languages = qw(
   arabic
   armenian
+  azerbaijani
   basque
   catalan
+  czech
   danish
   dutch
   english
@@ -33,15 +35,18 @@ our @languages = qw(
   lithuanian
   nepali
   norwegian
+  persian
   polish
   portuguese
   romanian
   russian
   serbian
+  sesotho
   spanish
   swedish
   tamil
   turkish
+  ukrainian
   yiddish
 );
 
