@@ -325,6 +325,15 @@ typedef struct IndexScanDescData
 	bool		MVCCScan;
 
 	/*
+	 * xs_want_one is a hint that the index AM may end the scan after the
+	 * first index tuple that satisfies the scan keys.  If it does so, it sets
+	 * xs_ended_early, and the caller must do a rescan without the hint if it
+	 * needs more.
+	 */
+	bool		xs_want_one;
+	bool		xs_ended_early;
+
+	/*
 	 * Instrumentation counters maintained during amgetbatch, amgetbitmap, and
 	 * amgettuple scans (unless field remains NULL)
 	 */
