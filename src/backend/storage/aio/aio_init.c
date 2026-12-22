@@ -173,13 +173,61 @@ AioShmemRequest(void *arg)
 }
 
 /*
+ * Initialize the AIO state of one PGPROC slot, when it is used for the first
+ * time.
+ *
+ * Doing this lazily avoids making the handles of all possible backends
+ * resident at startup.  No locking is needed, because the calling process owns
+ * the slot, and others only look at handles that aren't idle.  (New shared
+ * memory is zeroed, and zero means PGAIO_HS_IDLE.)
+ *
+ * Handles outlive the backend that used them and their generation must never
+ * go backwards, so this must happen only once in the lifetime of the shared
+ * memory segment.  A nonzero generation tells that it has happened already.
+ */
+static void
+AioInitProcSlot(uint32 procno)
+{
+	PgAioBackend *bs = &pgaio_ctl->backend_state[procno];
+	uint32		iovec_off;
+
+	bs->io_handle_off = procno * io_max_concurrency;
+	if (pgaio_ctl->io_handles[bs->io_handle_off].generation != 0)
+		return;
+
+	iovec_off = bs->io_handle_off * io_max_combine_limit;
+
+	dclist_init(&bs->idle_ios);
+	memset(bs->staged_ios, 0, sizeof(PgAioHandle *) * PGAIO_SUBMIT_BATCH_SIZE);
+	dclist_init(&bs->in_flight_ios);
+
+	for (int i = 0; i < io_max_concurrency; i++)
+	{
+		PgAioHandle *ioh = &pgaio_ctl->io_handles[bs->io_handle_off + i];
+
+		ioh->generation = 1;
+		ioh->owner_procno = procno;
+		ioh->iovec_off = iovec_off;
+		ioh->handle_data_len = 0;
+		ioh->report_return = NULL;
+		ioh->resowner = NULL;
+		ioh->num_callbacks = 0;
+		ioh->distilled_result.status = PGAIO_RS_UNKNOWN;
+		ioh->flags = 0;
+
+		ConditionVariableInit(&ioh->cv);
+
+		dclist_push_tail(&bs->idle_ios, &ioh->node);
+		iovec_off += io_max_combine_limit;
+	}
+}
+
+/*
  * Initialize AIO shared memory during postmaster startup.
  */
 static void
 AioShmemInit(void *arg)
 {
-	uint32		io_handle_off = 0;
-	uint32		iovec_off = 0;
 	uint32		per_backend_iovecs = io_max_concurrency * io_max_combine_limit;
 
 	pgaio_ctl->io_handle_count = AioProcs() * io_max_concurrency;
@@ -190,38 +238,7 @@ AioShmemInit(void *arg)
 	pgaio_ctl->iovecs = AioHandleIOVShmemPtr;
 	pgaio_ctl->handle_data = AioHandleDataShmemPtr;
 
-	for (uint32 procno = 0; procno < AioProcs(); procno++)
-	{
-		PgAioBackend *bs = &pgaio_ctl->backend_state[procno];
-
-		bs->io_handle_off = io_handle_off;
-		io_handle_off += io_max_concurrency;
-
-		dclist_init(&bs->idle_ios);
-		memset(bs->staged_ios, 0, sizeof(PgAioHandle *) * PGAIO_SUBMIT_BATCH_SIZE);
-		dclist_init(&bs->in_flight_ios);
-
-		/* initialize per-backend IOs */
-		for (int i = 0; i < io_max_concurrency; i++)
-		{
-			PgAioHandle *ioh = &pgaio_ctl->io_handles[bs->io_handle_off + i];
-
-			ioh->generation = 1;
-			ioh->owner_procno = procno;
-			ioh->iovec_off = iovec_off;
-			ioh->handle_data_len = 0;
-			ioh->report_return = NULL;
-			ioh->resowner = NULL;
-			ioh->num_callbacks = 0;
-			ioh->distilled_result.status = PGAIO_RS_UNKNOWN;
-			ioh->flags = 0;
-
-			ConditionVariableInit(&ioh->cv);
-
-			dclist_push_tail(&bs->idle_ios, &ioh->node);
-			iovec_off += io_max_combine_limit;
-		}
-	}
+	/* per-backend state is initialized by pgaio_init_backend() */
 
 	if (pgaio_method_ops->shmem_callbacks.init_fn)
 		pgaio_method_ops->shmem_callbacks.init_fn(pgaio_method_ops->shmem_callbacks.opaque_arg);
@@ -246,6 +263,7 @@ pgaio_init_backend(void)
 	if (MyProc == NULL || MyProcNumber >= AioProcs())
 		elog(ERROR, "aio requires a normal PGPROC");
 
+	AioInitProcSlot(MyProcNumber);
 	pgaio_my_backend = &pgaio_ctl->backend_state[MyProcNumber];
 
 	if (pgaio_method_ops->init_backend)
