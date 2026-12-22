@@ -374,6 +374,79 @@ is( $result, qq(1
 $node_subscriber->safe_psql('postgres', "DROP SUBSCRIPTION tap_sub_sch");
 $node_publisher->safe_psql('postgres', "DROP PUBLICATION tap_pub_sch");
 
+# The bug was that invalidating a relation on the subscriber marked only the
+# first matching entry of the apply worker's relation map as invalid.  After
+# tables are renamed, two entries can refer to the same local relation, so the
+# worker could keep applying changes to the wrong table.
+foreach my $node ($node_publisher, $node_subscriber)
+{
+	$node->safe_psql(
+		'postgres', qq(
+		CREATE TABLE tab_swap_a (v text);
+		CREATE TABLE tab_swap_b (v text);
+	));
+}
+$node_publisher->safe_psql('postgres',
+	"CREATE PUBLICATION pub_swap FOR TABLE tab_swap_a, tab_swap_b");
+$node_subscriber->safe_psql('postgres',
+	"CREATE SUBSCRIPTION sub_swap CONNECTION '$publisher_connstr' PUBLICATION pub_swap"
+);
+$node_subscriber->wait_for_subscription_sync($node_publisher, 'sub_swap');
+
+# Swap the names of the two tables, on the subscriber only.
+my $swap_tables = qq(
+	BEGIN;
+	ALTER TABLE tab_swap_a RENAME TO tab_swap_tmp;
+	ALTER TABLE tab_swap_b RENAME TO tab_swap_a;
+	ALTER TABLE tab_swap_tmp RENAME TO tab_swap_b;
+	COMMIT;
+);
+
+# After the first swap, a change for only one table makes its entry valid
+# again, while the entry of the other table is still invalid and has the same
+# local OID.  Swapping back must then invalidate the valid entry.  Which of the
+# two entries is found first depends on the hash values of the remote OIDs, so
+# change each table in turn.  Using the same tables in both rounds, one of the
+# rounds is sure to find the invalid entry first, whatever the OIDs are.
+foreach my $table ('tab_swap_a', 'tab_swap_b')
+{
+	# Restart the apply worker to start with an empty relation map.
+	$node_subscriber->safe_psql('postgres',
+		"ALTER SUBSCRIPTION sub_swap DISABLE");
+	$node_subscriber->poll_query_until('postgres',
+		"SELECT count(*) = 0 FROM pg_stat_activity WHERE backend_type = 'logical replication apply worker'"
+	) or die "timed out waiting for the apply worker to stop";
+	$node_subscriber->safe_psql('postgres',
+		"ALTER SUBSCRIPTION sub_swap ENABLE");
+
+	# Make the apply worker cache both tables.
+	$node_publisher->safe_psql(
+		'postgres', qq(
+		INSERT INTO tab_swap_a VALUES ('init');
+		INSERT INTO tab_swap_b VALUES ('init');
+	));
+	$node_publisher->wait_for_catchup('sub_swap');
+
+	$node_subscriber->safe_psql('postgres', $swap_tables);
+	$node_publisher->safe_psql('postgres',
+		"INSERT INTO $table VALUES ('swapped')");
+	$node_publisher->wait_for_catchup('sub_swap');
+
+	$node_subscriber->safe_psql('postgres', $swap_tables);
+	$node_publisher->safe_psql('postgres',
+		"INSERT INTO $table VALUES ('final $table')");
+	$node_publisher->wait_for_catchup('sub_swap');
+
+	is( $node_subscriber->safe_psql(
+			'postgres',
+			"SELECT count(*) FROM $table WHERE v = 'final $table'"),
+		'1',
+		"change is applied to $table after swapping table names twice");
+}
+
+$node_subscriber->safe_psql('postgres', "DROP SUBSCRIPTION sub_swap");
+$node_publisher->safe_psql('postgres', "DROP PUBLICATION pub_swap");
+
 $node_publisher->stop('fast');
 $node_subscriber->stop('fast');
 
