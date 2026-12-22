@@ -386,7 +386,7 @@ command_fails_like(
 
 open $inputfile, '>', "$tempdir/inputfile.txt"
   or die "unable to open filterfile for writing";
-print $inputfile, "include foreign_data dummyserver\n";
+print $inputfile "include foreign_data dummyserver\n";
 close $inputfile;
 
 command_ok(
