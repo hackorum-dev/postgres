@@ -6687,9 +6687,13 @@ StartupXLOG(void)
 		 * that a restart after a failure here resumes archive recovery.  This
 		 * must come after XLogInitNewTimeline(), which uses the same temporary
 		 * file name.
+		 *
+		 * The parent is the last replayed timeline, which can be an ancestor
+		 * of the target.
 		 */
-		prepareTimeLineHistory(newTLI, recoveryTargetTLI,
-							   EndOfLog, endOfRecoveryInfo->recoveryStopReason);
+		prepareTimeLineHistory(newTLI, endOfRecoveryInfo->lastRecTLI,
+							   recoveryTargetTLI, EndOfLog,
+							   endOfRecoveryInfo->recoveryStopReason);
 
 		/*
 		 * Remove the signal files out of the way, so that we don't
