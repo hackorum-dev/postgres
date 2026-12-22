@@ -423,8 +423,7 @@ pgstat_tracks_io_object(BackendType bktype, IOObject io_object,
 	 * IOOBJECT_TEMP_RELATION for BackendType B_BG_WORKER.
 	 */
 	no_temp_rel = bktype == B_AUTOVAC_LAUNCHER || bktype == B_BG_WRITER ||
-		bktype == B_CHECKPOINTER || bktype == B_AUTOVAC_WORKER ||
-		bktype == B_STARTUP ||
+		bktype == B_CHECKPOINTER || bktype == B_STARTUP ||
 		bktype == B_WAL_SUMMARIZER || bktype == B_WAL_WRITER ||
 		bktype == B_WAL_RECEIVER;
 
