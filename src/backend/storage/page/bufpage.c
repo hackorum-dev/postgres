@@ -729,13 +729,15 @@ PageRepairFragmentation(Page page)
 	 * because we are about to reshuffle data in (what is usually) a shared
 	 * disk buffer.  If we aren't careful then corrupted pointers, lengths,
 	 * etc could cause us to clobber adjacent disk buffers, spreading the data
-	 * loss further.  So, check everything.
+	 * loss further.  So, check everything.  That includes the length of the
+	 * line pointer array, which must fit in itemidbase.
 	 */
 	if (pd_lower < SizeOfPageHeaderData ||
 		pd_lower > pd_upper ||
 		pd_upper > pd_special ||
 		pd_special > BLCKSZ ||
-		pd_special != MAXALIGN(pd_special))
+		pd_special != MAXALIGN(pd_special) ||
+		PageGetMaxOffsetNumber(page) > MaxHeapTuplesPerPage)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATA_CORRUPTED),
 				 errmsg("corrupted page pointers: lower = %u, upper = %u, special = %u",
@@ -763,13 +765,20 @@ PageRepairFragmentation(Page page)
 				else
 					presorted = false;
 
+				itemidptr->alignedlen = MAXALIGN(ItemIdGetLength(lp));
+
+				/*
+				 * The item must lie within the page, as compactify_tuples()
+				 * copies alignedlen bytes from itemoff.
+				 */
 				if (unlikely(itemidptr->itemoff < (int) pd_upper ||
-							 itemidptr->itemoff >= (int) pd_special))
+							 itemidptr->itemoff + itemidptr->alignedlen >
+							 (int) pd_special))
 					ereport(ERROR,
 							(errcode(ERRCODE_DATA_CORRUPTED),
-							 errmsg("corrupted line pointer: %u",
-									itemidptr->itemoff)));
-				itemidptr->alignedlen = MAXALIGN(ItemIdGetLength(lp));
+							 errmsg("corrupted line pointer: offset = %u, size = %zu",
+									itemidptr->itemoff,
+									(Size) ItemIdGetLength(lp))));
 				totallen += itemidptr->alignedlen;
 				itemidptr++;
 			}
@@ -1207,13 +1216,15 @@ PageIndexMultiDelete(Page page, OffsetNumber *itemnos, int nitems)
 	}
 
 	/*
-	 * As with PageRepairFragmentation, paranoia seems justified.
+	 * As with PageRepairFragmentation, paranoia seems justified.  The line
+	 * pointers we keep must fit in itemidbase and newitemids.
 	 */
 	if (pd_lower < SizeOfPageHeaderData ||
 		pd_lower > pd_upper ||
 		pd_upper > pd_special ||
 		pd_special > BLCKSZ ||
-		pd_special != MAXALIGN(pd_special))
+		pd_special != MAXALIGN(pd_special) ||
+		PageGetMaxOffsetNumber(page) > MaxIndexTuplesPerPage)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATA_CORRUPTED),
 				 errmsg("corrupted page pointers: lower = %u, upper = %u, special = %u",
