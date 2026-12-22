@@ -20929,6 +20929,7 @@ read_dump_filters(const char *filename, DumpOptions *dopt)
 
 				case FILTER_OBJECT_TYPE_EXTENSION:
 					simple_string_list_append(&extension_include_patterns, objname);
+					dopt->include_everything = false;
 					break;
 				case FILTER_OBJECT_TYPE_FOREIGN_DATA:
 					simple_string_list_append(&foreign_servers_include_patterns, objname);
