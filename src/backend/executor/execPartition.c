@@ -522,6 +522,20 @@ ExecInitPartitionInfo(ModifyTableState *mtstate, EState *estate,
 
 	partrel = table_open(partOid, RowExclusiveLock);
 
+	/*
+	 * The planner rejects foreign MERGE targets, but a foreign partition
+	 * pruned at plan time can still receive a routed INSERT or the new
+	 * row of a cross-partition UPDATE.  Reject it before checking the
+	 * partition as an INSERT target below.
+	 */
+	if (mtstate->operation == CMD_MERGE &&
+		partrel->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot execute MERGE on relation \"%s\"",
+						RelationGetRelationName(partrel)),
+				 errdetail_relkind_not_supported(partrel->rd_rel->relkind)));
+
 	leaf_part_rri = makeNode(ResultRelInfo);
 	InitResultRelInfo(leaf_part_rri,
 					  partrel,
