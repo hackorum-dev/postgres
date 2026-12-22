@@ -156,4 +156,23 @@ CREATE TEMP TABLE char_table_1 AS
 ANALYZE char_table_1;
 EXPLAIN (COSTS OFF) SELECT * FROM char_table_1 WHERE c < 'Q';
 
+-- Verify that the actual endpoints are found by looking at the index, even if
+-- there are dead entries beyond them.  The histogram has only the bounds 1 and
+-- 200, so without looking at the index, the estimates would be much lower.
+CREATE TEMP TABLE endpoint_test (x int) WITH (autovacuum_enabled = off);
+INSERT INTO endpoint_test SELECT generate_series(1, 200);
+CREATE INDEX ON endpoint_test (x);
+ALTER TABLE endpoint_test ALTER COLUMN x SET STATISTICS 1;
+ANALYZE endpoint_test;
+INSERT INTO endpoint_test VALUES (-1000), (1200);
+BEGIN;
+INSERT INTO endpoint_test VALUES (-10000), (10000);
+ROLLBACK;
+SELECT explain_mask_costs($$
+SELECT * FROM endpoint_test WHERE x < -400;$$,
+false, true, false, true);
+SELECT explain_mask_costs($$
+SELECT * FROM endpoint_test WHERE x > 600;$$,
+false, true, false, true);
+
 DROP FUNCTION explain_mask_costs(text, bool, bool, bool, bool);
