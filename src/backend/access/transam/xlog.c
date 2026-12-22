@@ -6683,6 +6683,15 @@ StartupXLOG(void)
 		XLogInitNewTimeline(EndOfLogTLI, EndOfLog, newTLI);
 
 		/*
+		 * Build the timeline history file before removing the signal files, so
+		 * that a restart after a failure here resumes archive recovery.  This
+		 * must come after XLogInitNewTimeline(), which uses the same temporary
+		 * file name.
+		 */
+		prepareTimeLineHistory(newTLI, recoveryTargetTLI,
+							   EndOfLog, endOfRecoveryInfo->recoveryStopReason);
+
+		/*
 		 * Remove the signal files out of the way, so that we don't
 		 * accidentally re-enter archive recovery mode in a subsequent crash.
 		 */
@@ -6693,7 +6702,7 @@ StartupXLOG(void)
 			durable_unlink(RECOVERY_SIGNAL_FILE, FATAL);
 
 		/*
-		 * Write the timeline history file, and have it archived. After this
+		 * Install the timeline history file, and have it archived. After this
 		 * point (or rather, as soon as the file is archived), the timeline
 		 * will appear as "taken" in the WAL archive and to any standby
 		 * servers.  If we crash before actually switching to the new
@@ -6702,8 +6711,7 @@ StartupXLOG(void)
 		 * To minimize the window for that, try to do as little as possible
 		 * between here and writing the end-of-recovery record.
 		 */
-		writeTimeLineHistory(newTLI, recoveryTargetTLI,
-							 EndOfLog, endOfRecoveryInfo->recoveryStopReason);
+		installTimeLineHistory(newTLI);
 
 		ereport(LOG,
 				(errmsg("archive recovery complete")));
