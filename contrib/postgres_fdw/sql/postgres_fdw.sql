@@ -3042,6 +3042,16 @@ select tableoid::regclass, * FROM utrtest;
 select tableoid::regclass, * FROM remp;
 select tableoid::regclass, * FROM locp;
 
+-- The planner prunes remp, but MERGE must still reject routing a row
+-- to it, either by inserting a new row or by moving an existing one.
+merge into utrtest t using (values ('xyz')) s(b)
+  on t.a = 2 and t.b = s.b
+  when not matched then insert (a, b) values (1, s.b)
+  returning t.a, t.b;
+merge into utrtest t using (values ('qux')) s(b)
+  on t.a = 2 and t.b = s.b
+  when matched then update set a = 1;
+
 -- It's not allowed to move a row from a partition that is foreign to another
 update utrtest set a = 2 where b = 'foo' returning *;
 
