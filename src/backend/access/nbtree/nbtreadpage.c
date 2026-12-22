@@ -143,6 +143,7 @@ _bt_readpage(IndexScanDesc scan, IndexScanBatch newbatch, ScanDirection dir,
 	OffsetNumber maxoff;
 	BTReadPageState pstate;
 	bool		arrayKeys,
+				want_one,
 				ignore_killed_tuples = scan->ignore_killed_tuples;
 	int			itemIndex,
 				tupleOffset = 0,
@@ -164,6 +165,7 @@ _bt_readpage(IndexScanDesc scan, IndexScanBatch newbatch, ScanDirection dir,
 	/* initialize local variables */
 	indnatts = IndexRelationGetNumberOfAttributes(rel);
 	arrayKeys = so->numArrayKeys != 0;
+	want_one = scan->xs_want_one && !arrayKeys;
 	minoff = P_FIRSTDATAKEY(opaque);
 	maxoff = PageGetMaxOffsetNumber(page);
 
@@ -301,8 +303,15 @@ _bt_readpage(IndexScanDesc scan, IndexScanBatch newbatch, ScanDirection dir,
 						itemIndex++;
 					}
 				}
+
+				/* There may be more matches, but caller only wants one */
+				if (unlikely(want_one))
+				{
+					scan->xs_ended_early = true;
+					pstate.continuescan = false;
+				}
 			}
-			/* When !continuescan, there can't be any more matches, so stop */
+			/* When !continuescan, we don't need any more matches, so stop */
 			if (!pstate.continuescan)
 				break;
 
@@ -486,8 +495,15 @@ _bt_readpage(IndexScanDesc scan, IndexScanBatch newbatch, ScanDirection dir,
 											baseOffset);
 					}
 				}
+
+				/* There may be more matches, but caller only wants one */
+				if (unlikely(want_one))
+				{
+					scan->xs_ended_early = true;
+					pstate.continuescan = false;
+				}
 			}
-			/* When !continuescan, there can't be any more matches, so stop */
+			/* When !continuescan, we don't need any more matches, so stop */
 			if (!pstate.continuescan)
 				break;
 
