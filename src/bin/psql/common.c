@@ -1553,8 +1553,11 @@ DescribeQuery(const char *query, double *elapsed_msec)
 			termPQExpBuffer(&buf);
 		}
 		else
+		{
 			fprintf(pset.queryFout,
 					_("The command has no result, or the result has no columns.\n"));
+			fflush(pset.queryFout);
+		}
 	}
 
 	SetResultVariables(result, OK);
