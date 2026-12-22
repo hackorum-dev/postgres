@@ -84,12 +84,17 @@ typedef struct
 
 	XLogRecData bkp_rdatas[2];	/* temporary rdatas used to hold references to
 								 * backup block data in XLogRecordAssemble() */
-
-	/* buffer to store a compressed version of backup block image */
-	char		compressed_page[COMPRESS_BUFSIZE];
 } registered_buffer;
 
 static registered_buffer *registered_buffers;
+
+/*
+ * Buffers to store compressed versions of backup block images, one for each
+ * entry of registered_buffers.  They're separate so that initializing
+ * registered_buffers doesn't touch them, since they're only needed if
+ * wal_compression is enabled.
+ */
+static char (*compressed_pages)[COMPRESS_BUFSIZE];
 static int	max_registered_buffers; /* allocated size */
 static int	max_registered_block_id = 0;	/* highest block_id + 1 currently
 											 * registered */
@@ -205,6 +210,14 @@ XLogEnsureRecordSpace(int max_block_id, int ndatas)
 
 	if (nbuffers > max_registered_buffers)
 	{
+		void	   *new_pages;
+
+		/* old contents are not needed, so don't repalloc */
+		new_pages = MemoryContextAlloc(xloginsert_cxt,
+									   sizeof(*compressed_pages) * nbuffers);
+		pfree(compressed_pages);
+		compressed_pages = new_pages;
+
 		registered_buffers = repalloc_array(registered_buffers, registered_buffer, nbuffers);
 
 		/*
@@ -770,7 +783,7 @@ XLogRecordAssemble(RmgrId rmid, uint8 info,
 				is_compressed =
 					XLogCompressBackupBlock(page, bimg.hole_offset,
 											cbimg.hole_length,
-											regbuf->compressed_page,
+											compressed_pages[block_id],
 											&compressed_len);
 			}
 
@@ -834,7 +847,7 @@ XLogRecordAssemble(RmgrId rmid, uint8 info,
 						/* no default case, so that compiler will warn */
 				}
 
-				rdt_datas_last->data = regbuf->compressed_page;
+				rdt_datas_last->data = compressed_pages[block_id];
 				rdt_datas_last->len = compressed_len;
 			}
 			else
@@ -1444,6 +1457,9 @@ InitXLogInsert(void)
 								   sizeof(registered_buffer) * (XLR_NORMAL_MAX_BLOCK_ID + 1));
 		max_registered_buffers = XLR_NORMAL_MAX_BLOCK_ID + 1;
 	}
+	if (compressed_pages == NULL)
+		compressed_pages = MemoryContextAlloc(xloginsert_cxt,
+											  sizeof(*compressed_pages) * (XLR_NORMAL_MAX_BLOCK_ID + 1));
 	if (rdatas == NULL)
 	{
 		rdatas = MemoryContextAlloc(xloginsert_cxt,
