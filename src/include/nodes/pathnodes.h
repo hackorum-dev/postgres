@@ -153,6 +153,16 @@ typedef enum UpperRelationKind
 	/* NB: UPPERREL_FINAL must be last enum entry; it's used to size arrays */
 } UpperRelationKind;
 
+/*
+ * For a name that choose_plan_name() has been asked to number: all of
+ * name_1 ... name_(next_suffix - 1) are already in use.
+ */
+typedef struct PlanNameHint
+{
+	char	   *name;
+	unsigned	next_suffix;
+} PlanNameHint;
+
 /*----------
  * PlannerGlobal
  *		Global information for planning/optimization
@@ -185,6 +195,9 @@ typedef struct PlannerGlobal
 
 	/* names already used for subplans (list of C strings) */
 	List	   *subplanNames pg_node_attr(read_write_ignore);
+
+	/* lowest possibly unused suffix for each prefix (list of PlanNameHint) */
+	List	   *subplanNameHints pg_node_attr(read_write_ignore);
 
 	/* indices of subplans that require REWIND */
 	Bitmapset  *rewindPlanIDs;

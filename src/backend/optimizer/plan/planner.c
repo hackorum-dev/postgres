@@ -9278,11 +9278,20 @@ create_partial_unique_paths(PlannerInfo *root, RelOptInfo *input_rel,
  * Choose a unique name for some subroot.
  *
  * Modifies glob->subplanNames to track names already used.
+ *
+ * Names are never released, so once name_1 ... name_k have all been used,
+ * the next numbered name for the same "name" cannot be below name_(k+1).
+ * glob->subplanNameHints records that bound for each name for which a
+ * numbered variant has been requested.  Without it, a query with many
+ * sub-selects, which asks for expr_1, expr_2, ... in turn, would try every
+ * suffix from 1 each time and compare every candidate with every name
+ * already in use, which takes time cubic in the number of subplans.
  */
 char *
 choose_plan_name(PlannerGlobal *glob, const char *name, bool always_number)
 {
 	unsigned	n;
+	PlanNameHint *hint = NULL;
 
 	/*
 	 * If a numeric suffix is not required, then search the list of
@@ -9315,9 +9324,25 @@ choose_plan_name(PlannerGlobal *glob, const char *name, bool always_number)
 	/*
 	 * If a numeric suffix is required or if the un-suffixed name is already
 	 * in use, then loop until we find a positive integer that produces a
-	 * novel name.
+	 * novel name, beginning with the first one that can still be free.
 	 */
-	for (n = 1; true; ++n)
+	foreach_ptr(PlanNameHint, h, glob->subplanNameHints)
+	{
+		if (strcmp(h->name, name) == 0)
+		{
+			hint = h;
+			break;
+		}
+	}
+	if (hint == NULL)
+	{
+		hint = palloc_object(PlanNameHint);
+		hint->name = pstrdup(name);
+		hint->next_suffix = 1;
+		glob->subplanNameHints = lappend(glob->subplanNameHints, hint);
+	}
+
+	for (n = hint->next_suffix; true; ++n)
 	{
 		char	   *proposed_name = psprintf("%s_%u", name, n);
 		bool		found = false;
@@ -9334,6 +9359,7 @@ choose_plan_name(PlannerGlobal *glob, const char *name, bool always_number)
 		if (!found)
 		{
 			glob->subplanNames = lappend(glob->subplanNames, proposed_name);
+			hint->next_suffix = n + 1;
 			return proposed_name;
 		}
 

@@ -2369,6 +2369,7 @@ Plan
 PlanDirectModify_function
 PlanForeignModify_function
 PlanInvalItem
+PlanNameHint
 PlanRowMark
 PlanState
 PlannedStmt

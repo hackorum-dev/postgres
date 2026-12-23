@@ -4157,3 +4157,89 @@ WHERE t NOT IN (SELECT id FROM not_null_tab);
 (4 rows)
 
 ROLLBACK;
+--
+-- Names of subplans stay unique and are chosen the same way when there are
+-- many of them
+--
+create function explain_plan_names(q text) returns text language plpgsql as
+$$
+declare
+  ln text;
+  r text[] := '{}';
+  m text[];
+begin
+  for ln in execute 'explain (costs off) ' || q loop
+    m := coalesce(regexp_match(ln, '^\s*(?:InitPlan|SubPlan) (\S+)'),
+                  regexp_match(ln, '^\s*CTE (\S+)\s*$'));
+    if m is not null then r := r || m[1]; end if;
+  end loop;
+  return array_to_string(r, ',');
+end;
+$$;
+create function many_sublinks(n int, kind text default 'expr') returns text
+language sql as
+$$
+select string_agg(case kind
+         when 'expr' then format('(select %s)', i)
+         else case i % 3 when 0 then format('(select %s)', i)
+                         when 1 then format('exists (select %s)', i)
+                         else format('%s in (select 1)', i) end
+       end, ', ' order by i)
+from generate_series(1, n) i
+$$;
+-- Check numbering for short, long and mixed lists of subplans.
+select explain_plan_names('select ' || many_sublinks(3));
+  explain_plan_names  
+----------------------
+ expr_1,expr_2,expr_3
+(1 row)
+
+select explain_plan_names('select ' || many_sublinks(24));
+                                                                                   explain_plan_names                                                                                   
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ expr_1,expr_2,expr_3,expr_4,expr_5,expr_6,expr_7,expr_8,expr_9,expr_10,expr_11,expr_12,expr_13,expr_14,expr_15,expr_16,expr_17,expr_18,expr_19,expr_20,expr_21,expr_22,expr_23,expr_24
+(1 row)
+
+select explain_plan_names('select ' || many_sublinks(24, 'mixed'));
+                                                                               explain_plan_names                                                                                
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ exists_1,expr_1,exists_2,expr_2,exists_3,expr_3,exists_4,expr_4,exists_5,expr_5,exists_6,expr_6,exists_7,expr_7,exists_8,expr_8,any_1,any_2,any_3,any_4,any_5,any_6,any_7,any_8
+(1 row)
+
+-- names taken by CTEs: a gap before, in the middle of, and after the range
+select explain_plan_names('with expr_2 as materialized (select 1) select ' ||
+                          many_sublinks(5) || ' from expr_2');
+            explain_plan_names             
+-------------------------------------------
+ expr_2,expr_1,expr_3,expr_4,expr_5,expr_6
+(1 row)
+
+select explain_plan_names('with expr_2 as materialized (select 1),
+                                expr_20 as materialized (select 2),
+                                expr_5 as materialized (select 3),
+                                expr_1_1 as materialized (select 4)
+                           select ' || many_sublinks(24) ||
+                          ' from expr_2, expr_20, expr_5, expr_1_1');
+                                                                                                   explain_plan_names                                                                                                    
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ expr_2,expr_20,expr_5,expr_1_1,expr_1,expr_3,expr_4,expr_6,expr_7,expr_8,expr_9,expr_10,expr_11,expr_12,expr_13,expr_14,expr_15,expr_16,expr_17,expr_18,expr_19,expr_21,expr_22,expr_23,expr_24,expr_25,expr_26,expr_27
+(1 row)
+
+-- the same names in sub-selects and in set operations
+select explain_plan_names('select ' || many_sublinks(20) ||
+                          ' from (select 1 offset 0) as expr_3,
+                                 (select 1 union select 2) as setop_1');
+                                                                   explain_plan_names                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ expr_1,expr_2,expr_3,expr_4,expr_5,expr_6,expr_7,expr_8,expr_9,expr_10,expr_11,expr_12,expr_13,expr_14,expr_15,expr_16,expr_17,expr_18,expr_19,expr_20
+(1 row)
+
+select explain_plan_names('select ' || many_sublinks(20, 'mixed') ||
+                          ' union all select ' || many_sublinks(20, 'mixed'));
+                                                                                                                                                 explain_plan_names                                                                                                                                                 
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ exists_1,expr_1,exists_2,expr_2,exists_3,expr_3,exists_4,expr_4,exists_5,expr_5,exists_6,expr_6,exists_7,exists_8,expr_7,exists_9,expr_8,exists_10,expr_9,exists_11,expr_10,exists_12,expr_11,exists_13,expr_12,exists_14,any_1,any_2,any_3,any_4,any_5,any_6,any_7,any_8,any_9,any_10,any_11,any_12,any_13,any_14
+(1 row)
+
+drop function explain_plan_names(text);
+drop function many_sublinks(int, text);

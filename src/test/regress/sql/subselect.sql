@@ -1832,3 +1832,54 @@ SELECT * FROM not_null_text_tab
 WHERE t NOT IN (SELECT id FROM not_null_tab);
 
 ROLLBACK;
+--
+-- Names of subplans stay unique and are chosen the same way when there are
+-- many of them
+--
+create function explain_plan_names(q text) returns text language plpgsql as
+$$
+declare
+  ln text;
+  r text[] := '{}';
+  m text[];
+begin
+  for ln in execute 'explain (costs off) ' || q loop
+    m := coalesce(regexp_match(ln, '^\s*(?:InitPlan|SubPlan) (\S+)'),
+                  regexp_match(ln, '^\s*CTE (\S+)\s*$'));
+    if m is not null then r := r || m[1]; end if;
+  end loop;
+  return array_to_string(r, ',');
+end;
+$$;
+create function many_sublinks(n int, kind text default 'expr') returns text
+language sql as
+$$
+select string_agg(case kind
+         when 'expr' then format('(select %s)', i)
+         else case i % 3 when 0 then format('(select %s)', i)
+                         when 1 then format('exists (select %s)', i)
+                         else format('%s in (select 1)', i) end
+       end, ', ' order by i)
+from generate_series(1, n) i
+$$;
+-- Check numbering for short, long and mixed lists of subplans.
+select explain_plan_names('select ' || many_sublinks(3));
+select explain_plan_names('select ' || many_sublinks(24));
+select explain_plan_names('select ' || many_sublinks(24, 'mixed'));
+-- names taken by CTEs: a gap before, in the middle of, and after the range
+select explain_plan_names('with expr_2 as materialized (select 1) select ' ||
+                          many_sublinks(5) || ' from expr_2');
+select explain_plan_names('with expr_2 as materialized (select 1),
+                                expr_20 as materialized (select 2),
+                                expr_5 as materialized (select 3),
+                                expr_1_1 as materialized (select 4)
+                           select ' || many_sublinks(24) ||
+                          ' from expr_2, expr_20, expr_5, expr_1_1');
+-- the same names in sub-selects and in set operations
+select explain_plan_names('select ' || many_sublinks(20) ||
+                          ' from (select 1 offset 0) as expr_3,
+                                 (select 1 union select 2) as setop_1');
+select explain_plan_names('select ' || many_sublinks(20, 'mixed') ||
+                          ' union all select ' || many_sublinks(20, 'mixed'));
+drop function explain_plan_names(text);
+drop function many_sublinks(int, text);
