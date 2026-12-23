@@ -2699,7 +2699,18 @@ transformWholeRowRef(ParseState *pstate, ParseNamespaceItem *nsitem,
 		fields = list_truncate(fields,
 							   list_length(nsitem->p_names->colnames));
 		foreach(lc, fields)
-			markNullableIfNeeded(pstate, lfirst_node(Var, lc));
+		{
+			Var		   *var = lfirst_node(Var, lc);
+
+			markNullableIfNeeded(pstate, var);
+
+			/*
+			 * expandRTE can return Vars of either join input.  Preserve the
+			 * syntactic reference to the USING columns for ruleutils.c.
+			 */
+			var->varnosyn = nsitem->p_rtindex;
+			var->varattnosyn = foreach_current_index(lc) + 1;
+		}
 
 		rowexpr = makeNode(RowExpr);
 		rowexpr->args = fields;

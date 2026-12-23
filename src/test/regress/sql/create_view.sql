@@ -857,3 +857,49 @@ reset restrict_nonsystem_relation_kind;
 -- clean up all the random objects we made above
 DROP SCHEMA temp_view_test CASCADE;
 DROP SCHEMA testviewschm2 CASCADE;
+
+-- Preserve the field names of JOIN USING aliases across dump and restore.
+CREATE TEMP VIEW using_row AS
+SELECT (j).a AS a, row_to_json(j) AS named, row_to_json(ROW(t.a)) AS anon,
+       row_to_json(ROW(j, t.b)) AS nested, (SELECT row_to_json(j)) AS outer_ref
+FROM (VALUES (1, 'k')) t(a, b) JOIN (VALUES (1)) x(a) USING (a) AS j;
+SELECT 'CREATE TEMP VIEW using_copy AS ' || pg_get_viewdef('using_row') \gexec
+TABLE using_copy;
+
+CREATE TEMP VIEW using_full AS
+SELECT row_to_json("J") AS named
+FROM (VALUES (1, 2)) t(a, b) FULL JOIN (VALUES (1, 2)) x(a, b)
+USING (b, a) AS "J" GROUP BY "J";
+SELECT 'CREATE TEMP VIEW full_copy AS ' || pg_get_viewdef('using_full') \gexec
+TABLE full_copy;
+
+-- Both aliases expand to the same input Var.  Keep explicit ROW anonymous.
+CREATE TEMP VIEW using_twice AS
+SELECT row_to_json(j) AS first_row, row_to_json(k) AS second_row,
+       row_to_json(ROW(j.a)) AS anon
+FROM (VALUES (1)) t(a)
+JOIN (VALUES (1)) x(a) USING (a) AS j
+JOIN (VALUES (1)) y(a) USING (a) AS k;
+SELECT 'CREATE TEMP VIEW twice_copy AS ' || pg_get_viewdef('using_twice') \gexec
+TABLE twice_copy;
+
+-- Renaming a relation in a subquery must not hide an outer USING alias.
+CREATE TEMP TABLE inner_tab (z int);
+INSERT INTO inner_tab VALUES (99);
+CREATE TEMP VIEW using_outer AS
+SELECT (SELECT row_to_json(j) FROM inner_tab) AS val
+FROM (VALUES (1)) t(a) JOIN (VALUES (1)) x(a) USING (a) AS j;
+ALTER TABLE inner_tab RENAME TO j;
+SELECT 'CREATE TEMP VIEW outer_copy AS ' || pg_get_viewdef('using_outer') \gexec
+TABLE outer_copy;
+DROP VIEW outer_copy, using_outer;
+DROP TABLE j;
+
+-- Matching names and first Var do not suffice to identify a USING row.
+CREATE TEMP VIEW using_default AS
+SELECT row_to_json(ROW(j.f1, 42)) AS mixed,
+       row_to_json(ROW(j.f2, j.f1)) AS swapped
+FROM (VALUES (1, 2)) t(f1, f2) FULL JOIN (VALUES (1, 2)) x(f1, f2)
+USING (f1, f2) AS j;
+SELECT 'CREATE TEMP VIEW default_copy AS ' || pg_get_viewdef('using_default') \gexec
+TABLE default_copy;
