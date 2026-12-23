@@ -44,3 +44,14 @@ SELECT WHERE $3 = $1 AND $2 = $4 \bind 1 2 1 2 \g
 SELECT WHERE 1 IN (1, 2, 3) AND $3 = $1 AND $2 = $4 \bind 1 2 1 2 \g
 
 SELECT query, calls FROM pg_stat_statements ORDER BY query COLLATE "C";
+
+-- Utility statements run several times from a cached plan
+SET pg_stat_statements.track_utility = TRUE;
+BEGIN \parse stmt_begin
+COMMIT \parse stmt_commit
+SELECT pg_stat_statements_reset() IS NOT NULL AS t;
+\bind_named stmt_begin \g
+\bind_named stmt_commit \g
+\bind_named stmt_begin \g
+\bind_named stmt_commit \g
+SELECT calls, query FROM pg_stat_statements ORDER BY query COLLATE "C";
