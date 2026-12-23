@@ -57,6 +57,8 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/multirangetypes.h"
+#include "utils/rangetypes.h"
 #include "utils/rel.h"
 #include "utils/rls.h"
 #include "utils/ruleutils.h"
@@ -276,6 +278,7 @@ static bool ri_KeysEqual(Relation rel, TupleTableSlot *oldslot, TupleTableSlot *
 						 const RI_ConstraintInfo *riinfo, bool rel_is_pk);
 static bool ri_CompareWithCast(Oid eq_opr, Oid typeid, Oid collid,
 							   Datum lhs, Datum rhs);
+static bool ri_PeriodIsEmpty(Oid typid, Datum value);
 
 static void ri_InitHashTables(void);
 static void InvalidateConstraintCacheCallBack(Datum arg, SysCacheIdentifier cacheid,
@@ -3967,10 +3970,35 @@ ri_KeysEqual(Relation rel, TupleTableSlot *oldslot, TupleTableSlot *newslot,
 			if (!ri_CompareWithCast(eq_opr, RIAttType(rel, attnums[i]), RIAttCollation(rel, attnums[i]),
 									newvalue, oldvalue))
 				return false;
+
+			/*
+			 * An empty range is contained by every range, but it does not
+			 * satisfy the constraint.  So if the PERIOD column became empty,
+			 * we need the full check.
+			 */
+			if (riinfo->hasperiod && i == riinfo->nkeys - 1 &&
+				ri_PeriodIsEmpty(RIAttType(rel, attnums[i]), newvalue) &&
+				!ri_PeriodIsEmpty(RIAttType(rel, attnums[i]), oldvalue))
+				return false;
 		}
 	}
 
 	return true;
+}
+
+
+/*
+ * ri_PeriodIsEmpty -
+ *
+ * Is this value of a PERIOD column an empty range or multirange?
+ */
+static bool
+ri_PeriodIsEmpty(Oid typid, Datum value)
+{
+	if (type_is_multirange(getBaseType(typid)))
+		return MultirangeIsEmpty(DatumGetMultirangeTypeP(value));
+	else
+		return RangeIsEmpty(DatumGetRangeTypeP(value));
 }
 
 

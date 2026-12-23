@@ -1230,6 +1230,16 @@ UPDATE temporal_fk_rng2rng SET valid_at = daterange('2018-01-02', '2018-02-20') 
 -- should fail:
 UPDATE temporal_fk_rng2rng SET valid_at = daterange('2018-01-02', '2018-05-01') WHERE id = '[1,2)';
 UPDATE temporal_fk_rng2rng SET parent_id = '[8,9)' WHERE id = '[1,2)';
+-- should fail for an empty period too, in a table that itself allows one:
+CREATE TABLE temporal_fk_rng_nokey (
+  valid_at daterange,
+  parent_id int4range,
+  CONSTRAINT temporal_fk_rng_nokey_fk FOREIGN KEY (parent_id, PERIOD valid_at)
+    REFERENCES temporal_rng
+);
+INSERT INTO temporal_fk_rng_nokey VALUES (daterange('2018-01-02', '2018-02-01'), '[1,2)');
+UPDATE temporal_fk_rng_nokey SET valid_at = 'empty';
+DROP TABLE temporal_fk_rng_nokey;
 
 -- ALTER FK DEFERRABLE
 
@@ -1657,6 +1667,16 @@ UPDATE temporal_fk_mltrng2mltrng SET valid_at = datemultirange(daterange('2018-0
 -- should fail:
 UPDATE temporal_fk_mltrng2mltrng SET valid_at = datemultirange(daterange('2018-01-02', '2018-05-01')) WHERE id = '[1,2)';
 UPDATE temporal_fk_mltrng2mltrng SET parent_id = '[8,9)' WHERE id = '[1,2)';
+-- should fail for an empty period too, in a table that itself allows one:
+CREATE TABLE temporal_fk_mltrng_nokey (
+  valid_at datemultirange,
+  parent_id int4range,
+  CONSTRAINT temporal_fk_mltrng_nokey_fk FOREIGN KEY (parent_id, PERIOD valid_at)
+    REFERENCES temporal_mltrng
+);
+INSERT INTO temporal_fk_mltrng_nokey VALUES (datemultirange(daterange('2018-01-02', '2018-02-01')), '[1,2)');
+UPDATE temporal_fk_mltrng_nokey SET valid_at = '{}';
+DROP TABLE temporal_fk_mltrng_nokey;
 
 -- ALTER FK DEFERRABLE
 

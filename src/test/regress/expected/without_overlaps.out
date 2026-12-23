@@ -1699,6 +1699,18 @@ DETAIL:  Key (parent_id, valid_at)=([1,2), [2018-01-02,2018-05-01)) is not prese
 UPDATE temporal_fk_rng2rng SET parent_id = '[8,9)' WHERE id = '[1,2)';
 ERROR:  insert or update on table "temporal_fk_rng2rng" violates foreign key constraint "temporal_fk_rng2rng_fk"
 DETAIL:  Key (parent_id, valid_at)=([8,9), [2018-01-02,2018-02-20)) is not present in table "temporal_rng".
+-- should fail for an empty period too, in a table that itself allows one:
+CREATE TABLE temporal_fk_rng_nokey (
+  valid_at daterange,
+  parent_id int4range,
+  CONSTRAINT temporal_fk_rng_nokey_fk FOREIGN KEY (parent_id, PERIOD valid_at)
+    REFERENCES temporal_rng
+);
+INSERT INTO temporal_fk_rng_nokey VALUES (daterange('2018-01-02', '2018-02-01'), '[1,2)');
+UPDATE temporal_fk_rng_nokey SET valid_at = 'empty';
+ERROR:  insert or update on table "temporal_fk_rng_nokey" violates foreign key constraint "temporal_fk_rng_nokey_fk"
+DETAIL:  Key (parent_id, valid_at)=([1,2), empty) is not present in table "temporal_rng".
+DROP TABLE temporal_fk_rng_nokey;
 -- ALTER FK DEFERRABLE
 BEGIN;
   INSERT INTO temporal_rng (id, valid_at) VALUES
@@ -2155,6 +2167,18 @@ DETAIL:  Key (parent_id, valid_at)=([1,2), {[2018-01-02,2018-05-01)}) is not pre
 UPDATE temporal_fk_mltrng2mltrng SET parent_id = '[8,9)' WHERE id = '[1,2)';
 ERROR:  insert or update on table "temporal_fk_mltrng2mltrng" violates foreign key constraint "temporal_fk_mltrng2mltrng_fk"
 DETAIL:  Key (parent_id, valid_at)=([8,9), {[2018-01-02,2018-02-20)}) is not present in table "temporal_mltrng".
+-- should fail for an empty period too, in a table that itself allows one:
+CREATE TABLE temporal_fk_mltrng_nokey (
+  valid_at datemultirange,
+  parent_id int4range,
+  CONSTRAINT temporal_fk_mltrng_nokey_fk FOREIGN KEY (parent_id, PERIOD valid_at)
+    REFERENCES temporal_mltrng
+);
+INSERT INTO temporal_fk_mltrng_nokey VALUES (datemultirange(daterange('2018-01-02', '2018-02-01')), '[1,2)');
+UPDATE temporal_fk_mltrng_nokey SET valid_at = '{}';
+ERROR:  insert or update on table "temporal_fk_mltrng_nokey" violates foreign key constraint "temporal_fk_mltrng_nokey_fk"
+DETAIL:  Key (parent_id, valid_at)=([1,2), {}) is not present in table "temporal_mltrng".
+DROP TABLE temporal_fk_mltrng_nokey;
 -- ALTER FK DEFERRABLE
 BEGIN;
   INSERT INTO temporal_mltrng (id, valid_at) VALUES
