@@ -781,6 +781,17 @@ CREATE TABLE FKTABLE (ftest1 int, ftest2 inet, FOREIGN KEY(ftest1, ftest2) REFER
 DROP TABLE FKTABLE;
 DROP TABLE PKTABLE;
 
+-- This should fail, because the operator class of the referenced index has no
+-- equality operator.  Roll back, so that no other test sees that operator class.
+BEGIN;
+CREATE OPERATOR CLASS fk_noeq_ops FOR TYPE int USING btree AS
+  OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 4 >=, OPERATOR 5 >,
+  FUNCTION 1 btint4cmp(int, int);
+CREATE TABLE PKTABLE (ptest1 int);
+CREATE UNIQUE INDEX ON PKTABLE (ptest1 fk_noeq_ops);
+CREATE TABLE FKTABLE (ftest1 int REFERENCES pktable(ptest1));
+ROLLBACK;
+
 -- Two columns, same table
 -- Make sure this still works...
 CREATE TABLE PKTABLE (ptest1 int, ptest2 inet, ptest3 int, ptest4 inet, PRIMARY KEY(ptest1, ptest2), FOREIGN KEY(ptest3,
