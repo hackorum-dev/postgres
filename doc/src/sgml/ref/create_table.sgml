@@ -1642,9 +1642,10 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       begins. This affects columns marked as External (for move),
       Main (for compression), or Extended (for both) and applies only to new
       tuples. There is no effect on existing rows.
-      By default this parameter is set to allow at least 4 tuples per block,
-      which with the default block size will be 2040 bytes. Valid values are
-      between 128 bytes and the (block size - header), by default 8160 bytes.
+      The default is chosen to allow at least four tuples per block. With the
+      default block size of 8 kB, the target is typically 2032 bytes. Valid
+      values range from 128 bytes to the maximum size of a tuple that fits on a
+      single table page (typically 8160 bytes with 8 kB blocks).
       Changing this value may not be useful for very short or very long rows.
       Note that the default setting is often close to optimal, and
       it is possible that setting this parameter could have negative
