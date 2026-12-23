@@ -370,6 +370,20 @@ a	b	c	\N	a
 
 select * from nulltest;
 
+-- A column whose domain forbids NULL must be rejected even when it is left
+-- out of COPY's column list, where it would otherwise be silently NULL.
+create table dnn_copytest (col1 dnotnull, col2 integer);
+COPY dnn_copytest (col2) FROM stdin; --fail
+1
+\.
+-- A domain that permits NULL is still accepted when left out of the list.
+create table dnull_copytest (col1 dnull, col2 integer);
+COPY dnull_copytest (col2) FROM stdin;
+2
+\.
+select * from dnull_copytest;
+drop table dnn_copytest, dnull_copytest;
+
 -- Test out coerced (casted) constraints
 SELECT cast('1' as dnotnull);
 SELECT cast(NULL as dnotnull); -- fail

@@ -116,6 +116,16 @@ typedef struct CopyFromStateData
 	 */
 	bool	   *domain_with_constraint;
 
+	/*
+	 * Attnums of columns that are not in the column list and have no default,
+	 * so they stay NULL in every row, but whose type is a domain with
+	 * constraints that the NULL must still be checked against (the input
+	 * function is never called for them).  domain_check_extra caches the
+	 * compiled constraints, indexed by attnum - 1.
+	 */
+	List	   *domain_null_attnums;
+	void	  **domain_check_extra;
+
 	bool		volatile_defexprs;	/* is any of defexprs volatile? */
 	List	   *range_table;	/* single element list of RangeTblEntry */
 	List	   *rteperminfos;	/* single element list of RTEPermissionInfo */

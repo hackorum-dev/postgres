@@ -1844,7 +1844,24 @@ BeginCopyFrom(ParseState *pstate,
 					volatile_defexprs = contain_volatile_functions_not_nextval((Node *) defexpr);
 			}
 		}
+
+		/*
+		 * A column not in the column list and without a default stays NULL in
+		 * every row (see NextCopyFrom()).  If its type is a domain with
+		 * constraints, that NULL must still be checked against them, as the
+		 * INSERT path does; the input function is never called for such a
+		 * column, and ExecConstraints() does not check domain constraints.
+		 */
+		if (!att->attgenerated &&
+			defexprs[attnum - 1] == NULL &&
+			!list_member_int(cstate->attnumlist, attnum) &&
+			DomainHasConstraints(att->atttypid, NULL))
+			cstate->domain_null_attnums =
+				lappend_int(cstate->domain_null_attnums, attnum);
 	}
+
+	if (cstate->domain_null_attnums != NIL)
+		cstate->domain_check_extra = palloc0_array(void *, num_phys_attrs);
 
 	cstate->defaults = palloc0_array(bool, tupDesc->natts);
 

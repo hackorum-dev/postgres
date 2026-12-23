@@ -969,6 +969,22 @@ NextCopyFrom(CopyFromState cstate, ExprContext *econtext,
 										 &nulls[defmap[i]]);
 	}
 
+	/*
+	 * Columns left NULL above because they are not in the column list and
+	 * have no default must still satisfy their type's domain constraints, if
+	 * any. The input function was never called for them, and
+	 * ExecConstraints() does not check domain constraints, so enforce them
+	 * here as the INSERT path does.
+	 */
+	foreach_int(attnum, cstate->domain_null_attnums)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupDesc, attnum - 1);
+
+		domain_check((Datum) 0, true, att->atttypid,
+					 &cstate->domain_check_extra[attnum - 1],
+					 cstate->copycontext);
+	}
+
 	return true;
 }
 
