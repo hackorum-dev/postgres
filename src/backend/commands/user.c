@@ -1696,9 +1696,6 @@ AddRoleMems(Oid currentUserId, const char *rolename, Oid roleid,
 
 	Assert(list_length(memberSpecs) == list_length(memberIds));
 
-	/* Validate grantor (and resolve implicit grantor if not specified). */
-	grantorId = check_role_grantor(currentUserId, roleid, grantorId, true);
-
 	pg_authmem_rel = table_open(AuthMemRelationId, RowExclusiveLock);
 	pg_authmem_dsc = RelationGetDescr(pg_authmem_rel);
 
@@ -1709,6 +1706,12 @@ AddRoleMems(Oid currentUserId, const char *rolename, Oid roleid,
 	 */
 	LockSharedObject(AuthIdRelationId, roleid, 0,
 					 ShareUpdateExclusiveLock);
+
+	/* ADMIN OPTION might have been revoked while we waited, so recheck. */
+	check_role_membership_authorization(currentUserId, roleid, true);
+
+	/* Validate grantor (and resolve implicit grantor if not specified). */
+	grantorId = check_role_grantor(currentUserId, roleid, grantorId, true);
 
 	/* Preliminary sanity checks. */
 	forboth(specitem, memberSpecs, iditem, memberIds)
@@ -1997,9 +2000,6 @@ DelRoleMems(Oid currentUserId, const char *rolename, Oid roleid,
 
 	Assert(list_length(memberSpecs) == list_length(memberIds));
 
-	/* Validate grantor (and resolve implicit grantor if not specified). */
-	grantorId = check_role_grantor(currentUserId, roleid, grantorId, false);
-
 	pg_authmem_rel = table_open(AuthMemRelationId, RowExclusiveLock);
 	pg_authmem_dsc = RelationGetDescr(pg_authmem_rel);
 
@@ -2010,6 +2010,12 @@ DelRoleMems(Oid currentUserId, const char *rolename, Oid roleid,
 	 */
 	LockSharedObject(AuthIdRelationId, roleid, 0,
 					 ShareUpdateExclusiveLock);
+
+	/* ADMIN OPTION might have been revoked while we waited, so recheck. */
+	check_role_membership_authorization(currentUserId, roleid, false);
+
+	/* Validate grantor (and resolve implicit grantor if not specified). */
+	grantorId = check_role_grantor(currentUserId, roleid, grantorId, false);
 
 	memlist = SearchSysCacheList1(AUTHMEMROLEMEM, ObjectIdGetDatum(roleid));
 	actions = initialize_revoke_actions(memlist);
