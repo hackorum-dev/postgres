@@ -3641,8 +3641,14 @@ find_minmax_agg_replacement_param(PlannerInfo *root, Aggref *aggref)
 		{
 			MinMaxAggInfo *mminfo = (MinMaxAggInfo *) lfirst(lc);
 
+			/*
+			 * The FILTER must match too, since the same aggregate and target
+			 * with different filters yield different results.  Compare the
+			 * parent-level expressions with equal(); NULL matches only NULL.
+			 */
 			if (mminfo->aggfnoid == aggref->aggfnoid &&
-				equal(mminfo->target, curTarget->expr))
+				equal(mminfo->target, curTarget->expr) &&
+				equal(mminfo->filter, aggref->aggfilter))
 				return mminfo->param;
 		}
 	}

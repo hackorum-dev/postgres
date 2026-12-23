@@ -547,6 +547,550 @@ select f1, (select distinct min(t1.f1) from int4_tbl t1 where t1.f1 = t0.f1)
 from int4_tbl t0;
 rollback;
 
+--
+-- MIN/MAX with FILTER
+--
+
+-- Report whether a query is planned with the MIN/MAX index-endpoint path
+create function minmax_filter_endpoints(q text) returns bool
+language plpgsql as $$
+declare r text;
+begin
+  for r in execute 'explain (costs off) ' || q loop
+    if r like '%Replaces: MinMaxAggregate%' then return true; end if;
+  end loop;
+  return false;
+end $$;
+
+create table minmax_filter_ev (tenant int, status text, ts int, d int)
+  with (autovacuum_enabled = off);
+insert into minmax_filter_ev values
+  (7, 'ok', 4, 1), (7, 'ok', 91, 0), (7, 'ok', null, 1),
+  (7, 'fail', 42, 1), (7, 'fail', null, 1),
+  (7, 'other', 150, 1), (7, 'nullonly', null, 1), (7, null, 149, 1),
+  (6, 'ok', 4, 1), (6, 'ok', 91, 1), (6, 'fail', null, 1),
+  (8, 'ok', 999, 1), (8, 'fail', 888, 1);
+-- make the probed tenants big enough that probing an index is attractive
+insert into minmax_filter_ev
+  select 7, 'bulk', g % 3, 1 from generate_series(1, 10000) g;
+insert into minmax_filter_ev
+  select 6, 'bulk', g % 3, 1 from generate_series(1, 10000) g;
+insert into minmax_filter_ev
+  select 9, 'pending', g, 1 from generate_series(1, 10000) g;
+create index minmax_filter_ev_sts on minmax_filter_ev (tenant, status, ts);
+create index minmax_filter_ev_ts on minmax_filter_ev (tenant, ts);
+vacuum analyze minmax_filter_ev;
+
+-- one endpoint per distinct FILTER, with a repeated filter, an unfiltered
+-- sibling and a different aggregate; each gets its own result
+explain (costs off)
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail,
+       max(ts) filter (where status = 'ok') as ok2,
+       max(ts) as any,
+       min(ts) filter (where status = 'ok') as min_ok
+from minmax_filter_ev where tenant = 7;
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail,
+       max(ts) filter (where status = 'ok') as ok2,
+       max(ts) as any,
+       min(ts) filter (where status = 'ok') as min_ok
+from minmax_filter_ev where tenant = 7;
+-- the same in the opposite order
+select min(ts) filter (where status = 'ok') as min_ok,
+       max(ts) as any,
+       max(ts) filter (where status = 'ok') as ok2,
+       max(ts) filter (where status = 'fail') as fail,
+       max(ts) filter (where status = 'ok') as ok
+from minmax_filter_ev where tenant = 7;
+
+-- one arm has no non-null value: it is NULL, the other is unaffected
+explain (costs off)
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 6;
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 6;
+-- absent, NULL-only and NULL-status groups
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'nullonly') as nullonly,
+       max(ts) filter (where status = 'absent') as absent
+from minmax_filter_ev where tenant = 7;
+select max(ts) filter (where status is null) as nullstatus
+from minmax_filter_ev where tenant = 7;
+-- constant FALSE and NULL filters give NULL (these use ordinary aggregation)
+select max(ts) filter (where false) as f, max(ts) filter (where null) as n,
+       max(ts) filter (where true) as t
+from minmax_filter_ev where tenant = 7;
+-- no input rows still gives one row
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 99;
+
+-- the common WHERE applies to every arm; tenant 8 has larger values
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 7;
+select max(ts) filter (where status = 'ok') as ok,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 8;
+
+-- an aggregate used only in HAVING
+explain (costs off)
+select max(ts) filter (where status = 'ok') from minmax_filter_ev
+where tenant = 7 having max(ts) filter (where status = 'fail') = 42;
+select max(ts) filter (where status = 'ok') from minmax_filter_ev
+where tenant = 7 having max(ts) filter (where status = 'fail') = 42;
+-- two different aggregates that happen to be equal
+select max(ts) filter (where status = 'fail') from minmax_filter_ev
+where tenant = 7 having max(ts) filter (where status = 'ok') =
+                        max(ts) filter (where status = 'fail');
+-- upper-level consumers
+begin;
+set local enable_groupagg = off;
+set local enable_sort = off;
+select minmax_filter_endpoints($$
+  select distinct max(ts) filter (where status = 'ok'),
+                  max(ts) filter (where status = 'fail')
+  from minmax_filter_ev where tenant = 7 $$);
+select distinct max(ts) filter (where status = 'ok'),
+                max(ts) filter (where status = 'fail')
+from minmax_filter_ev where tenant = 7;
+rollback;
+select max(ts) filter (where status = 'ok') + 1 as ok_plus_one,
+       max(ts) filter (where status = 'fail') as fail
+from minmax_filter_ev where tenant = 7;
+
+-- external parameters
+prepare minmax_filter_p(text, text) as
+  select max(ts) filter (where status = $1), max(ts) filter (where status = $2)
+  from minmax_filter_ev where tenant = 7;
+set plan_cache_mode = force_generic_plan;
+explain (costs off) execute minmax_filter_p('ok', 'fail');
+execute minmax_filter_p('ok', 'fail');
+execute minmax_filter_p('fail', 'ok');
+execute minmax_filter_p(null, 'ok');
+reset plan_cache_mode;
+deallocate minmax_filter_p;
+
+-- cross-type equality: an int column against bigint and smallint constants and
+-- against a bigint parameter, with the operators an index on the column uses
+explain (costs off)
+select max(ts) filter (where tenant = 7::bigint),
+       min(ts) filter (where tenant = 6::int2)
+from minmax_filter_ev;
+select max(ts) filter (where tenant = 7::bigint),
+       min(ts) filter (where tenant = 6::int2)
+from minmax_filter_ev;
+prepare minmax_filter_x(bigint) as
+  select max(ts) filter (where tenant = $1) from minmax_filter_ev;
+set plan_cache_mode = force_generic_plan;
+explain (costs off) execute minmax_filter_x(7);
+execute minmax_filter_x(7);
+execute minmax_filter_x(1000);
+reset plan_cache_mode;
+deallocate minmax_filter_x;
+
+-- queries that keep ordinary aggregation (no endpoint path); the values
+-- must be those of ordinary aggregation
+select minmax_filter_endpoints($$
+  select max(ts) filter (where status = 'ok'), count(*)
+  from minmax_filter_ev where tenant = 7 $$) as endpoints,
+  max(ts) filter (where status = 'ok'), count(*)
+from minmax_filter_ev where tenant = 7;
+-- the division is protected by the FILTER
+select minmax_filter_endpoints($$
+  select max(100 / d) filter (where d <> 0)
+  from minmax_filter_ev where tenant = 7 $$) as endpoints,
+  max(100 / d) filter (where d <> 0)
+from minmax_filter_ev where tenant = 7;
+-- volatile FILTER or WHERE
+select minmax_filter_endpoints($$
+  select max(ts) filter (where random() < 2)
+  from minmax_filter_ev where tenant = 7 $$) as filter_endpoints,
+  minmax_filter_endpoints($$
+  select max(ts) filter (where status = 'ok')
+  from minmax_filter_ev where tenant = 7 and random() < 2 $$) as where_endpoints;
+-- non-simple filter, correlated input
+select minmax_filter_endpoints($$
+  select max(ts) filter (where status = 'ok' or status = 'fail')
+  from minmax_filter_ev where tenant = 7 $$) as or_endpoints,
+  minmax_filter_endpoints($$
+  select (select max(ts) filter (where status = 'ok')
+          from minmax_filter_ev where tenant = s.t)
+  from (values (7), (8)) s(t) $$) as correlated_endpoints;
+select s.t, (select max(ts) filter (where status = 'ok')
+             from minmax_filter_ev where tenant = s.t)
+from (values (7), (8), (99)) s(t) order by 1;
+select s.st, (select max(ts) filter (where status = s.st)
+              from minmax_filter_ev where tenant = 7)
+from (values ('ok'), ('fail')) s(st) order by 1;
+-- grouping is not handled
+select tenant, max(ts) filter (where status = 'ok'),
+       max(ts) filter (where status = 'fail')
+from minmax_filter_ev group by tenant order by 1;
+
+-- partial indexes that imply the filters; drop both ordinary indexes so that
+-- only the partial ones can supply the order
+drop index minmax_filter_ev_sts;
+drop index minmax_filter_ev_ts;
+create index minmax_filter_ev_ok on minmax_filter_ev (tenant, ts desc nulls first)
+  where status = 'ok';
+create index minmax_filter_ev_fail on minmax_filter_ev (tenant, ts desc nulls first)
+  where status = 'fail';
+vacuum analyze minmax_filter_ev;
+explain (costs off)
+select max(ts) filter (where status = 'ok'), max(ts) filter (where status = 'fail')
+from minmax_filter_ev where tenant = 7;
+select max(ts) filter (where status = 'ok'), max(ts) filter (where status = 'fail')
+from minmax_filter_ev where tenant = 7;
+
+--
+-- MIN/MAX with FILTER: only scans that start at a match
+--
+-- A scan that checks some qual row by row (as a filter, or as an index
+-- condition on a column that does not delimit the range) can read most of the
+-- index before it finds the first match, which the estimates cannot tell
+-- apart from finding it at once.  Such a query could not use the endpoint
+-- path before FILTER was supported, so it must keep ordinary aggregation.
+-- The 200 rows with y = 1 have the smallest x, so that a backward scan on x
+-- reaches the first of them last.
+
+create table minmax_filter_pos (x int not null, y int not null, z int not null)
+  with (autovacuum_enabled = off);
+insert into minmax_filter_pos
+  select g, (g <= 200)::int, g % 2 from generate_series(1, 20000) g;
+create index minmax_filter_pos_x on minmax_filter_pos (x);
+create index minmax_filter_pos_yzx on minmax_filter_pos (y, z, x);
+analyze minmax_filter_pos;
+
+-- the FILTER alone is bounded by (y, z, x), a sibling without a FILTER reads
+-- (x) and checks the WHERE clause row by row: the query as a whole must not
+-- use the endpoint path
+select minmax_filter_endpoints($$
+  select max(x) filter (where z = 1) from minmax_filter_pos where y = 1 $$) as filtered,
+  minmax_filter_endpoints($$
+  select max(x) filter (where z = 1), max(x) from minmax_filter_pos
+  where y = 1 $$) as mixed,
+  max(x) filter (where z = 1), max(x)
+from minmax_filter_pos where y = 1;
+-- the same condition in the WHERE clause and in the FILTER, either way round
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_pos where y = 1 $$) as same,
+  minmax_filter_endpoints($$
+  select max(x) filter (where 1 = y) from minmax_filter_pos where y = 1 $$) as swapped,
+  max(x) filter (where y = 1), max(x) filter (where 1 = y)
+from minmax_filter_pos where y = 1;
+drop index minmax_filter_pos_yzx;
+-- only an index on x
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_pos $$) as max_endpoints,
+  minmax_filter_endpoints($$
+  select min(x) filter (where y = 1) from minmax_filter_pos $$) as min_endpoints,
+  max(x) filter (where y = 1), min(x) filter (where y = 1)
+from minmax_filter_pos;
+-- a generic plan, with an existing and a missing value
+prepare minmax_filter_pos_p(int) as
+  select max(x) filter (where y = $1) from minmax_filter_pos;
+set plan_cache_mode = force_generic_plan;
+explain (costs off) execute minmax_filter_pos_p(1);
+execute minmax_filter_pos_p(1);
+execute minmax_filter_pos_p(2);
+reset plan_cache_mode;
+deallocate minmax_filter_pos_p;
+
+-- an index on (y, x) delimits the range, whichever way the FILTER is written,
+-- and a sibling without a FILTER can use the index on x
+create index minmax_filter_pos_yx on minmax_filter_pos (y, x);
+analyze minmax_filter_pos;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1), min(x) filter (where 1 = y)
+  from minmax_filter_pos $$) as filtered,
+  minmax_filter_endpoints($$
+  select max(x) filter (where y = 1), max(x) from minmax_filter_pos $$) as sibling,
+  max(x) filter (where y = 1), min(x) filter (where 1 = y), max(x)
+from minmax_filter_pos;
+-- a column that has an index condition but is not a leading one does not
+-- delimit the range, nor does one that is only included
+drop index minmax_filter_pos_yx;
+drop index minmax_filter_pos_x;
+create index minmax_filter_pos_xy on minmax_filter_pos (x, y);
+analyze minmax_filter_pos;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_pos $$) as xy_endpoints,
+  max(x) filter (where y = 1), min(x) filter (where y = 1)
+from minmax_filter_pos;
+drop index minmax_filter_pos_xy;
+create index minmax_filter_pos_x_incl on minmax_filter_pos (x) include (y);
+analyze minmax_filter_pos;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_pos $$) as include_endpoints,
+  max(x) filter (where y = 1), min(x) filter (where y = 1)
+from minmax_filter_pos;
+drop index minmax_filter_pos_x_incl;
+
+-- partial indexes: a qual implied by the predicate leaves nothing to check,
+-- one that merely implies the predicate does not
+create index minmax_filter_pos_p1 on minmax_filter_pos (x) where y = 1;
+analyze minmax_filter_pos;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_pos $$) as implied,
+  max(x) filter (where y = 1)
+from minmax_filter_pos;
+-- with a parameter the predicate cannot be proved and the index is not used
+prepare minmax_filter_pos_p(int) as
+  select max(x) filter (where y = $1) from minmax_filter_pos;
+set plan_cache_mode = force_generic_plan;
+explain (costs off) execute minmax_filter_pos_p(1);
+set plan_cache_mode = force_custom_plan;
+explain (costs off) execute minmax_filter_pos_p(1);
+reset plan_cache_mode;
+deallocate minmax_filter_pos_p;
+drop index minmax_filter_pos_p1;
+create index minmax_filter_pos_p2 on minmax_filter_pos (x) where y is not null;
+analyze minmax_filter_pos;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_pos $$) as implying,
+  max(x) filter (where y = 1)
+from minmax_filter_pos;
+drop index minmax_filter_pos_p2;
+drop table minmax_filter_pos;
+
+-- Another index that is cheaper to read in full must not hide the one that
+-- delimits the range: the rare status has 100 rows, and (tenant, ts) is
+-- smaller than (tenant, status, ts)
+create table minmax_filter_ev2 (tenant int not null, status text not null, ts int not null)
+  with (autovacuum_enabled = off);
+insert into minmax_filter_ev2 select 7, 'ok', g from generate_series(1, 19900) g;
+insert into minmax_filter_ev2 select 7, 'rare', g from generate_series(1, 100) g;
+create index minmax_filter_ev2_sts on minmax_filter_ev2 (tenant, status, ts);
+create index minmax_filter_ev2_ts on minmax_filter_ev2 (tenant, ts);
+analyze minmax_filter_ev2;
+select minmax_filter_endpoints($$
+  select max(ts) filter (where status = 'ok'), min(ts) filter (where status = 'ok')
+  from minmax_filter_ev2 where tenant = 7 $$) as endpoints,
+  max(ts) filter (where status = 'ok'), min(ts) filter (where status = 'ok'),
+  max(ts) filter (where status = 'rare'), min(ts) filter (where status = 'rare')
+from minmax_filter_ev2 where tenant = 7;
+drop table minmax_filter_ev2;
+
+-- Either null ordering may be the one the bounded index provides, whichever
+-- the plain index on x offers first
+create table minmax_filter_nl (x int, y int) with (autovacuum_enabled = off);
+insert into minmax_filter_nl
+  select case when g % 50 = 0 then null else g end, (g <= 200)::int
+  from generate_series(1, 20000) g;
+create index minmax_filter_nl_x on minmax_filter_nl (x);
+create index minmax_filter_nl_yx_last on minmax_filter_nl (y, x desc nulls last);
+analyze minmax_filter_nl;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_nl $$) as max_last,
+  max(x) filter (where y = 1)
+from minmax_filter_nl;
+drop index minmax_filter_nl_yx_last;
+create index minmax_filter_nl_yx_first on minmax_filter_nl (y, x nulls first);
+analyze minmax_filter_nl;
+select minmax_filter_endpoints($$
+  select min(x) filter (where y = 1) from minmax_filter_nl $$) as min_first,
+  min(x) filter (where y = 1)
+from minmax_filter_nl;
+-- no matching non-null value, and no matching row
+select max(x) filter (where y = 1 and x is null), min(x) filter (where y = 1 and x is null),
+       max(x) filter (where y = 2), min(x) filter (where y = 2)
+from minmax_filter_nl;
+drop table minmax_filter_nl;
+
+-- The table may be below views and subqueries, each with its own WHERE clause
+create table minmax_filter_vw (x int not null, y int not null, z int not null)
+  with (autovacuum_enabled = off);
+insert into minmax_filter_vw select g, g % 2, g % 3 from generate_series(1, 10000) g;
+create index minmax_filter_vw_yx on minmax_filter_vw (y, x);
+analyze minmax_filter_vw;
+create view minmax_filter_v1 as select x, y, z from minmax_filter_vw where y = 1;
+create view minmax_filter_v2 as select * from minmax_filter_v1 where x is not null;
+create view minmax_filter_vz as select x, y, z from minmax_filter_vw where z = 1;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_vw $$) as table_,
+  minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_v1 $$) as view_,
+  minmax_filter_endpoints($$
+  select max(x) filter (where y = 1)
+  from (select * from minmax_filter_vw where y = 1) s $$) as subquery,
+  minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_v2 $$) as nested,
+  minmax_filter_endpoints($$
+  select 1 from minmax_filter_v1 having max(x) filter (where y = 1) > 0 $$) as having_only,
+  minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_vz $$) as unbounded_view;
+select max(x) filter (where y = 1) from minmax_filter_vw;
+select max(x) filter (where y = 1) from minmax_filter_v1;
+select max(x) filter (where y = 1) from (select * from minmax_filter_vw where y = 1) s;
+select max(x) filter (where y = 1) from minmax_filter_v2;
+select 1 as one from minmax_filter_v1 having max(x) filter (where y = 1) > 0;
+select max(x) filter (where y = 1) from minmax_filter_vz;
+-- an expression argument is not eligible, and every WHERE clause still applies
+select max(x + 0) filter (where y = 1) from minmax_filter_v1;
+select max(x) filter (where y = 0) from minmax_filter_v1;
+-- without the index
+drop index minmax_filter_vw_yx;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_v2 $$) as no_index,
+  max(x) filter (where y = 1)
+from minmax_filter_v2;
+drop view minmax_filter_v2, minmax_filter_v1, minmax_filter_vz;
+drop table minmax_filter_vw;
+
+-- Indexes compete: a path that cannot be shown to start at a match must not
+-- keep one that can from being considered, whatever the order of creation
+create table minmax_filter_cp (x int, y int not null) with (autovacuum_enabled = off);
+insert into minmax_filter_cp select g, g % 5 from generate_series(1, 20000) g;
+create index minmax_filter_cp_full on minmax_filter_cp (y, x);
+analyze minmax_filter_cp;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_cp $$) as full_only,
+  max(x) filter (where y = 1) from minmax_filter_cp;
+-- an index on (y, x) with predicate y = 1 gives no index condition on y, so
+-- its scan is not known to start at a match; the full index must still be used
+create index minmax_filter_cp_part on minmax_filter_cp (y, x) where y = 1;
+analyze minmax_filter_cp;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_cp $$) as max_both,
+  minmax_filter_endpoints($$
+  select min(x) filter (where y = 1) from minmax_filter_cp $$) as min_both,
+  minmax_filter_endpoints($$
+  select max(x) filter (where y = 1), max(x) filter (where y = 2)
+  from minmax_filter_cp $$) as two_arms,
+  max(x) filter (where y = 1), min(x) filter (where y = 1),
+  max(x) filter (where y = 2)
+from minmax_filter_cp;
+drop index minmax_filter_cp_full;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_cp $$) as partial_only,
+  max(x) filter (where y = 1) from minmax_filter_cp;
+create index minmax_filter_cp_full on minmax_filter_cp (y, x);
+analyze minmax_filter_cp;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_cp $$) as created_after,
+  max(x) filter (where y = 1) from minmax_filter_cp;
+-- the partial index on x alone starts at a match
+create index minmax_filter_cp_xp on minmax_filter_cp (x) where y = 1;
+drop index minmax_filter_cp_part, minmax_filter_cp_full;
+analyze minmax_filter_cp;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_cp $$) as x_partial,
+  max(x) filter (where y = 1) from minmax_filter_cp;
+-- when x cannot be null there is no null test to position the scan, and
+-- the partial index starts at a match too
+drop index minmax_filter_cp_xp;
+alter table minmax_filter_cp alter x set not null;
+create index minmax_filter_cp_part on minmax_filter_cp (y, x) where y = 1;
+analyze minmax_filter_cp;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_cp $$) as notnull_partial,
+  max(x) filter (where y = 1) from minmax_filter_cp;
+-- The partial index requires y = 1, which this query does not imply.
+select minmax_filter_endpoints($$
+  select max(x) filter (where x = 5) from minmax_filter_cp $$) as no_matching_index,
+  max(x) filter (where x = 5) from minmax_filter_cp;
+-- Fix the argument by equality with a usable index, with and without a match.
+create index minmax_filter_cp_x on minmax_filter_cp (x);
+analyze minmax_filter_cp;
+select minmax_filter_endpoints($$
+  select max(x) filter (where x = 5) from minmax_filter_cp $$) as fixed_argument,
+  minmax_filter_endpoints($$
+  select max(x) filter (where x = 0) from minmax_filter_cp $$) as no_match,
+  max(x) filter (where x = 5) as fixed_value,
+  max(x) filter (where x = 0) as no_match_value
+from minmax_filter_cp;
+drop table minmax_filter_cp;
+
+-- IS NULL does not make the column constant for ordering, a predicate does
+create table minmax_filter_nu (x int not null, y int) with (autovacuum_enabled = off);
+insert into minmax_filter_nu select g, case when g <= 200 then null else g % 5 end
+  from generate_series(1, 20000) g;
+create index minmax_filter_nu_yx on minmax_filter_nu (y, x);
+analyze minmax_filter_nu;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y is null) from minmax_filter_nu $$) as plain_index,
+  max(x) filter (where y is null) from minmax_filter_nu;
+create index minmax_filter_nu_p on minmax_filter_nu (x) where y is null;
+analyze minmax_filter_nu;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y is null) from minmax_filter_nu $$) as partial_index,
+  max(x) filter (where y is null) from minmax_filter_nu;
+drop table minmax_filter_nu;
+
+-- Cross-type equality: the operator of the column type's default btree
+-- operator family for the actual operand types is accepted, as an index on the
+-- column would use it.  bigint = int is int84eq, smallint = bigint is int28eq
+create table minmax_filter_xt (x int not null, y bigint not null, s smallint not null,
+                               f float8 not null, n name not null)
+  with (autovacuum_enabled = off);
+insert into minmax_filter_xt
+  select g, (g <= 200)::int, (g <= 200)::int, (g <= 200)::int,
+         case when g <= 200 then 'a' else 'b' end
+  from generate_series(1, 20000) g;
+create index minmax_filter_xt_y on minmax_filter_xt (y, x);
+create index minmax_filter_xt_s on minmax_filter_xt (s, x);
+create index minmax_filter_xt_f on minmax_filter_xt (f, x);
+create index minmax_filter_xt_n on minmax_filter_xt (n, x);
+analyze minmax_filter_xt;
+select minmax_filter_endpoints($$
+  select max(x) filter (where y = 1) from minmax_filter_xt $$) as bigint_int,
+  minmax_filter_endpoints($$
+  select max(x) filter (where y = 1::bigint) from minmax_filter_xt $$) as bigint_bigint,
+  minmax_filter_endpoints($$
+  select max(x) filter (where 1::smallint = y) from minmax_filter_xt $$) as bigint_smallint_left,
+  minmax_filter_endpoints($$
+  select max(x) filter (where s = 1::bigint) from minmax_filter_xt $$) as smallint_bigint,
+  minmax_filter_endpoints($$
+  select max(x) filter (where f = 1::float4) from minmax_filter_xt $$) as float8_float4,
+  minmax_filter_endpoints($$
+  select max(x) filter (where n = 'a'::text) from minmax_filter_xt $$) as name_text,
+  max(x) filter (where y = 1), max(x) filter (where y = 1::bigint),
+  max(x) filter (where 1::smallint = y), max(x) filter (where s = 1::bigint),
+  max(x) filter (where f = 1::float4), max(x) filter (where n = 'a'::text)
+from minmax_filter_xt;
+-- values outside the range of the column's type are just not equal to anything
+select max(x) filter (where s = 100000), max(x) filter (where s = -100000::bigint),
+       max(x) filter (where y = 9223372036854775807),
+       max(x) filter (where y = -2147483649), max(x) filter (where y = 2147483648)
+from minmax_filter_xt;
+select minmax_filter_endpoints($$
+  select max(x) filter (where s = 100000) from minmax_filter_xt $$) as out_of_range;
+-- a parameter of another type
+prepare minmax_filter_xt_p(bigint) as
+  select max(x) filter (where s = $1) from minmax_filter_xt;
+set plan_cache_mode = force_generic_plan;
+explain (costs off) execute minmax_filter_xt_p(1);
+execute minmax_filter_xt_p(1);
+execute minmax_filter_xt_p(2);
+reset plan_cache_mode;
+deallocate minmax_filter_xt_p;
+-- not an equality operator of that family, or not applied to the bare column
+create function minmax_filter_xt_eq(int, bigint) returns bool
+  language sql immutable strict as 'select $1::bigint = $2';
+create operator === (leftarg = int, rightarg = bigint, function = int48eq);
+create operator ==== (leftarg = int, rightarg = bigint, function = minmax_filter_xt_eq);
+select minmax_filter_endpoints($$
+  select max(x) filter (where x === 1::bigint) from minmax_filter_xt $$) as outside_family,
+  minmax_filter_endpoints($$
+  select max(x) filter (where x ==== 1::bigint) from minmax_filter_xt $$) as not_leakproof,
+  minmax_filter_endpoints($$
+  select max(x) filter (where y::int = 1) from minmax_filter_xt $$) as cast_column,
+  minmax_filter_endpoints($$
+  select max(x) filter (where y = 1.0) from minmax_filter_xt $$) as numeric_constant,
+  minmax_filter_endpoints($$
+  select max(x) filter (where s in (1, 2)) from minmax_filter_xt $$) as in_list;
+drop operator === (int, bigint);
+drop operator ==== (int, bigint);
+drop function minmax_filter_xt_eq(int, bigint);
+drop table minmax_filter_xt;
+
+drop table minmax_filter_ev;
+drop function minmax_filter_endpoints(text);
+
 -- check for correct detection of nested-aggregate errors
 select max(min(unique1)) from tenk1;
 select (select max(min(unique1)) from int8_tbl) from tenk1;

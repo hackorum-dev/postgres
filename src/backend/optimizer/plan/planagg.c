@@ -16,6 +16,14 @@
  * non-optimizable aggregates, there's no point since we'll have to
  * scan all the rows anyway.
  *
+ * An aggregate with a FILTER clause is handled by adding the filter to the
+ * subquery's WHERE clause, for a narrow class of queries; see
+ * minmax_filtered_input_ok().  Such a query could not use this optimization
+ * before, so it must not become slower than ordinary aggregation because of
+ * it.  The first-row cost estimate cannot promise that for a scan that has to
+ * check some qual row by row, so for a query with any FILTER only scans that
+ * start at a match are considered; see index_path_is_bounded().
+ *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -29,7 +37,10 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "access/stratnum.h"
 #include "catalog/pg_aggregate.h"
+#include "catalog/pg_class.h"
+#include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
@@ -46,11 +57,17 @@
 #include "rewrite/rewriteManip.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
+#include "utils/typcache.h"
 
-static bool can_minmax_aggs(PlannerInfo *root, List **context);
+static bool can_minmax_aggs(PlannerInfo *root, List **context,
+							bool *has_filter);
+static bool minmax_filtered_input_ok(PlannerInfo *root, List *aggs_list,
+									 RangeTblEntry *rte, Index relid);
+static bool minmax_simple_local_var(Node *node, Index relid);
+static bool minmax_filter_expr_ok(Node *node, Index relid);
 static bool build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 							  Oid eqop, Oid sortop, bool reverse_sort,
-							  bool nulls_first);
+							  bool nulls_first, bool bounded_only);
 static void minmax_qp_callback(PlannerInfo *root, void *extra);
 static Oid	fetch_agg_sort_op(Oid aggfnoid);
 
@@ -78,6 +95,7 @@ preprocess_minmax_aggregates(PlannerInfo *root)
 	RangeTblRef *rtr;
 	RangeTblEntry *rte;
 	List	   *aggs_list;
+	bool		has_filter;
 	RelOptInfo *grouped_rel;
 	ListCell   *lc;
 
@@ -142,7 +160,19 @@ preprocess_minmax_aggregates(PlannerInfo *root)
 	 * as soon as we find one that isn't.
 	 */
 	aggs_list = NIL;
-	if (!can_minmax_aggs(root, &aggs_list))
+	has_filter = false;
+	if (!can_minmax_aggs(root, &aggs_list, &has_filter))
+		return;
+
+	/*
+	 * If any aggregate has a FILTER clause, the generated subqueries will
+	 * evaluate it (and the query's WHERE clause) in a different order and a
+	 * different number of times than the regular Agg node would.  Only accept
+	 * queries where that cannot be observed.  Queries without FILTER are not
+	 * subject to this extra check.
+	 */
+	if (has_filter &&
+		!minmax_filtered_input_ok(root, aggs_list, rte, rtr->rtindex))
 		return;
 
 	/*
@@ -174,9 +204,11 @@ preprocess_minmax_aggregates(PlannerInfo *root)
 		 * FIRST is more likely to be available if the operator is a
 		 * reverse-sort operator, so try that first if reverse.
 		 */
-		if (build_minmax_path(root, mminfo, eqop, mminfo->aggsortop, reverse, reverse))
+		if (build_minmax_path(root, mminfo, eqop, mminfo->aggsortop, reverse, reverse,
+							  has_filter))
 			continue;
-		if (build_minmax_path(root, mminfo, eqop, mminfo->aggsortop, reverse, !reverse))
+		if (build_minmax_path(root, mminfo, eqop, mminfo->aggsortop, reverse, !reverse,
+							  has_filter))
 			continue;
 
 		/* No indexable path for this aggregate, so fail */
@@ -235,7 +267,7 @@ preprocess_minmax_aggregates(PlannerInfo *root)
  * Returns false if a non-MIN/MAX aggregate is found, true otherwise.
  */
 static bool
-can_minmax_aggs(PlannerInfo *root, List **context)
+can_minmax_aggs(PlannerInfo *root, List **context, bool *has_filter)
 {
 	ListCell   *lc;
 
@@ -273,12 +305,12 @@ can_minmax_aggs(PlannerInfo *root, List **context)
 		/* note: we do not care if DISTINCT is mentioned ... */
 
 		/*
-		 * We might implement the optimization when a FILTER clause is present
-		 * by adding the filter to the quals of the generated subquery.  For
-		 * now, just punt.
+		 * A FILTER clause is handled by adding it to the quals of the
+		 * generated subquery.  Whether that is safe depends on the query as a
+		 * whole, so just note it here; see minmax_filtered_input_ok().
 		 */
 		if (aggref->aggfilter != NULL)
-			return false;
+			*has_filter = true;
 
 		aggsortop = fetch_agg_sort_op(aggref->aggfnoid);
 		if (!OidIsValid(aggsortop))
@@ -296,6 +328,7 @@ can_minmax_aggs(PlannerInfo *root, List **context)
 		mminfo->aggfnoid = aggref->aggfnoid;
 		mminfo->aggsortop = aggsortop;
 		mminfo->target = curTarget->expr;
+		mminfo->filter = aggref->aggfilter;
 		mminfo->subroot = NULL; /* don't compute path yet */
 		mminfo->path = NULL;
 		mminfo->pathcost = 0;
@@ -304,6 +337,177 @@ can_minmax_aggs(PlannerInfo *root, List **context)
 		*context = lappend(*context, mminfo);
 	}
 	return true;
+}
+
+/*
+ * minmax_filtered_input_ok
+ *		Extra admission checks for a query in which at least one MIN/MAX
+ *		aggregate has a FILTER clause.
+ *
+ * The generated subqueries evaluate each FILTER, together with the query's
+ * WHERE clause, as ordinary quals: possibly through an index, in a different
+ * order, for fewer rows (LIMIT 1), and once per aggregate rather than once
+ * per input row.  To keep that unobservable we accept only a deliberately
+ * narrow shape: a plain table, a query whose aggregate arguments are bare
+ * columns (so nothing a FILTER protects is evaluated early), and WHERE and
+ * FILTER clauses built only from boolean constants, boolean columns,
+ * IS [NOT] NULL tests on columns, "column = constant/external parameter"
+ * using an equality operator of the column type's default btree operator
+ * family (also across types, like bigint = int) when that is strict,
+ * immutable and leakproof, and AND of these.  Anything else is planned the
+ * ordinary way.
+ */
+static bool
+minmax_filtered_input_ok(PlannerInfo *root, List *aggs_list,
+						 RangeTblEntry *rte, Index relid)
+{
+	Query	   *parse = root->parse;
+	Node	   *jtnode;
+
+	/* ordinary, non-inherited, unsampled table without row security */
+	if (rte->rtekind != RTE_RELATION ||
+		rte->relkind != RELKIND_RELATION ||
+		rte->inh ||
+		rte->tablesample != NULL ||
+		rte->securityQuals != NIL ||
+		parse->hasRowSecurity ||
+		root->qual_security_level > 0)
+		return false;
+
+	/* the common WHERE conjuncts, at every FromExpr level */
+	jtnode = (Node *) parse->jointree;
+	while (IsA(jtnode, FromExpr))
+	{
+		FromExpr   *f = (FromExpr *) jtnode;
+
+		if (!minmax_filter_expr_ok(f->quals, relid))
+			return false;
+		jtnode = linitial(f->fromlist);
+	}
+
+	/* every aggregate argument and FILTER */
+	foreach_ptr(MinMaxAggInfo, mminfo, aggs_list)
+	{
+		if (!minmax_simple_local_var((Node *) mminfo->target, relid))
+			return false;
+		if (!minmax_filter_expr_ok((Node *) mminfo->filter, relid))
+			return false;
+	}
+
+	return true;
+}
+
+/*
+ * Is node a plain, non-composite user column of the relation with the given
+ * rangetable index, at the current query level?
+ */
+static bool
+minmax_simple_local_var(Node *node, Index relid)
+{
+	Var		   *var;
+
+	if (node == NULL || !IsA(node, Var))
+		return false;
+	var = (Var *) node;
+	return var->varno == relid &&
+		var->varlevelsup == 0 &&
+		var->varattno > 0 &&
+		bms_is_empty(var->varnullingrels) &&
+		!type_is_rowtype(var->vartype);
+}
+
+/*
+ * Does the (preprocessed) boolean expression or implicit-AND list use only
+ * the constructs described at minmax_filtered_input_ok()?  A NULL node is
+ * fine.  Unknown node types are rejected.
+ */
+static bool
+minmax_filter_expr_ok(Node *node, Index relid)
+{
+	if (node == NULL)
+		return true;
+
+	switch (nodeTag(node))
+	{
+		case T_List:
+			foreach_ptr(Node, elem, (List *) node)
+			{
+				if (!minmax_filter_expr_ok(elem, relid))
+					return false;
+			}
+			return true;
+		case T_Const:
+			return ((Const *) node)->consttype == BOOLOID;
+		case T_Var:
+			return ((Var *) node)->vartype == BOOLOID &&
+				minmax_simple_local_var(node, relid);
+		case T_NullTest:
+			{
+				NullTest   *nt = (NullTest *) node;
+
+				return !nt->argisrow &&
+					minmax_simple_local_var((Node *) nt->arg, relid);
+			}
+		case T_BoolExpr:
+			{
+				BoolExpr   *be = (BoolExpr *) node;
+
+				if (be->boolop != AND_EXPR)
+					return false;
+				return minmax_filter_expr_ok((Node *) be->args, relid);
+			}
+		case T_OpExpr:
+			{
+				OpExpr	   *op = (OpExpr *) node;
+				Node	   *left;
+				Node	   *right;
+				Node	   *other;
+				TypeCacheEntry *typentry;
+				Oid			opfunc;
+
+				if (list_length(op->args) != 2)
+					return false;
+				left = linitial(op->args);
+				right = lsecond(op->args);
+
+				/* "column = value", in either order */
+				if (minmax_simple_local_var(left, relid))
+					other = right;
+				else if (minmax_simple_local_var(right, relid))
+					other = left;
+				else
+					return false;
+				if (!IsA(other, Const) &&
+					!(IsA(other, Param) &&
+					  ((Param *) other)->paramkind == PARAM_EXTERN))
+					return false;
+
+				/*
+				 * The operator must be the one for these operand types, used
+				 * as it is, in the column type's default btree operator
+				 * family: for two types a cross-type member such as int84eq,
+				 * which an index on the column uses, too.
+				 */
+				typentry = lookup_type_cache(exprType(other == right ? left : right),
+											 TYPECACHE_BTREE_OPFAMILY);
+				if (!OidIsValid(typentry->btree_opf) ||
+					get_opfamily_member(typentry->btree_opf,
+										exprType(left), exprType(right),
+										BTEqualStrategyNumber) != op->opno)
+					return false;
+
+				/* ... implemented by a strict, immutable, leakproof function */
+				opfunc = get_opcode(op->opno);
+				if (!OidIsValid(opfunc) ||
+					!func_strict(opfunc) ||
+					func_volatile(opfunc) != PROVOLATILE_IMMUTABLE ||
+					!get_func_leakproof(opfunc))
+					return false;
+				return true;
+			}
+		default:
+			return false;
+	}
 }
 
 /*
@@ -316,7 +520,8 @@ can_minmax_aggs(PlannerInfo *root, List **context)
  */
 static bool
 build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
-				  Oid eqop, Oid sortop, bool reverse_sort, bool nulls_first)
+				  Oid eqop, Oid sortop, bool reverse_sort, bool nulls_first,
+				  bool bounded_only)
 {
 	PlannerInfo *subroot;
 	Query	   *parse;
@@ -326,6 +531,7 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 	SortGroupClause *sortcl;
 	RelOptInfo *final_rel;
 	Path	   *sorted_path;
+	List	   *candidate_paths;
 	Cost		path_cost;
 	double		path_fraction;
 
@@ -399,6 +605,23 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 		parse->jointree->quals = (Node *)
 			lcons(ntest, (List *) parse->jointree->quals);
 
+	/*
+	 * If the aggregate has a FILTER clause, it restricts this subquery's
+	 * input just like the WHERE clause does.  Use a fresh copy of the
+	 * parent's (already preprocessed) expression; it contains no outer
+	 * references, as checked in minmax_filtered_input_ok(), so no level
+	 * adjustment is needed.  Add each conjunct unless it is already present.
+	 */
+	if (mminfo->filter != NULL)
+	{
+		foreach_ptr(Node, qual, make_ands_implicit(copyObject(mminfo->filter)))
+		{
+			if (!list_member((List *) parse->jointree->quals, qual))
+				parse->jointree->quals = (Node *)
+					lappend((List *) parse->jointree->quals, qual);
+		}
+	}
+
 	/* Build suitable ORDER BY clause */
 	sortcl = makeNode(SortGroupClause);
 	sortcl->tleSortGroupRef = assignSortGroupRef(tle, subroot->processed_tlist);
@@ -423,6 +646,7 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 	 */
 	subroot->tuple_fraction = 1.0;
 	subroot->limit_tuples = 1.0;
+	subroot->minmax_bounded_only = bounded_only;
 
 	final_rel = query_planner(subroot, minmax_qp_callback, NULL);
 
@@ -444,8 +668,24 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 	else
 		path_fraction = 1.0;
 
+	/*
+	 * get_index_paths() hands only bounded index paths to add_path(), but an
+	 * extension can add paths of its own with set_rel_pathlist_hook.  Choose
+	 * among those that are bounded index paths, again.
+	 */
+	candidate_paths = final_rel->pathlist;
+	if (bounded_only)
+	{
+		candidate_paths = NIL;
+		foreach_ptr(Path, path, final_rel->pathlist)
+		{
+			if (IsA(path, IndexPath) && index_path_is_bounded((IndexPath *) path))
+				candidate_paths = lappend(candidate_paths, path);
+		}
+	}
+
 	sorted_path =
-		get_cheapest_fractional_path_for_pathkeys(final_rel->pathlist,
+		get_cheapest_fractional_path_for_pathkeys(candidate_paths,
 												  subroot->query_pathkeys,
 												  NULL,
 												  path_fraction);

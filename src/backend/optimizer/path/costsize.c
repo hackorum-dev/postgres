@@ -173,7 +173,6 @@ typedef struct
 	QualCost	total;
 } cost_qual_eval_context;
 
-static List *extract_nonindex_conditions(List *qual_clauses, List *indexclauses);
 static MergeScanSelCache *cached_scansel(PlannerInfo *root,
 										 RestrictInfo *rinfo,
 										 PathKey *pathkey);
@@ -837,7 +836,7 @@ cost_index(IndexPath *path, PlannerInfo *root, double loop_count,
  * qual_clauses, and the result, are lists of RestrictInfos.
  * indexclauses is a list of IndexClauses.
  */
-static List *
+List *
 extract_nonindex_conditions(List *qual_clauses, List *indexclauses)
 {
 	List	   *result = NIL;

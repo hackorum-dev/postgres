@@ -746,7 +746,8 @@ get_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	{
 		IndexPath  *ipath = (IndexPath *) lfirst(lc);
 
-		if (index->amhasgettuple)
+		if (index->amhasgettuple &&
+			(!root->minmax_bounded_only || index_path_is_bounded(ipath)))
 			add_path(rel, (Path *) ipath);
 
 		if (index->amhasgetbitmap &&
@@ -769,6 +770,66 @@ get_index_paths(PlannerInfo *root, RelOptInfo *rel,
 									   NULL);
 		*bitindexpaths = list_concat(*bitindexpaths, indexpaths);
 	}
+}
+
+/*
+ * index_path_is_bounded
+ *		Is the first entry that an ordered scan of this path reads a match
+ *		for every restriction on the table?
+ *
+ * This is for the MIN/MAX subqueries of a query with a FILTER, where the
+ * first-row cost estimate (see build_minmax_path()) is not to be trusted
+ * unless the scan cannot pass over entries that fail some qual: the
+ * statistics cannot tell whether the first match is the first or the last
+ * entry.  It has to be decided here, before add_path(), because a path that
+ * is cheaper to read in full can otherwise discard a bounded one.
+ *
+ * The path is bounded if nothing is left to check row by row (qpquals, as
+ * for costing: the index predicate has removed what it implies, and a lossy
+ * index condition counts as left) and if every index condition delimits the
+ * range read: an equality on a leading column with equalities on all columns
+ * before it, or a null test (the "IS NOT NULL" on the aggregate's argument,
+ * which excludes the entries at one end).  Without equality constraints on
+ * the preceding columns, a condition on a later column does not define a
+ * single range, even if a skip scan can skip some index pages.  A
+ * parameterized path or one ordered by distance is never bounded.  The
+ * caller makes sure that the order is the one we want.
+ *
+ * The first entry may still be invisible to the snapshot, and the heap
+ * visits to find that out are not a cost the planner can see.
+ */
+bool
+index_path_is_bounded(IndexPath *ipath)
+{
+	IndexOptInfo *index = ipath->indexinfo;
+	int			neqcols = 0;
+	ListCell   *lc;
+
+	if (index->relam != BTREE_AM_OID || ipath->path.param_info != NULL ||
+		ipath->indexorderbys != NIL ||
+		extract_nonindex_conditions(index->indrestrictinfo,
+									ipath->indexclauses) != NIL)
+		return false;
+
+	/* the clauses are in index column order */
+	foreach(lc, ipath->indexclauses)
+	{
+		IndexClause *iclause = lfirst_node(IndexClause, lc);
+		Node	   *qual;
+
+		if (iclause->indexcol > neqcols || iclause->indexcols != NIL ||
+			list_length(iclause->indexquals) != 1)
+			return false;
+		qual = (Node *) linitial_node(RestrictInfo, iclause->indexquals)->clause;
+		if (IsA(qual, OpExpr) &&
+			get_op_opfamily_strategy(((OpExpr *) qual)->opno,
+									 index->opfamily[iclause->indexcol]) ==
+			BTEqualStrategyNumber)
+			neqcols = Max(neqcols, iclause->indexcol + 1);
+		else if (!IsA(qual, NullTest))
+			return false;
+	}
+	return true;
 }
 
 /*

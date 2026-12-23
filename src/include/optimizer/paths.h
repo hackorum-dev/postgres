@@ -80,6 +80,7 @@ extern void generate_partitionwise_join_paths(PlannerInfo *root,
  *	  routines to generate index paths
  */
 extern void create_index_paths(PlannerInfo *root, RelOptInfo *rel);
+extern bool index_path_is_bounded(IndexPath *ipath);
 extern bool relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 										  List *restrictlist,
 										  List *base_restrictions);

@@ -636,6 +636,12 @@ struct PlannerInfo
 	Cardinality limit_tuples;
 
 	/*
+	 * True while planning a MIN/MAX subquery of a query with a FILTER: index
+	 * paths are considered only if index_path_is_bounded()
+	 */
+	bool		minmax_bounded_only;
+
+	/*
 	 * Minimum security_level for quals. Note: qual_security_level is zero if
 	 * there are no securityQuals.
 	 */
@@ -3499,6 +3505,13 @@ typedef struct MinMaxAggInfo
 
 	/* expression we are aggregating on */
 	Expr	   *target;
+
+	/*
+	 * the aggregate's FILTER expression as it appears in the parent query
+	 * (not a copy that has been adjusted for the subquery), or NULL if none.
+	 * Together with aggfnoid and target, this identifies the result Param.
+	 */
+	Expr	   *filter;
 
 	/*
 	 * modified "root" for planning the subquery; not printed, too large, not
