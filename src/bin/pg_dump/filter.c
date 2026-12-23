@@ -252,6 +252,7 @@ read_quoted_string(FilterStateData *fstate,
 
 			appendPQExpBufferChar(pattern, '\n');
 			fstate->lineno++;
+			continue;
 		}
 
 		if (*str == '"')
