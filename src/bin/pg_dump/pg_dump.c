@@ -603,7 +603,6 @@ main(int argc, char **argv)
 
 			case 'e':			/* include extension(s) */
 				simple_string_list_append(&extension_include_patterns, optarg);
-				dopt.include_everything = false;
 				break;
 
 			case 'E':			/* Dump encoding */
