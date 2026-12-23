@@ -1398,6 +1398,32 @@ SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (SELECT 1) ON ERROR) FROM test_
 ERROR:  can only specify a constant, non-aggregate function, or operator expression for DEFAULT
 LINE 1: SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (SELECT 1) ...
                                                          ^
+-- Disallowed nodes must also be rejected when nested in function/operator args
+SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT abs(b) ON ERROR) FROM test_jsonb_mutability;
+ERROR:  DEFAULT expression must not contain column references
+LINE 1: SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT abs(b) ON E...
+                                                         ^
+SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + count(*)) ON ERROR) FROM test_jsonb_mutability;
+ERROR:  can only specify a constant, non-aggregate function, or operator expression for DEFAULT
+LINE 1: SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + count(...
+                                                          ^
+SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + row_number() OVER ()) ON ERROR) FROM test_jsonb_mutability;
+ERROR:  can only specify a constant, non-aggregate function, or operator expression for DEFAULT
+LINE 1: SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + row_nu...
+                                                          ^
+SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + (SELECT 1)) ON ERROR) FROM test_jsonb_mutability;
+ERROR:  can only specify a constant, non-aggregate function, or operator expression for DEFAULT
+LINE 1: SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + (SELEC...
+                                                          ^
+SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + (SELECT b)) ON ERROR) FROM test_jsonb_mutability;
+ERROR:  can only specify a constant, non-aggregate function, or operator expression for DEFAULT
+LINE 1: SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + (SELEC...
+                                                          ^
+-- Reference to a column of an outer query level
+SELECT (SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING int DEFAULT (0 + t.x) ON EMPTY)) FROM (VALUES (1)) t(x);
+ERROR:  can only specify a constant, non-aggregate function, or operator expression for DEFAULT
+LINE 1: ...ON_VALUE(jsonb '{}', '$.a' RETURNING int DEFAULT (0 + t.x) O...
+                                                             ^
 DROP TABLE test_jsonb_mutability;
 DROP FUNCTION ret_setint;
 CREATE DOMAIN queryfuncs_test_domain AS text CHECK (value <> 'foo');

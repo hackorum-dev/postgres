@@ -4813,37 +4813,34 @@ transformJsonPassingArgs(ParseState *pstate, const char *constructName,
 }
 
 /*
- * Recursively checks if the given expression, or its sub-node in some cases,
- * is valid for using as an ON ERROR / ON EMPTY DEFAULT expression.
+ * Recursively checks whether the given expression contains any node that is not
+ * allowed in an ON ERROR ON EMPTY DEFAULT expression
  */
 static bool
-ValidJsonBehaviorDefaultExpr(Node *expr, void *context)
+InvalidJsonBehaviorDefaultExpr(Node *expr, void *context)
 {
 	if (expr == NULL)
 		return false;
 
 	switch (nodeTag(expr))
 	{
-			/* Acceptable expression nodes */
+		case T_ArrayCoerceExpr:
+		case T_CaseTestExpr:
+		case T_CoerceToDomain:
+		case T_CoerceViaIO:
+		case T_CollateExpr:
 		case T_Const:
+		case T_ConvertRowtypeExpr:
 		case T_FuncExpr:
 		case T_OpExpr:
-			return true;
-
-			/* Acceptable iff arg of the following nodes is one of the above */
-		case T_CoerceViaIO:
-		case T_CoerceToDomain:
-		case T_ArrayCoerceExpr:
-		case T_ConvertRowtypeExpr:
 		case T_RelabelType:
-		case T_CollateExpr:
-			return expression_tree_walker(expr, ValidJsonBehaviorDefaultExpr,
+			return expression_tree_walker(expr, InvalidJsonBehaviorDefaultExpr,
 										  context);
 		default:
 			break;
 	}
 
-	return false;
+	return true;
 }
 
 /*
@@ -4871,15 +4868,20 @@ transformJsonBehavior(ParseState *pstate, JsonExpr *jsexpr,
 
 			expr = transformExprRecurse(pstate, behavior->expr);
 
-			if (!ValidJsonBehaviorDefaultExpr(expr, NULL))
-				ereport(ERROR,
-						(errcode(ERRCODE_DATATYPE_MISMATCH),
-						 errmsg("can only specify a constant, non-aggregate function, or operator expression for DEFAULT"),
-						 parser_errposition(pstate, exprLocation(expr))));
+			/*
+			 * InvalidJsonBehaviorDefaultExpr() would also reject column
+			 * references, but check for them first to give a more specific
+			 * error message.
+			 */
 			if (contain_var_clause(expr))
 				ereport(ERROR,
 						(errcode(ERRCODE_DATATYPE_MISMATCH),
 						 errmsg("DEFAULT expression must not contain column references"),
+						 parser_errposition(pstate, exprLocation(expr))));
+			if (InvalidJsonBehaviorDefaultExpr(expr, NULL))
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("can only specify a constant, non-aggregate function, or operator expression for DEFAULT"),
 						 parser_errposition(pstate, exprLocation(expr))));
 			if (expression_returns_set(expr))
 				ereport(ERROR,

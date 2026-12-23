@@ -460,6 +460,14 @@ SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT ret_setint() ON ERROR) FROM tes
 SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT b + 1 ON ERROR) FROM test_jsonb_mutability;
 SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT sum(1) over() ON ERROR) FROM test_jsonb_mutability;
 SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (SELECT 1) ON ERROR) FROM test_jsonb_mutability;
+-- Disallowed nodes must also be rejected when nested in function/operator args
+SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT abs(b) ON ERROR) FROM test_jsonb_mutability;
+SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + count(*)) ON ERROR) FROM test_jsonb_mutability;
+SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + row_number() OVER ()) ON ERROR) FROM test_jsonb_mutability;
+SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + (SELECT 1)) ON ERROR) FROM test_jsonb_mutability;
+SELECT JSON_QUERY(js, '$'  RETURNING int DEFAULT (0 + (SELECT b)) ON ERROR) FROM test_jsonb_mutability;
+-- Reference to a column of an outer query level
+SELECT (SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING int DEFAULT (0 + t.x) ON EMPTY)) FROM (VALUES (1)) t(x);
 DROP TABLE test_jsonb_mutability;
 DROP FUNCTION ret_setint;
 
