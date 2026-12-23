@@ -1222,6 +1222,8 @@ SELECT 'backslash' COLLATE ignore_accents LIKE 'back\\slash%';
 -- foreign keys (mixing different nondeterministic collations not allowed)
 CREATE TABLE test10pk (x text COLLATE case_sensitive PRIMARY KEY);
 CREATE TABLE test10fk (x text COLLATE case_insensitive REFERENCES test10pk (x) ON UPDATE CASCADE ON DELETE CASCADE);  -- error
+-- a column of a noncollatable type counts as having the default collation
+CREATE TABLE test10self (x text COLLATE case_insensitive PRIMARY KEY, y "char" REFERENCES test10self);  -- error
 
 CREATE TABLE test11pk (x text COLLATE case_insensitive PRIMARY KEY);
 CREATE TABLE test11fk (x text COLLATE case_sensitive REFERENCES test11pk (x) ON UPDATE CASCADE ON DELETE CASCADE);  -- error
