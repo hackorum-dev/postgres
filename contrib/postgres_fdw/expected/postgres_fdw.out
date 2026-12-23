@@ -4306,6 +4306,56 @@ select c2, percentile_disc(f_dirarg_ext(c2/10::numeric)) within group (order by 
 alter extension postgres_fdw drop function f_dirarg_ext(numeric);
 drop function f_dirarg_ext(numeric);
 drop function f_dirarg_local(numeric);
+-- A collation not derived from a foreign column must keep the aggregate local,
+-- even if the aggregate has no input collation.  That is the case for variadic
+-- "any" aggregates, and when only an ORDER BY expression is collatable.
+explain (verbose, costs off)
+select rank('1' collate "C") within group (order by c3) from ft1;
+                                QUERY PLAN                                
+--------------------------------------------------------------------------
+ Aggregate
+   Output: rank('1'::text COLLATE "C") WITHIN GROUP (ORDER BY (c3)::text)
+   ->  Foreign Scan on public.ft1
+         Output: c3
+         Remote SQL: SELECT c3 FROM "S 1"."T 1"
+(5 rows)
+
+explain (verbose, costs off)
+select rank('1') within group (order by c3 collate "C") from ft1;
+                          QUERY PLAN                          
+--------------------------------------------------------------
+ Aggregate
+   Output: rank('1'::text) WITHIN GROUP (ORDER BY (c3)::text)
+   ->  Foreign Scan on public.ft1
+         Output: c3
+         Remote SQL: SELECT c3 FROM "S 1"."T 1"
+(5 rows)
+
+explain (verbose, costs off)
+select array_agg(c1 order by c3 collate "C") from ft1 where c1 < 10;
+                                    QUERY PLAN                                    
+----------------------------------------------------------------------------------
+ Aggregate
+   Output: array_agg(c1 ORDER BY (c3)::text)
+   ->  Sort
+         Output: c1, c3
+         Sort Key: ft1.c3 COLLATE "C"
+         ->  Foreign Scan on public.ft1
+               Output: c1, c3
+               Remote SQL: SELECT "C 1", c3 FROM "S 1"."T 1" WHERE (("C 1" < 10))
+(8 rows)
+
+-- With the foreign column's own collation, it is still pushed down.
+explain (verbose, costs off)
+select rank('1') within group (order by c3) from ft1;
+                                           QUERY PLAN                                            
+-------------------------------------------------------------------------------------------------
+ Foreign Scan
+   Output: (rank('1'::text) WITHIN GROUP (ORDER BY c3))
+   Relations: Aggregate on (public.ft1)
+   Remote SQL: SELECT rank('1'::text) WITHIN GROUP (ORDER BY c3 ASC NULLS LAST) FROM "S 1"."T 1"
+(4 rows)
+
 -- Using multiple arguments within aggregates
 explain (verbose, costs off)
 select c1, rank(c1, c2) within group (order by c1, c2) from ft1 group by c1, c2 having c1 = 6 order by 1;
