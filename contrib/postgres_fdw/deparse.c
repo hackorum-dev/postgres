@@ -1049,7 +1049,15 @@ foreign_expr_walker(Node *node,
 				 * foreign Var, it can't be sent to remote.
 				 */
 				if (agg->inputcollid == InvalidOid)
-					 /* OK, inputs are all noncollatable */ ;
+				{
+					/*
+					 * Inputs can still be collatable, e.g. for VARIADIC "any"
+					 * aggregates or ORDER BY expressions, so reject any unsafe
+					 * collation.
+					 */
+					if (inner_cxt.state == FDW_COLLATE_UNSAFE)
+						return false;
+				}
 				else if (inner_cxt.state != FDW_COLLATE_SAFE ||
 						 agg->inputcollid != inner_cxt.collation)
 					return false;

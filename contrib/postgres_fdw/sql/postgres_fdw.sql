@@ -1291,6 +1291,19 @@ alter extension postgres_fdw drop function f_dirarg_ext(numeric);
 drop function f_dirarg_ext(numeric);
 drop function f_dirarg_local(numeric);
 
+-- A collation not derived from a foreign column must keep the aggregate local,
+-- even if the aggregate has no input collation.  That is the case for variadic
+-- "any" aggregates, and when only an ORDER BY expression is collatable.
+explain (verbose, costs off)
+select rank('1' collate "C") within group (order by c3) from ft1;
+explain (verbose, costs off)
+select rank('1') within group (order by c3 collate "C") from ft1;
+explain (verbose, costs off)
+select array_agg(c1 order by c3 collate "C") from ft1 where c1 < 10;
+-- With the foreign column's own collation, it is still pushed down.
+explain (verbose, costs off)
+select rank('1') within group (order by c3) from ft1;
+
 -- Using multiple arguments within aggregates
 explain (verbose, costs off)
 select c1, rank(c1, c2) within group (order by c1, c2) from ft1 group by c1, c2 having c1 = 6 order by 1;
