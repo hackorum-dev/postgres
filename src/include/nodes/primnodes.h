@@ -235,7 +235,8 @@ typedef struct Expr
  *
  * In the parser, varnosyn and varattnosyn are either identical to
  * varno/varattno, or they specify the column's position in an aliased JOIN
- * RTE that hides the semantic referent RTE's refname.  This is a syntactic
+ * RTE that hides the semantic referent RTE's refname, or in the expansion
+ * of a whole-row reference to a JOIN USING alias.  This is a syntactic
  * identifier as opposed to the semantic identifier; it tells ruleutils.c
  * how to print the Var properly.  varnosyn/varattnosyn retain their values
  * throughout planning and execution, so they are particularly helpful to

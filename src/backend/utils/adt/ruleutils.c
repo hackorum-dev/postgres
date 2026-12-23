@@ -3968,8 +3968,9 @@ set_rtable_names(deparse_namespace *dpns, List *parent_namespaces,
 		}
 		else if (rte->rtekind == RTE_JOIN)
 		{
-			/* Unnamed join has no refname */
-			refname = NULL;
+			/* Assign USING aliases unique names too. */
+			refname = rte->join_using_alias ?
+				rte->join_using_alias->aliasname : NULL;
 		}
 		else
 		{
@@ -7836,12 +7837,8 @@ get_variable(Var *var, int levelsup, bool istoplevel, deparse_context *context)
 			}
 		}
 
-		/*
-		 * Unnamed join has no refname.  (Note: since it's unnamed, there is
-		 * no way the user could have referenced it to create a whole-row Var
-		 * for it.  So we don't have to cover that case below.)
-		 */
-		Assert(refname == NULL);
+		/* A USING alias names only the merged columns, not the join. */
+		refname = NULL;
 	}
 
 	if (attnum == InvalidAttrNumber)
@@ -9312,6 +9309,51 @@ get_json_expr_options(JsonExpr *jsexpr, deparse_context *context,
 		get_json_behavior(jsexpr->on_error, context, "ERROR");
 }
 
+/*
+ * Recover a JOIN USING alias expanded by transformWholeRowRef().  Even
+ * an explicit ROW(j.f1, 42) can have the right names and first Var, so
+ * check every field against the USING list we will actually print.
+ */
+static const char *
+get_using_alias(RowExpr *row, deparse_context *context)
+{
+	Var		   *first;
+	deparse_namespace *dpns;
+	RangeTblEntry *rte;
+	deparse_columns *cols;
+	ListCell   *lc;
+
+	if (row->row_typeid != RECORDOID || !row->args ||
+		!IsA(linitial(row->args), Var))
+		return NULL;
+	first = linitial_node(Var, row->args);
+	if (!first->varnosyn ||
+		first->varlevelsup >= list_length(context->namespaces))
+		return NULL;
+	dpns = list_nth(context->namespaces, first->varlevelsup);
+	if (dpns->plan || first->varnosyn > list_length(dpns->rtable_columns))
+		return NULL;
+	rte = rt_fetch(first->varnosyn, dpns->rtable);
+	if (!rte->join_using_alias || rte->alias)
+		return NULL;
+
+	cols = deparse_columns_fetch(first->varnosyn, dpns);
+	if (list_length(cols->usingNames) != list_length(row->args) ||
+		list_length(row->colnames) != list_length(row->args))
+		return NULL;
+	foreach(lc, row->args)
+	{
+		Var		   *var = lfirst(lc);
+		int			i = foreach_current_index(lc);
+
+		if (!IsA(var, Var) || var->varlevelsup != first->varlevelsup ||
+			var->varnosyn != first->varnosyn || var->varattnosyn != i + 1 ||
+			strcmp(cols->colnames[i], strVal(list_nth(row->colnames, i))))
+			return NULL;
+	}
+	return list_nth(dpns->rtable_names, first->varnosyn - 1);
+}
+
 /* ----------
  * get_rule_expr			- Parse back an expression
  *
@@ -9991,6 +10033,15 @@ get_rule_expr(Node *node, deparse_context *context,
 				ListCell   *arg;
 				int			i;
 				char	   *sep;
+				const char *alias = get_using_alias(rowexpr, context);
+
+				if (alias)
+				{
+					/* Prevent star expansion inside another ROW(). */
+					appendStringInfo(buf, "(%s.*)::pg_catalog.record",
+									 quote_identifier(alias));
+					break;
+				}
 
 				/*
 				 * If it's a named type and not RECORD, we may have to skip
@@ -12916,8 +12967,13 @@ get_from_clause_item(Node *jtnode, Query *query, deparse_context *context)
 			appendStringInfoChar(buf, ')');
 
 			if (j->join_using_alias)
-				appendStringInfo(buf, " AS %s",
-								 quote_identifier(j->join_using_alias->aliasname));
+			{
+				/* A regular alias on the join hides the USING alias. */
+				char	   *name = j->alias ? j->join_using_alias->aliasname :
+					get_rtable_name(j->rtindex, context);
+
+				appendStringInfo(buf, " AS %s", quote_identifier(name));
+			}
 		}
 		else if (j->quals)
 		{
