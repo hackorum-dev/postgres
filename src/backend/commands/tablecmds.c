@@ -11089,14 +11089,21 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 		/*
 		 * There had better be a primary equality operator for the index.
-		 * We'll use it for PK = PK comparisons.
+		 * We'll use it for PK = PK comparisons.  A user-defined operator
+		 * class might lack one, though, because CREATE OPERATOR CLASS does
+		 * not check for that.
 		 */
 		ppeqop = get_opfamily_member(opfamily, opcintype, opcintype,
 									 eqstrategy);
 
 		if (!OidIsValid(ppeqop))
-			elog(ERROR, "missing operator %d(%u,%u) in opfamily %u",
-				 eqstrategy, opcintype, opcintype, opfamily);
+			ereport(ERROR,
+					errcode(ERRCODE_UNDEFINED_OBJECT),
+					for_overlaps
+					? errmsg("could not identify an overlaps operator for foreign key")
+					: errmsg("could not identify an equality operator for foreign key"),
+					errdetail("There is no suitable operator in operator family \"%s\" for access method \"%s\".",
+							  get_opfamily_name(opfamily, false), get_am_name(amid)));
 
 		/*
 		 * Are there equality operators that take exactly the FK type? Assume
