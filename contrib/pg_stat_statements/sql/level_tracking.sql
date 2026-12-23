@@ -487,6 +487,22 @@ DROP TRIGGER audit_after_trigger ON test_trigger;
 DROP FUNCTION audit_trigger_func();
 DROP TABLE audit_table, test_trigger;
 
+-- Utility statement in a PL/pgSQL function, run several times from a cached
+-- plan.
+SET pg_stat_statements.track = 'all';
+SET pg_stat_statements.track_utility = TRUE;
+CREATE FUNCTION utility_in_plpgsql() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  SET LOCAL work_mem = '1MB';
+END; $$;
+SELECT pg_stat_statements_reset() IS NOT NULL AS t;
+SELECT utility_in_plpgsql();
+SELECT utility_in_plpgsql();
+SELECT toplevel, calls, query FROM pg_stat_statements
+  ORDER BY query COLLATE "C", toplevel;
+DROP FUNCTION utility_in_plpgsql();
+RESET pg_stat_statements.track_utility;
+
 --
 -- pg_stat_statements.track = none
 --

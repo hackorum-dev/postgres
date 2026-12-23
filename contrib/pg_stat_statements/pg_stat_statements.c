@@ -1151,8 +1151,12 @@ pgss_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	 * configured to track utility statements, in the unlikely possibility
 	 * that user configured another extension to handle utility statements
 	 * only.
+	 *
+	 * Don't do this if the statement comes from a plan cache, as it must not
+	 * be modified.  The zero would persist there, and all later executions of
+	 * the same plan would be ignored.
 	 */
-	if (enabled)
+	if (enabled && !readOnlyTree)
 		pstmt->queryId = INT64CONST(0);
 
 	/*

@@ -162,3 +162,25 @@ SELECT query, calls FROM pg_stat_statements ORDER BY query COLLATE "C";
  SELECT pg_stat_statements_reset() IS NOT NULL AS t         |     1
 (3 rows)
 
+-- Utility statements run several times from a cached plan
+SET pg_stat_statements.track_utility = TRUE;
+BEGIN \parse stmt_begin
+COMMIT \parse stmt_commit
+SELECT pg_stat_statements_reset() IS NOT NULL AS t;
+ t 
+---
+ t
+(1 row)
+
+\bind_named stmt_begin \g
+\bind_named stmt_commit \g
+\bind_named stmt_begin \g
+\bind_named stmt_commit \g
+SELECT calls, query FROM pg_stat_statements ORDER BY query COLLATE "C";
+ calls |                       query                        
+-------+----------------------------------------------------
+     2 | BEGIN
+     2 | COMMIT
+     1 | SELECT pg_stat_statements_reset() IS NOT NULL AS t
+(3 rows)
+
