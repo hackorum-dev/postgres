@@ -11158,11 +11158,17 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 							   format_type_be(pktype))));
 
 		/*
-		 * This shouldn't be possible, but better check to make sure we have a
-		 * consistent state for the check below.
+		 * Usually, the key columns are either both collatable or both not.
+		 * But an implicit cast can connect a collatable type and a
+		 * noncollatable one; for example, a column of type "char" can
+		 * reference a column of type text.  Casting a noncollatable value to
+		 * a collatable type normally yields the default collation, so treat a
+		 * column that has no collation as having the default collation here.
 		 */
-		if ((OidIsValid(pkcoll) && !OidIsValid(fkcoll)) || (!OidIsValid(pkcoll) && OidIsValid(fkcoll)))
-			elog(ERROR, "key columns are not both collatable");
+		if (OidIsValid(pkcoll) && !OidIsValid(fkcoll))
+			fkcoll = DEFAULT_COLLATION_OID;
+		else if (!OidIsValid(pkcoll) && OidIsValid(fkcoll))
+			pkcoll = DEFAULT_COLLATION_OID;
 
 		if (OidIsValid(pkcoll) && OidIsValid(fkcoll))
 		{
@@ -11229,8 +11235,10 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 			new_pathtype = findFkeyCast(pfeqop_right, new_fktype,
 										&new_castfunc);
 
-			old_fkcoll = attr->attcollation;
-			new_fkcoll = fkcoll;
+			/* As above, no collation counts as the default collation */
+			old_fkcoll = OidIsValid(attr->attcollation) ?
+				attr->attcollation : DEFAULT_COLLATION_OID;
+			new_fkcoll = OidIsValid(fkcoll) ? fkcoll : DEFAULT_COLLATION_OID;
 
 			/*
 			 * Upon a change to the cast from the FK column to its pfeqop

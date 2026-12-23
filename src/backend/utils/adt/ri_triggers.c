@@ -4025,12 +4025,20 @@ ri_CompareWithCast(Oid eq_opr, Oid typeid, Oid collid,
 	 * that both collations have the same notion of equality (either they are
 	 * both deterministic or else they are both the same).
 	 *
+	 * If our column is not collatable, the operator might still need a
+	 * collation, because we might have cast the values to a collatable type
+	 * above.  Use the default collation then, like a query containing such a
+	 * cast would.
+	 *
 	 * With range/multirangetypes, the collation of the base type is stored as
 	 * part of the rangetype (pg_range.rngcollation), and always used, so
 	 * there is no danger of inconsistency even using a non-equals operator.
 	 * But if we support arbitrary types with PERIOD, we should perhaps just
 	 * always force a re-check.
 	 */
+	if (!OidIsValid(collid))
+		collid = DEFAULT_COLLATION_OID;
+
 	return DatumGetBool(FunctionCall2Coll(&entry->eq_opr_finfo, collid, lhs, rhs));
 }
 

@@ -729,6 +729,37 @@ UPDATE FKTABLE SET ftest1 = ftest1;	-- should succeed
 UPDATE FKTABLE SET ftest1 = ftest1 + 1;	-- should fail
 DROP TABLE FKTABLE;
 DROP TABLE PKTABLE;
+-- This should also work, because "char" implicitly promotes to text, even
+-- though only one of these types is collatable
+CREATE TABLE PKTABLE (ptest1 text PRIMARY KEY);
+INSERT INTO PKTABLE VALUES('a'), ('b');
+CREATE TABLE FKTABLE (ftest1 "char" REFERENCES pktable ON UPDATE CASCADE);
+-- Check it actually works
+INSERT INTO FKTABLE VALUES('a');		-- should succeed
+INSERT INTO FKTABLE VALUES('c');		-- should fail
+UPDATE FKTABLE SET ftest1 = ftest1;	-- should succeed
+UPDATE FKTABLE SET ftest1 = 'b';	-- should succeed
+UPDATE FKTABLE SET ftest1 = 'c';	-- should fail
+UPDATE PKTABLE SET ptest1 = 'd' WHERE ptest1 = 'b';	-- should cascade
+SELECT * FROM FKTABLE;
+-- Likewise when adding the constraint to an existing table
+ALTER TABLE FKTABLE DROP CONSTRAINT fktable_ftest1_fkey;
+INSERT INTO FKTABLE VALUES('c');
+ALTER TABLE FKTABLE ADD FOREIGN KEY (ftest1) REFERENCES pktable;	-- should fail
+DELETE FROM FKTABLE WHERE ftest1 = 'c';
+ALTER TABLE FKTABLE ADD FOREIGN KEY (ftest1) REFERENCES pktable;	-- should succeed
+DROP TABLE FKTABLE;
+DROP TABLE PKTABLE;
+-- The same goes for a collatable type that promotes to a noncollatable one
+CREATE TABLE PKTABLE (ptest1 bytea PRIMARY KEY);
+INSERT INTO PKTABLE VALUES('a'), ('b');
+CREATE TABLE FKTABLE (ftest1 pg_mcv_list REFERENCES pktable);
+UPDATE PKTABLE SET ptest1 = 'c' WHERE ptest1 = 'a';	-- should succeed
+DELETE FROM PKTABLE WHERE ptest1 = 'b';	-- should succeed
+-- Changing the column type re-creates the constraint
+ALTER TABLE FKTABLE ALTER COLUMN ftest1 TYPE bytea;
+DROP TABLE FKTABLE;
+DROP TABLE PKTABLE;
 
 -- Two columns, two tables
 CREATE TABLE PKTABLE (ptest1 int, ptest2 inet, PRIMARY KEY(ptest1, ptest2));

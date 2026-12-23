@@ -3289,6 +3289,10 @@ CREATE TABLE test10pk (x text COLLATE case_sensitive PRIMARY KEY);
 CREATE TABLE test10fk (x text COLLATE case_insensitive REFERENCES test10pk (x) ON UPDATE CASCADE ON DELETE CASCADE);  -- error
 ERROR:  foreign key constraint "test10fk_x_fkey" cannot be implemented
 DETAIL:  Key columns "x" of the referencing table and "x" of the referenced table have incompatible collations: "case_insensitive" and "case_sensitive".  If either collation is nondeterministic, then both collations have to be the same.
+-- a column of a noncollatable type counts as having the default collation
+CREATE TABLE test10self (x text COLLATE case_insensitive PRIMARY KEY, y "char" REFERENCES test10self);  -- error
+ERROR:  foreign key constraint "test10self_y_fkey" cannot be implemented
+DETAIL:  Key columns "y" of the referencing table and "x" of the referenced table have incompatible collations: "default" and "case_insensitive".  If either collation is nondeterministic, then both collations have to be the same.
 CREATE TABLE test11pk (x text COLLATE case_insensitive PRIMARY KEY);
 CREATE TABLE test11fk (x text COLLATE case_sensitive REFERENCES test11pk (x) ON UPDATE CASCADE ON DELETE CASCADE);  -- error
 ERROR:  foreign key constraint "test11fk_x_fkey" cannot be implemented
