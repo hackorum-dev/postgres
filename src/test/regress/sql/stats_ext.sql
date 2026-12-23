@@ -960,6 +960,62 @@ SELECT * FROM check_estimated_rows('SELECT * FROM functional_dependencies_multi 
 DROP TABLE functional_dependencies_multi;
 
 -- MCV lists
+-- NOT must not match NULL values in a multivariate MCV list.
+CREATE TABLE mcv_not_test (a boolean, b integer) WITH (autovacuum_enabled = off);
+INSERT INTO mcv_not_test
+SELECT CASE WHEN i <= 400 THEN false WHEN i <= 800 THEN NULL ELSE true END,
+       CASE WHEN i <= 800 THEN 1 ELSE 2 END
+FROM generate_series(1, 1000) AS s(i);
+CREATE STATISTICS mcv_not_stats (mcv) ON a, b FROM mcv_not_test;
+ANALYZE mcv_not_test;
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_test WHERE NOT a AND b = 1');
+-- Both OR arms use two dimensions, so MCV estimates their frequencies too.
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_test WHERE (NOT a AND b = 1) OR (a AND b = 2)');
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_test WHERE (NOT a AND b = 1) OR (a IS NOT NULL AND b >= 1)');
+DROP STATISTICS mcv_not_stats;
+CREATE STATISTICS mcv_not_stats (mcv) ON (nullif(a, true)), b FROM mcv_not_test;
+ANALYZE mcv_not_test;
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_test WHERE NOT nullif(a, true) AND b = 1');
+DROP TABLE mcv_not_test;
+
+-- NOT over an operator without a NEGATOR is not rewritten to the negated
+-- operator, so MCV must evaluate the NOT clause directly.  A NULL argument
+-- must yield UNKNOWN rather than being treated as FALSE.
+CREATE SCHEMA mcv_not_null_repro;
+SET search_path = mcv_not_null_repro, public, pg_catalog;
+CREATE OPERATOR === (
+    LEFTARG = integer,
+    RIGHTARG = integer,
+    FUNCTION = pg_catalog.int4eq,
+    RESTRICT = pg_catalog.eqsel,
+    JOIN = pg_catalog.eqjoinsel
+);
+CREATE TABLE mcv_not_op_test (a integer, b integer)
+WITH (autovacuum_enabled = off);
+INSERT INTO mcv_not_op_test
+SELECT CASE WHEN i <= 400 THEN 2
+            WHEN i <= 800 THEN NULL::integer
+            ELSE 1
+       END,
+       CASE WHEN i <= 800 THEN 1 ELSE 2 END
+FROM generate_series(1, 1000) AS g(i);
+CREATE STATISTICS mcv_not_op_stats (mcv) ON a, b FROM mcv_not_op_test;
+ANALYZE mcv_not_op_test;
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_op_test WHERE NOT (a === 1) AND b = 1');
+-- Empty ANY is FALSE and empty ALL is TRUE, even for a NULL left operand.
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_op_test WHERE NOT (a === ANY (ARRAY[]::int[])) AND b = 1');
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_op_test WHERE a === ALL (ARRAY[]::int[]) AND b = 1');
+-- A NULL array stays UNKNOWN under NOT, so it must not match any rows.
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_op_test WHERE NOT (a === ANY (NULL::int[])) AND b = 1');
+-- These non-NULL operands need the NULL element to produce UNKNOWN.
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_op_test WHERE NOT (a === ALL (ARRAY[1, NULL])) AND b = 2');
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_op_test WHERE NOT (a === ANY (ARRAY[1, NULL])) AND b = 1');
+SELECT * FROM check_estimated_rows('SELECT * FROM mcv_not_op_test WHERE NOT (a === ANY (ARRAY[NULL, 1])) AND b = 1');
+DROP TABLE mcv_not_op_test;
+DROP OPERATOR === (integer, integer);
+RESET search_path;
+DROP SCHEMA mcv_not_null_repro;
+
 CREATE TABLE mcv_lists (
     filler1 TEXT,
     filler2 NUMERIC,
