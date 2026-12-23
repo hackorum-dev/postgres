@@ -1,0 +1,15 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1r s2a s1c
+step s1r: REVOKE ADMIN OPTION FOR regress_grant_role FROM regress_grant_admin;
+step s2a: ALTER GROUP regress_grant_role ADD USER regress_grant_member; <waiting ...>
+step s1c: COMMIT;
+step s2a: <... completed>
+ERROR:  permission denied to grant role "regress_grant_role"
+
+starting permutation: s1r s3g s1c
+step s1r: REVOKE ADMIN OPTION FOR regress_grant_role FROM regress_grant_admin;
+step s3g: GRANT regress_grant_role TO regress_grant_member GRANTED BY regress_grant_admin; <waiting ...>
+step s1c: COMMIT;
+step s3g: <... completed>
+ERROR:  permission denied to grant privileges as role "regress_grant_admin"
