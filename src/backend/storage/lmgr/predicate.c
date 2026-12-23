@@ -2384,12 +2384,15 @@ PredicateLockAcquire(const PREDICATELOCKTARGETTAG *targettag)
 		hash_search_with_hash_value(LocalPredicateLockHash,
 									targettag, targettaghash,
 									HASH_ENTER, &found);
-	locallock->held = true;
 	if (!found)
+	{
+		locallock->held = false;
 		locallock->childLocks = 0;
+	}
 
-	/* Actually create the lock */
+	/* Actually create the lock; mark it held only once that has worked */
 	CreatePredicateLock(targettag, targettaghash, MySerializableXact);
+	locallock->held = true;
 
 	/*
 	 * Lock has been acquired. Check whether it should be promoted to a
