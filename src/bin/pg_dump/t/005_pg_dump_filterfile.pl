@@ -731,6 +731,22 @@ command_ok(
 	],
 	"dump all objects from sourcedb");
 
+# A trailing comment cannot take the place of the pattern.
+open $inputfile, '>', "$tempdir/inputfile.txt"
+  or die "unable to open filterfile for writing";
+print $inputfile "include table   # missing pattern\n";
+close $inputfile;
+
+command_fails_like(
+	[
+		'pg_restore',
+		'--file' => $plainfile,
+		'--filter' => "$tempdir/inputfile.txt",
+		"$tempdir/filter_test.dump"
+	],
+	qr/missing object name pattern/,
+	"reject a comment in place of a table name");
+
 open $inputfile, '>', "$tempdir/inputfile.txt"
   or die "unable to open filterfile for writing";
 print $inputfile "include function foo1(integer)";
