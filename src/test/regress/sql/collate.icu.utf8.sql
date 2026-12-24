@@ -1219,6 +1219,15 @@ SELECT 'a\äb' COLLATE ignore_accents LIKE 'a\äb%' ESCAPE '#' AS backslash_mult
 SELECT 'a\b%c' COLLATE ignore_accents LIKE 'a#\b#%%c' ESCAPE '#' AS mixed_escapes;
 SELECT 'backslash' COLLATE ignore_accents LIKE 'back\\slash%';
 
+-- ignorable pattern characters also match at the end of the text (bug #20018)
+SELECT '' = U&'\0308' COLLATE ignore_accents AS t;
+SELECT '' LIKE U&'\0308' COLLATE ignore_accents AS t;
+SELECT 'a' LIKE U&'a%\0308' COLLATE ignore_accents AS t;
+SELECT 'a' LIKE U&'_\0308' COLLATE ignore_accents AS t;
+SELECT 'a' LIKE U&'%\0308%' COLLATE ignore_accents AS t;
+SELECT 'a' LIKE U&'a%\0308_' COLLATE ignore_accents AS f;
+SELECT 'a' LIKE U&'a%\0308b' COLLATE ignore_accents AS f;
+
 -- foreign keys (mixing different nondeterministic collations not allowed)
 CREATE TABLE test10pk (x text COLLATE case_sensitive PRIMARY KEY);
 CREATE TABLE test10fk (x text COLLATE case_insensitive REFERENCES test10pk (x) ON UPDATE CASCADE ON DELETE CASCADE);  -- error

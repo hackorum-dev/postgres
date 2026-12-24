@@ -101,8 +101,12 @@ MatchText(const char *t, int tlen, const char *p, int plen, pg_locale_t locale)
 	 * text and pattern on a byte by byte basis, even for multi-byte
 	 * encodings.  (But that doesn't work in a nondeterministic locale, so the
 	 * nondeterministic case below has to advance the text by chars.)
+	 *
+	 * In a nondeterministic locale, literal pattern characters can also match
+	 * a zero-length string, if the locale ignores them.  So there we have to
+	 * go on at the end of the text.
 	 */
-	while (tlen > 0 && plen > 0)
+	while (plen > 0 && (tlen > 0 || nondeterministic))
 	{
 		/*
 		 * At the top of this loop, we are not positioned immediately after an
@@ -159,7 +163,7 @@ MatchText(const char *t, int tlen, const char *p, int plen, pg_locale_t locale)
 			 * have to consider a match to the zero-length substring at the
 			 * end of the text.  But with a nondeterministic locale, we can't
 			 * rely on the first byte of a match being equal, so we have to
-			 * recurse in any case.
+			 * recurse in any case, even at the end of the text.
 			 */
 			if (*p == '\\')
 			{
@@ -185,6 +189,11 @@ MatchText(const char *t, int tlen, const char *p, int plen, pg_locale_t locale)
 				NextChar(t, tlen);
 			}
 
+			/* Consider a match to the zero-length substring, too */
+			if (nondeterministic &&
+				MatchText(t, tlen, p, plen, locale) == LIKE_TRUE)
+				return LIKE_TRUE;
+
 			/*
 			 * End of text with no match, so no point in trying later places
 			 * to start matching this pattern.
@@ -193,7 +202,9 @@ MatchText(const char *t, int tlen, const char *p, int plen, pg_locale_t locale)
 		}
 		else if (*p == '_')
 		{
-			/* _ matches any single character, and we know there is one */
+			/* _ matches any single character, so there has to be one */
+			if (tlen <= 0)
+				return LIKE_ABORT;
 			NextChar(t, tlen);
 			NextByte(p, plen);
 			continue;
