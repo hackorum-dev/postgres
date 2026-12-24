@@ -1,0 +1,47 @@
+Parsed test spec with 3 sessions
+
+starting permutation: add_ops binary_op commit binary_op
+step add_ops: 
+	BEGIN;
+	CREATE OPERATOR public.## (LEFTARG = integer, RIGHTARG = integer,
+							   FUNCTION = pg_catalog.int4mul);
+	CREATE OPERATOR public.## (RIGHTARG = integer, FUNCTION = pg_catalog.int4up);
+	LOCK TABLE pg_catalog.pg_cast IN ACCESS EXCLUSIVE MODE;
+
+step binary_op: SELECT 2 OPERATOR(public.##) 3 AS result; <waiting ...>
+step commit: COMMIT;
+step binary_op: <... completed>
+result
+------
+     5
+(1 row)
+
+step binary_op: SELECT 2 OPERATOR(public.##) 3 AS result;
+result
+------
+     6
+(1 row)
+
+
+starting permutation: add_ops prefix_op commit prefix_op
+step add_ops: 
+	BEGIN;
+	CREATE OPERATOR public.## (LEFTARG = integer, RIGHTARG = integer,
+							   FUNCTION = pg_catalog.int4mul);
+	CREATE OPERATOR public.## (RIGHTARG = integer, FUNCTION = pg_catalog.int4up);
+	LOCK TABLE pg_catalog.pg_cast IN ACCESS EXCLUSIVE MODE;
+
+step prefix_op: SELECT OPERATOR(public.##) 3 AS result; <waiting ...>
+step commit: COMMIT;
+step prefix_op: <... completed>
+result
+------
+    -3
+(1 row)
+
+step prefix_op: SELECT OPERATOR(public.##) 3 AS result;
+result
+------
+     3
+(1 row)
+

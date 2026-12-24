@@ -65,6 +65,10 @@ typedef struct OprCacheEntry
 	Oid			opr_oid;		/* OID of the resolved operator */
 } OprCacheEntry;
 
+/* Operator lookup cache (see below) */
+static HTAB *OprCacheHash = NULL;
+static uint64 oprCacheGeneration = 0;
+
 
 static Oid	binary_oper_exact(List *opname, Oid arg1, Oid arg2);
 static FuncDetailCode oper_select_candidate(int nargs,
@@ -379,6 +383,7 @@ oper(ParseState *pstate, List *opname, Oid ltypeId, Oid rtypeId,
 	Oid			operOid;
 	OprCacheKey key;
 	bool		key_ok;
+	uint64		generation;
 	int			fgc_flags = 0;
 	FuncDetailCode fdresult = FUNCDETAIL_NOTFOUND;
 	HeapTuple	tup = NULL;
@@ -398,6 +403,13 @@ oper(ParseState *pstate, List *opname, Oid ltypeId, Oid rtypeId,
 				return (Operator) tup;
 		}
 	}
+
+	/*
+	 * We may process invalidations after fetching the list of candidates,
+	 * e.g., while looking up implicit casts.  In that case we can still use
+	 * the result for this call, but mustn't cache it.
+	 */
+	generation = oprCacheGeneration;
 
 	/*
 	 * First try for an "exact" match.
@@ -437,7 +449,7 @@ oper(ParseState *pstate, List *opname, Oid ltypeId, Oid rtypeId,
 
 	if (HeapTupleIsValid(tup))
 	{
-		if (key_ok)
+		if (key_ok && generation == oprCacheGeneration)
 			make_oper_cache_entry(&key, operOid);
 	}
 	else if (!noError)
@@ -531,6 +543,7 @@ left_oper(ParseState *pstate, List *op, Oid arg, bool noError, int location)
 	Oid			operOid;
 	OprCacheKey key;
 	bool		key_ok;
+	uint64		generation;
 	int			fgc_flags = 0;
 	FuncDetailCode fdresult = FUNCDETAIL_NOTFOUND;
 	HeapTuple	tup = NULL;
@@ -550,6 +563,9 @@ left_oper(ParseState *pstate, List *op, Oid arg, bool noError, int location)
 				return (Operator) tup;
 		}
 	}
+
+	/* As in oper(), watch for invalidations during operator selection. */
+	generation = oprCacheGeneration;
 
 	/*
 	 * First try for an "exact" match.
@@ -593,7 +609,7 @@ left_oper(ParseState *pstate, List *op, Oid arg, bool noError, int location)
 
 	if (HeapTupleIsValid(tup))
 	{
-		if (key_ok)
+		if (key_ok && generation == oprCacheGeneration)
 			make_oper_cache_entry(&key, operOid);
 	}
 	else if (!noError)
@@ -992,9 +1008,6 @@ make_scalar_array_op(ParseState *pstate, List *opname,
  * deal more common than pg_operator updates.
  */
 
-/* The operator cache hashtable */
-static HTAB *OprCacheHash = NULL;
-
 
 /*
  * make_oper_cache_key
@@ -1066,12 +1079,14 @@ find_oper_cache_entry(OprCacheKey *key)
 								   &ctl, HASH_ELEM | HASH_BLOBS);
 
 		/* Arrange to flush cache on pg_operator and pg_cast changes */
-		CacheRegisterSyscacheCallback(OPERNAMENSP,
-									  InvalidateOprCacheCallBack,
-									  (Datum) 0);
-		CacheRegisterSyscacheCallback(CASTSOURCETARGET,
-									  InvalidateOprCacheCallBack,
-									  (Datum) 0);
+		CacheRegisterSyscacheCallbackWithCounter(OPERNAMENSP,
+												 InvalidateOprCacheCallBack,
+												 (Datum) 0,
+												 &oprCacheGeneration);
+		CacheRegisterSyscacheCallbackWithCounter(CASTSOURCETARGET,
+												 InvalidateOprCacheCallBack,
+												 (Datum) 0,
+												 &oprCacheGeneration);
 	}
 
 	/* Look for an existing entry */
