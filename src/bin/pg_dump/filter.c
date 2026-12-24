@@ -308,7 +308,7 @@ read_pattern(FilterStateData *fstate, const char *str, PQExpBuffer pattern)
 	while (isspace((unsigned char) *str))
 		str++;
 
-	if (*str == '\0')
+	if (*str == '\0' || *str == '#')
 	{
 		pg_log_filter_error(fstate, _("missing object name pattern"));
 		fstate->exit_nicely(1);
