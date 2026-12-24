@@ -4757,7 +4757,32 @@ text_reverse(PG_FUNCTION_ARGS)
 
 			sz = pg_mblen_range(p, endp);
 			dst -= sz;
-			memcpy(dst, p, sz);
+
+			/*
+			 * Compilers turn a memcpy() of constant size into a few plain
+			 * instructions, but one of variable size into a function call,
+			 * which is expensive for a copy this small.
+			 */
+			switch (sz)
+			{
+				case 1:
+					*dst = *p;
+					break;
+				case 2:
+					memcpy(dst, p, 2);
+					break;
+				case 3:
+					memcpy(dst, p, 3);
+					break;
+				case 4:
+					memcpy(dst, p, 4);
+					break;
+				default:
+					static_assert(MAX_MULTIBYTE_CHAR_LEN <= 4,
+								  "switch should cover all character lengths");
+					memcpy(dst, p, sz);
+					break;
+			}
 			p += sz;
 		}
 	}
