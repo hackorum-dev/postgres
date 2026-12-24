@@ -3382,6 +3382,13 @@ ReleasePredicateLocks(bool isCommit, bool isReadOnlySafe)
 	 * Release all outConflicts to committed transactions.  If we're rolling
 	 * back clear them all.  Set SXACT_FLAG_CONFLICT_OUT if any point to
 	 * previously committed transactions.
+	 *
+	 * A transaction becomes visible to new snapshots before it gets here to
+	 * be marked as committed, so one that is only marked as prepared may
+	 * already be visible, while we were still running for the same snapshot.
+	 * Hence treat prepared transactions as having committed before us when
+	 * setting the flag.  If that turns out to be wrong, the worst that can
+	 * happen is an unnecessary serialization failure.
 	 */
 	dlist_foreach_modify(iter, &MySerializableXact->outConflicts)
 	{
@@ -3390,7 +3397,7 @@ ReleasePredicateLocks(bool isCommit, bool isReadOnlySafe)
 
 		if (isCommit
 			&& !SxactIsReadOnly(MySerializableXact)
-			&& SxactIsCommitted(conflict->sxactIn))
+			&& SxactIsPrepared(conflict->sxactIn))
 		{
 			if ((MySerializableXact->flags & SXACT_FLAG_CONFLICT_OUT) == 0
 				|| conflict->sxactIn->prepareSeqNo < MySerializableXact->SeqNo.earliestOutConflictCommit)

@@ -1,0 +1,271 @@
+Parsed test spec with 4 sessions
+
+starting permutation: r1a w2a w1b attach2 c2 b3rw r3a c1 wake4 noop4 r3b c3
+step r1a: SELECT val FROM a;
+val
+---
+  0
+(1 row)
+
+step w2a: UPDATE a SET val = 1;
+step w1b: UPDATE b SET val = 1;
+step attach2: 
+	SELECT injection_points_set_local();
+	SELECT injection_points_attach('commit-after-visible', 'wait');
+
+injection_points_set_local
+--------------------------
+                          
+(1 row)
+
+injection_points_attach
+-----------------------
+                       
+(1 row)
+
+step c2: COMMIT; <waiting ...>
+step b3rw: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step r3a: SELECT val FROM a;
+val
+---
+  1
+(1 row)
+
+step c1: COMMIT;
+step wake4: 
+	SELECT injection_points_detach('commit-after-visible');
+	SELECT injection_points_wakeup('commit-after-visible');
+ <waiting ...>
+step c2: <... completed>
+step wake4: <... completed>
+injection_points_detach
+-----------------------
+                       
+(1 row)
+
+injection_points_wakeup
+-----------------------
+                       
+(1 row)
+
+step noop4: 
+step r3b: SELECT val FROM b;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step c3: COMMIT;
+
+starting permutation: r1a w2a w1b attach2 c2 b3ro r3a c1 wake4 noop4 r3b c3
+step r1a: SELECT val FROM a;
+val
+---
+  0
+(1 row)
+
+step w2a: UPDATE a SET val = 1;
+step w1b: UPDATE b SET val = 1;
+step attach2: 
+	SELECT injection_points_set_local();
+	SELECT injection_points_attach('commit-after-visible', 'wait');
+
+injection_points_set_local
+--------------------------
+                          
+(1 row)
+
+injection_points_attach
+-----------------------
+                       
+(1 row)
+
+step c2: COMMIT; <waiting ...>
+step b3ro: BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY;
+step r3a: SELECT val FROM a;
+val
+---
+  1
+(1 row)
+
+step c1: COMMIT;
+step wake4: 
+	SELECT injection_points_detach('commit-after-visible');
+	SELECT injection_points_wakeup('commit-after-visible');
+ <waiting ...>
+step c2: <... completed>
+step wake4: <... completed>
+injection_points_detach
+-----------------------
+                       
+(1 row)
+
+injection_points_wakeup
+-----------------------
+                       
+(1 row)
+
+step noop4: 
+step r3b: SELECT val FROM b;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step c3: COMMIT;
+
+starting permutation: r1a w2a w1b attach2 c2 b3rw r3a c1 r3b wake4 noop4 c3
+step r1a: SELECT val FROM a;
+val
+---
+  0
+(1 row)
+
+step w2a: UPDATE a SET val = 1;
+step w1b: UPDATE b SET val = 1;
+step attach2: 
+	SELECT injection_points_set_local();
+	SELECT injection_points_attach('commit-after-visible', 'wait');
+
+injection_points_set_local
+--------------------------
+                          
+(1 row)
+
+injection_points_attach
+-----------------------
+                       
+(1 row)
+
+step c2: COMMIT; <waiting ...>
+step b3rw: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step r3a: SELECT val FROM a;
+val
+---
+  1
+(1 row)
+
+step c1: COMMIT;
+step r3b: SELECT val FROM b;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step wake4: 
+	SELECT injection_points_detach('commit-after-visible');
+	SELECT injection_points_wakeup('commit-after-visible');
+ <waiting ...>
+step c2: <... completed>
+step wake4: <... completed>
+injection_points_detach
+-----------------------
+                       
+(1 row)
+
+injection_points_wakeup
+-----------------------
+                       
+(1 row)
+
+step noop4: 
+step c3: COMMIT;
+
+starting permutation: r1a w2a w1b attach2 c2 b3ro r3a c1 r3b wake4 noop4 c3
+step r1a: SELECT val FROM a;
+val
+---
+  0
+(1 row)
+
+step w2a: UPDATE a SET val = 1;
+step w1b: UPDATE b SET val = 1;
+step attach2: 
+	SELECT injection_points_set_local();
+	SELECT injection_points_attach('commit-after-visible', 'wait');
+
+injection_points_set_local
+--------------------------
+                          
+(1 row)
+
+injection_points_attach
+-----------------------
+                       
+(1 row)
+
+step c2: COMMIT; <waiting ...>
+step b3ro: BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY;
+step r3a: SELECT val FROM a;
+val
+---
+  1
+(1 row)
+
+step c1: COMMIT;
+step r3b: SELECT val FROM b;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step wake4: 
+	SELECT injection_points_detach('commit-after-visible');
+	SELECT injection_points_wakeup('commit-after-visible');
+ <waiting ...>
+step c2: <... completed>
+step wake4: <... completed>
+injection_points_detach
+-----------------------
+                       
+(1 row)
+
+injection_points_wakeup
+-----------------------
+                       
+(1 row)
+
+step noop4: 
+step c3: COMMIT;
+
+starting permutation: r1a w2a w1b attach2 c2 b3de r3a c1 wake4 noop4 r3b c3
+step r1a: SELECT val FROM a;
+val
+---
+  0
+(1 row)
+
+step w2a: UPDATE a SET val = 1;
+step w1b: UPDATE b SET val = 1;
+step attach2: 
+	SELECT injection_points_set_local();
+	SELECT injection_points_attach('commit-after-visible', 'wait');
+
+injection_points_set_local
+--------------------------
+                          
+(1 row)
+
+injection_points_attach
+-----------------------
+                       
+(1 row)
+
+step c2: COMMIT; <waiting ...>
+step b3de: BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE;
+step r3a: SELECT val FROM a; <waiting ...>
+step c1: COMMIT;
+step wake4: 
+	SELECT injection_points_detach('commit-after-visible');
+	SELECT injection_points_wakeup('commit-after-visible');
+ <waiting ...>
+step c2: <... completed>
+step r3a: <... completed>
+val
+---
+  1
+(1 row)
+
+step wake4: <... completed>
+injection_points_detach
+-----------------------
+                       
+(1 row)
+
+injection_points_wakeup
+-----------------------
+                       
+(1 row)
+
+step noop4: 
+step r3b: SELECT val FROM b;
+val
+---
+  1
+(1 row)
+
+step c3: COMMIT;

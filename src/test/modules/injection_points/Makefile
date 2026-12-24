@@ -34,6 +34,7 @@ ISOLATION = basic \
 	    repack_toast \
 	    ri_fastpath_reindex \
 	    ri_fastpath_snapshot \
+	    serializable_commit_order \
 	    slot_copy_drop \
 	    syscache-update-pruned \
 	    $(WAIT_CLEANUP_TST) \
