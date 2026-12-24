@@ -1676,6 +1676,19 @@ regexp_substr('ABCDEFGHI', '(c..)(...)', 1, 1, 'i', 2)
    </para>
 
    <para>
+    A three-digit octal character-entry escape is recognized only if its first
+    digit is in the range <literal>0</literal>-<literal>3</literal>, so that
+    the value does not exceed <literal>\377</literal>.  Otherwise the two-digit
+    form is assumed, and the remaining digit is taken as an ordinary character.
+    This differs from the hexadecimal form
+    <literal>\x</literal><replaceable>hhh</replaceable>, which always uses the
+    full value: in a UTF-8 database, for example,
+    <literal>\x100</literal> is the character <literal>U+0100</literal>,
+    whereas <literal>\400</literal> is the space character followed by the
+    character <literal>0</literal>.
+   </para>
+
+   <para>
     Numeric character-entry escapes specifying values outside the ASCII range
     (0&ndash;127) have meanings dependent on the database encoding.  When the
     encoding is UTF-8, escape values are equivalent to Unicode code points,
