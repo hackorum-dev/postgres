@@ -641,3 +641,25 @@ select 'xyz' ~ 'x(\w)(?=(\1))';
 ERROR:  invalid regular expression: invalid backreference number
 select 'a' ~ '\x7fffffff';  -- invalid chr code
 ERROR:  invalid regular expression: invalid escape \ sequence
+select 'A' ~ '\x100000041';  -- must not wrap around to \x41
+ERROR:  invalid regular expression: invalid escape \ sequence
+-- Leading zeroes don't make an escape value too large
+select 'A' ~ '^\x000000000041$';
+ ?column? 
+----------
+ t
+(1 row)
+
+-- Out-of-range back reference is taken as octal, here \42 then 94967297
+select 'aa' ~ '^(a)\4294967297$';
+ ?column? 
+----------
+ f
+(1 row)
+
+select 'a"94967297' ~ '^(a)\4294967297$';
+ ?column? 
+----------
+ t
+(1 row)
+

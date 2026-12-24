@@ -153,3 +153,11 @@ select regexp_match('foo', '(?:.|){99}');
 select 'xyz' ~ 'x(\w)(?=\1)';  -- no backrefs in LACONs
 select 'xyz' ~ 'x(\w)(?=(\1))';
 select 'a' ~ '\x7fffffff';  -- invalid chr code
+select 'A' ~ '\x100000041';  -- must not wrap around to \x41
+
+-- Leading zeroes don't make an escape value too large
+select 'A' ~ '^\x000000000041$';
+
+-- Out-of-range back reference is taken as octal, here \42 then 94967297
+select 'aa' ~ '^(a)\4294967297$';
+select 'a"94967297' ~ '^(a)\4294967297$';

@@ -773,8 +773,9 @@ lexescape(struct vars *v)
 /*
  * lexdigits - slurp up digits and return chr value
  *
- * This does not account for overflow; callers should range-check the result
- * if maxlen is large enough to make that possible.
+ * If the value is too large, we return some value greater than CHR_MAX;
+ * callers should range-check the result if maxlen is large enough to make
+ * that possible.
  */
 static chr						/* chr value; errors signalled via ERR */
 lexdigits(struct vars *v,
@@ -843,7 +844,12 @@ lexdigits(struct vars *v,
 		}
 		if (d < 0)
 			break;				/* NOTE BREAK OUT */
-		n = n * ub + (uchr) d;
+
+		/* clamp instead of wrapping around to a possibly-valid value */
+		if (n <= CHR_MAX / ub)
+			n = n * ub + (uchr) d;
+		else
+			n = (uchr) CHR_MAX + 1;
 	}
 	if (len < minlen)
 		ERR(REG_EESCAPE);
