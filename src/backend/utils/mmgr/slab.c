@@ -1015,7 +1015,8 @@ SlabStats(MemoryContext context,
 
 	if (totals)
 	{
-		totals->nblocks += nblocks;
+		/* The per-context output reports empty blocks separately. */
+		totals->nblocks += nblocks + dclist_count(&slab->emptyblocks);
 		totals->freechunks += freechunks;
 		totals->totalspace += totalspace;
 		totals->freespace += freespace;
