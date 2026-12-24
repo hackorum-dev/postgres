@@ -279,6 +279,7 @@ static struct SYSCACHECALLBACK
 	int16		link;			/* next callback index+1 for same cache */
 	SyscacheCallbackFunction function;
 	Datum		arg;
+	uint64	   *counter;		/* optional invalidation counter */
 }			syscache_callback_list[MAX_SYSCACHE_CALLBACKS];
 
 static int16 syscache_callback_links[SysCacheSize];
@@ -792,6 +793,8 @@ InvalidateSystemCachesExtended(bool debug_discard)
 	{
 		struct SYSCACHECALLBACK *ccitem = syscache_callback_list + i;
 
+		if (!debug_discard && ccitem->counter)
+			(*ccitem->counter)++;
 		ccitem->function(ccitem->arg, ccitem->id, 0);
 	}
 
@@ -1811,6 +1814,23 @@ CacheRegisterSyscacheCallback(SysCacheIdentifier cacheid,
 							  SyscacheCallbackFunction func,
 							  Datum arg)
 {
+	CacheRegisterSyscacheCallbackWithCounter(cacheid, func, arg, NULL);
+}
+
+/*
+ * Like CacheRegisterSyscacheCallback, but also increment *counter before
+ * each callback except those forced by debug_discard_caches.  This lets
+ * callers retry a cache build that processed an invalidation, without
+ * risking an endless loop when debug_discard_caches is enabled.
+ *
+ * The counter must live for the lifetime of the backend.  Several callbacks
+ * can share a counter if the caller only needs to detect a change.
+ */
+void
+CacheRegisterSyscacheCallbackWithCounter(SysCacheIdentifier cacheid,
+										 SyscacheCallbackFunction func,
+										 Datum arg, uint64 *counter)
+{
 	if (cacheid < 0 || cacheid >= SysCacheSize)
 		elog(FATAL, "invalid cache ID: %d", cacheid);
 	if (syscache_callback_count >= MAX_SYSCACHE_CALLBACKS)
@@ -1835,6 +1855,7 @@ CacheRegisterSyscacheCallback(SysCacheIdentifier cacheid,
 	syscache_callback_list[syscache_callback_count].link = 0;
 	syscache_callback_list[syscache_callback_count].function = func;
 	syscache_callback_list[syscache_callback_count].arg = arg;
+	syscache_callback_list[syscache_callback_count].counter = counter;
 
 	++syscache_callback_count;
 }
@@ -1902,6 +1923,8 @@ CallSyscacheCallbacks(SysCacheIdentifier cacheid, uint32 hashvalue)
 		struct SYSCACHECALLBACK *ccitem = syscache_callback_list + i;
 
 		Assert(ccitem->id == cacheid);
+		if (ccitem->counter)
+			(*ccitem->counter)++;
 		ccitem->function(ccitem->arg, cacheid, hashvalue);
 		i = ccitem->link - 1;
 	}
