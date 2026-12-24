@@ -539,6 +539,9 @@ SELECT * FROM test6 WHERE b = 'zyäbc' COLLATE ctest_nondet;
 
 SELECT strpos(b COLLATE ctest_det, 'bc') FROM test6;
 SELECT strpos(b COLLATE ctest_nondet, 'bc') FROM test6;
+-- a match must not end inside a multibyte character (bug #20017)
+SELECT strpos(U&'\+01F600' COLLATE ctest_nondet, U&'\FFFD');
+SELECT strpos(U&'\+01F600\FFFD' COLLATE ctest_nondet, U&'\FFFD');
 
 SELECT replace(b COLLATE ctest_det, U&'\00E4b', 'X') FROM test6;
 SELECT replace(b COLLATE ctest_nondet, U&'\00E4b', 'X') FROM test6;

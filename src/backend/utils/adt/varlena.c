@@ -1196,10 +1196,12 @@ text_position_next_internal(char *start_ptr, TextPositionState *state)
 
 			/*
 			 * First check the common case that there is a match in the
-			 * haystack of exactly the length of the needle.
+			 * haystack of exactly the length of the needle.  Such a match
+			 * must end at a character boundary.
 			 */
 			if (!state->greedy &&
 				haystack_end - hptr >= needle_len &&
+				pg_mbcliplen(hptr, haystack_end - hptr, needle_len) == needle_len &&
 				pg_strncoll(hptr, needle_len, needle, needle_len, state->locale) == 0)
 				return hptr;
 

@@ -1372,6 +1372,19 @@ SELECT strpos(b COLLATE ctest_nondet, 'bc') FROM test6;
       5
 (2 rows)
 
+-- a match must not end inside a multibyte character (bug #20017)
+SELECT strpos(U&'\+01F600' COLLATE ctest_nondet, U&'\FFFD');
+ strpos 
+--------
+      0
+(1 row)
+
+SELECT strpos(U&'\+01F600\FFFD' COLLATE ctest_nondet, U&'\FFFD');
+ strpos 
+--------
+      2
+(1 row)
+
 SELECT replace(b COLLATE ctest_det, U&'\00E4b', 'X') FROM test6;
  replace 
 ---------
