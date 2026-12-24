@@ -17,7 +17,6 @@
 #include "common/string.h"
 #include "filter.h"
 #include "lib/stringinfo.h"
-#include "pqexpbuffer.h"
 
 #define		is_keyword_str(cstr, str, bytes) \
 	((strlen(cstr) == (bytes)) && (pg_strncasecmp((cstr), (str), (bytes)) == 0))
@@ -208,101 +207,22 @@ filter_get_keyword(const char **line, int *size)
 }
 
 /*
- * read_quoted_string - read quoted possibly multi line string
+ * read_pattern - read an object name pattern from a filter file
  *
- * Reads a quoted string which can span over multiple lines and returns a
- * pointer to next char after ending double quotes; it will exit on errors.
+ * Skip leading and trailing whitespace and ignore any trailing comment.
+ * A double-quoted string can contain a hash mark or span multiple lines.
+ * Preserve the double quotes, backslashes and internal whitespace for the
+ * caller to interpret.
+ *
+ * Returns a newly allocated string containing the pattern and exits on error.
  */
-static const char *
-read_quoted_string(FilterStateData *fstate,
-				   const char *str,
-				   PQExpBuffer pattern)
+static char *
+read_pattern(FilterStateData *fstate, const char *str)
 {
-	appendPQExpBufferChar(pattern, '"');
-	str++;
-
-	while (1)
-	{
-		/*
-		 * We can ignore \r or \n chars because the string is read by
-		 * pg_get_line_buf, so these chars should be just trailing chars.
-		 */
-		if (*str == '\r' || *str == '\n')
-		{
-			str++;
-			continue;
-		}
-
-		if (*str == '\0')
-		{
-			Assert(fstate->linebuff.data);
-
-			if (!pg_get_line_buf(fstate->fp, &fstate->linebuff))
-			{
-				if (ferror(fstate->fp))
-					pg_log_error("could not read from filter file \"%s\": %m",
-								 fstate->filename);
-				else
-					pg_log_filter_error(fstate, _("unexpected end of file"));
-
-				fstate->exit_nicely(1);
-			}
-
-			str = fstate->linebuff.data;
-
-			appendPQExpBufferChar(pattern, '\n');
-			fstate->lineno++;
-		}
-
-		if (*str == '"')
-		{
-			appendPQExpBufferChar(pattern, '"');
-			str++;
-
-			if (*str == '"')
-			{
-				appendPQExpBufferChar(pattern, '"');
-				str++;
-			}
-			else
-				break;
-		}
-		else if (*str == '\\')
-		{
-			str++;
-			if (*str == 'n')
-				appendPQExpBufferChar(pattern, '\n');
-			else if (*str == '\\')
-				appendPQExpBufferChar(pattern, '\\');
-
-			str++;
-		}
-		else
-			appendPQExpBufferChar(pattern, *str++);
-	}
-
-	return str;
-}
-
-/*
- * read_pattern - reads on object pattern from input
- *
- * This function will parse any valid identifier (quoted or not, qualified or
- * not), which can also includes the full signature for routines.
- * Note that this function takes special care to sanitize the detected
- * identifier (removing extraneous whitespaces or other unnecessary
- * characters).  This is necessary as most backup/restore filtering functions
- * only recognize identifiers if they are written exactly the same way as
- * they are output by the server.
- *
- * Returns a pointer to next character after the found identifier and exits
- * on error.
- */
-static const char *
-read_pattern(FilterStateData *fstate, const char *str, PQExpBuffer pattern)
-{
-	bool		skip_space = true;
-	bool		found_space = false;
+	StringInfo	line = &fstate->linebuff;
+	int			start;
+	int			end;
+	bool		inquotes = false;
 
 	/* Skip initial whitespace */
 	while (isspace((unsigned char) *str))
@@ -314,55 +234,54 @@ read_pattern(FilterStateData *fstate, const char *str, PQExpBuffer pattern)
 		fstate->exit_nicely(1);
 	}
 
-	while (*str && *str != '#')
+	/* Use offsets since appending a continuation line may move the buffer. */
+	start = str - line->data;
+	for (;;)
 	{
-		while (*str && !isspace((unsigned char) *str) && !strchr("#,.()\"", *str))
+		int			pos;
+
+		while (*str)
 		{
-			/*
-			 * Append space only when it is allowed, and when it was found in
-			 * original string.
-			 */
-			if (!skip_space && found_space)
-			{
-				appendPQExpBufferChar(pattern, ' ');
-				skip_space = true;
-			}
-
-			appendPQExpBufferChar(pattern, *str++);
-		}
-
-		skip_space = false;
-
-		if (*str == '"')
-		{
-			if (found_space)
-				appendPQExpBufferChar(pattern, ' ');
-
-			str = read_quoted_string(fstate, str, pattern);
-		}
-		else if (*str == ',')
-		{
-			appendPQExpBufferStr(pattern, ", ");
-			skip_space = true;
+			if (*str == '"')
+				inquotes = !inquotes;
+			else if (!inquotes && *str == '#')
+				break;
 			str++;
 		}
-		else if (*str && strchr(".()", *str))
+
+		if (!inquotes)
+			break;
+
+		/* Treat a CRLF line ending as a single newline. */
+		if (line->len >= 2 && line->data[line->len - 2] == '\r' &&
+			line->data[line->len - 1] == '\n')
 		{
-			appendPQExpBufferChar(pattern, *str++);
-			skip_space = true;
+			line->data[line->len - 2] = '\n';
+			line->data[--line->len] = '\0';
 		}
 
-		found_space = false;
-
-		/* skip ending whitespaces */
-		while (isspace((unsigned char) *str))
+		pos = line->len;
+		if (!pg_get_line_append(fstate->fp, line, NULL))
 		{
-			found_space = true;
-			str++;
+			if (ferror(fstate->fp))
+				pg_log_error("could not read from filter file \"%s\": %m",
+							 fstate->filename);
+			else
+				pg_log_filter_error(fstate, _("unexpected end of file"));
+			fstate->exit_nicely(1);
 		}
+		fstate->lineno++;
+		str = line->data + pos;
 	}
 
-	return str;
+	/* At this point any trailing whitespace is outside double quotes. */
+	end = str - line->data;
+
+	/* Remove trailing whitespace */
+	while (end > start && isspace((unsigned char) line->data[end - 1]))
+		end--;
+
+	return pnstrdup(line->data + start, end - start);
 }
 
 /*
@@ -399,7 +318,6 @@ filter_read_item(FilterStateData *fstate,
 		const char *str = fstate->linebuff.data;
 		const char *keyword;
 		int			size;
-		PQExpBufferData pattern;
 
 		fstate->lineno++;
 
@@ -450,10 +368,7 @@ filter_read_item(FilterStateData *fstate,
 				fstate->exit_nicely(1);
 			}
 
-			initPQExpBuffer(&pattern);
-
-			str = read_pattern(fstate, str, &pattern);
-			*objname = pattern.data;
+			*objname = read_pattern(fstate, str);
 		}
 		else
 		{
