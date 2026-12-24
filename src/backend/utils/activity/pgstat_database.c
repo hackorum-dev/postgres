@@ -252,13 +252,15 @@ pgstat_report_connect(Oid dboid)
 
 /*
  * Notify the stats system of a disconnect.
+ *
+ * Skip backends that exit before pgstat_report_connect().
  */
 void
 pgstat_report_disconnect(Oid dboid)
 {
 	PgStat_StatDBEntry *dbentry;
 
-	if (!pgstat_should_report_connstat())
+	if (!pgstat_should_report_connstat() || !pgStatSessionEstablished)
 		return;
 
 	dbentry = pgstat_prep_database_pending(dboid);
