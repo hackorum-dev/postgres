@@ -1,0 +1,33 @@
+Parsed test spec with 2 sessions
+
+starting permutation: change plan commit plan
+step change: 
+    BEGIN;
+    ALTER SERVER ship_server OPTIONS (SET extensions 'plpgsql');
+    LOCK TABLE pg_catalog.pg_depend IN ACCESS EXCLUSIVE MODE;
+
+step plan: 
+    EXPLAIN (VERBOSE, COSTS OFF)
+        SELECT i FROM public.ship_ft WHERE public.ship_abs(i) > 0;
+ <waiting ...>
+step commit: COMMIT;
+step plan: <... completed>
+QUERY PLAN                                                                 
+---------------------------------------------------------------------------
+Foreign Scan on public.ship_ft                                             
+  Output: i                                                                
+  Remote SQL: SELECT i FROM public.ship_ft WHERE ((public.ship_abs(i) > 0))
+(3 rows)
+
+step plan: 
+    EXPLAIN (VERBOSE, COSTS OFF)
+        SELECT i FROM public.ship_ft WHERE public.ship_abs(i) > 0;
+
+QUERY PLAN                                
+------------------------------------------
+Foreign Scan on public.ship_ft            
+  Output: i                               
+  Filter: (ship_abs(ship_ft.i) > 0)       
+  Remote SQL: SELECT i FROM public.ship_ft
+(4 rows)
+

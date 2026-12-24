@@ -32,6 +32,7 @@
 
 /* Hash table for caching the results of shippability lookups */
 static HTAB *ShippableCacheHash = NULL;
+static uint64 ShippableCacheGeneration = 0;
 
 /*
  * Hash key for shippability lookups.  We include the FDW server OID because
@@ -68,6 +69,10 @@ InvalidateShippableCacheCallback(Datum arg, SysCacheIdentifier cacheid,
 	HASH_SEQ_STATUS status;
 	ShippableCacheEntry *entry;
 
+	/* The callback is registered before we need the hash table. */
+	if (ShippableCacheHash == NULL)
+		return;
+
 	/*
 	 * In principle we could flush only cache entries relating to the
 	 * pg_foreign_server entry being outdated; but that would be more
@@ -98,11 +103,27 @@ InitializeShippableCache(void)
 	ctl.entrysize = sizeof(ShippableCacheEntry);
 	ShippableCacheHash =
 		hash_create("Shippability cache", 256, &ctl, HASH_ELEM | HASH_BLOBS);
+}
 
-	/* Set up invalidation callback on pg_foreign_server. */
-	CacheRegisterSyscacheCallback(FOREIGNSERVEROID,
-								  InvalidateShippableCacheCallback,
-								  (Datum) 0);
+/*
+ * Save this value before fetching the server options.  We need to notice
+ * invalidations even before the first call to is_shippable(), but we can
+ * still defer creating the hash table until we actually need it.
+ */
+uint64
+GetShippableCacheGeneration(void)
+{
+	static bool registered = false;
+
+	if (!registered)
+	{
+		CacheRegisterSyscacheCallbackWithCounter(FOREIGNSERVEROID,
+												 InvalidateShippableCacheCallback,
+												 (Datum) 0,
+												 &ShippableCacheGeneration);
+		registered = true;
+	}
+	return ShippableCacheGeneration;
 }
 
 /*
@@ -173,6 +194,14 @@ is_shippable(Oid objectId, Oid classId, PgFdwRelationInfo *fpinfo)
 	if (fpinfo->shippable_extensions == NIL)
 		return false;
 
+	/*
+	 * If the server options have been invalidated since we read them, cached
+	 * decisions might be for a different list of extensions. Use the
+	 * planner's copy of the list without touching the cache.
+	 */
+	if (fpinfo->shippable_generation != ShippableCacheGeneration)
+		return lookup_shippable(objectId, classId, fpinfo);
+
 	/* Initialize cache if first time through. */
 	if (!ShippableCacheHash)
 		InitializeShippableCache();
@@ -192,10 +221,12 @@ is_shippable(Oid objectId, Oid classId, PgFdwRelationInfo *fpinfo)
 		bool		shippable = lookup_shippable(objectId, classId, fpinfo);
 
 		/*
-		 * Don't create a new hash entry until *after* we have the shippable
-		 * result in hand, as the underlying catalog lookups might trigger a
-		 * cache invalidation.
+		 * Looking up extension membership can itself process a server
+		 * invalidation.  Don't put a stale decision back into the cache.
 		 */
+		if (fpinfo->shippable_generation != ShippableCacheGeneration)
+			return shippable;
+
 		entry = (ShippableCacheEntry *)
 			hash_search(ShippableCacheHash, &key, HASH_ENTER, NULL);
 
