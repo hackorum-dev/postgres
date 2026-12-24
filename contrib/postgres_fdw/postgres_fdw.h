@@ -80,6 +80,7 @@ typedef struct PgFdwRelationInfo
 	Cost		fdw_startup_cost;
 	Cost		fdw_tuple_cost;
 	List	   *shippable_extensions;	/* OIDs of shippable extensions */
+	uint64		shippable_generation;	/* generation of the above list */
 	bool		async_capable;
 
 	/* Cached catalog information. */
@@ -269,6 +270,7 @@ extern const char *get_jointype_name(JoinType jointype);
 
 /* in shippable.c */
 extern bool is_builtin(Oid objectId);
+extern uint64 GetShippableCacheGeneration(void);
 extern bool is_shippable(Oid objectId, Oid classId, PgFdwRelationInfo *fpinfo);
 
 #endif							/* POSTGRES_FDW_H */

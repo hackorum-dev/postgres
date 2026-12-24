@@ -768,6 +768,9 @@ postgresGetForeignRelSize(PlannerInfo *root,
 
 	/* Look up foreign-table catalog info. */
 	fpinfo->table = GetForeignTable(foreigntableid);
+
+	/* Track invalidations from the time we read the server options. */
+	fpinfo->shippable_generation = GetShippableCacheGeneration();
 	fpinfo->server = GetForeignServer(fpinfo->table->serverid);
 
 	/*
@@ -7058,6 +7061,7 @@ init_func_stub_fpinfo(const PgFdwRelationInfo *fpinfo_foreign,
 	stub->server = fpinfo_foreign->server;
 	stub->user = fpinfo_foreign->user;
 	stub->shippable_extensions = fpinfo_foreign->shippable_extensions;
+	stub->shippable_generation = fpinfo_foreign->shippable_generation;
 	stub->fdw_startup_cost = fpinfo_foreign->fdw_startup_cost;
 	stub->fdw_tuple_cost = fpinfo_foreign->fdw_tuple_cost;
 	stub->use_remote_estimate = fpinfo_foreign->use_remote_estimate;
@@ -7741,6 +7745,7 @@ merge_fdw_options(PgFdwRelationInfo *fpinfo,
 	fpinfo->fdw_startup_cost = fpinfo_o->fdw_startup_cost;
 	fpinfo->fdw_tuple_cost = fpinfo_o->fdw_tuple_cost;
 	fpinfo->shippable_extensions = fpinfo_o->shippable_extensions;
+	fpinfo->shippable_generation = fpinfo_o->shippable_generation;
 	fpinfo->use_remote_estimate = fpinfo_o->use_remote_estimate;
 	fpinfo->fetch_size = fpinfo_o->fetch_size;
 	fpinfo->async_capable = fpinfo_o->async_capable;
