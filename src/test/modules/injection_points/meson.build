@@ -42,6 +42,7 @@ injection_points_isolation = [
   'repack_toast',
   'ri_fastpath_reindex',
   'ri_fastpath_snapshot',
+  'serializable_commit_order',
   'slot_copy_drop',
   'syscache-update-pruned',
   'heap_lock_update',
