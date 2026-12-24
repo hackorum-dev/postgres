@@ -87,6 +87,10 @@ extern void CacheRegisterSyscacheCallback(SysCacheIdentifier cacheid,
 										  SyscacheCallbackFunction func,
 										  Datum arg);
 
+extern void CacheRegisterSyscacheCallbackWithCounter(SysCacheIdentifier cacheid,
+													 SyscacheCallbackFunction func,
+													 Datum arg, uint64 *counter);
+
 extern void CacheRegisterRelcacheCallback(RelcacheCallbackFunction func,
 										  Datum arg);
 

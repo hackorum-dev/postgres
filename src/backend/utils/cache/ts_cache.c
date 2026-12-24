@@ -67,6 +67,7 @@ static TSParserCacheEntry *lastUsedParser = NULL;
 
 static HTAB *TSDictionaryCacheHash = NULL;
 static TSDictionaryCacheEntry *lastUsedDictionary = NULL;
+static uint64 dictionaryCacheGeneration = 0;
 
 static HTAB *TSConfigCacheHash = NULL;
 static TSConfigCacheEntry *lastUsedConfig = NULL;
@@ -214,16 +215,23 @@ lookup_ts_dictionary_cache(Oid dictId)
 	{
 		/* First time through: initialize the hash table */
 		HASHCTL		ctl;
+		Datum		arg;
 
 		ctl.keysize = sizeof(Oid);
 		ctl.entrysize = sizeof(TSDictionaryCacheEntry);
 		TSDictionaryCacheHash = hash_create("Tsearch dictionary cache", 8,
 											&ctl, HASH_ELEM | HASH_BLOBS);
+
 		/* Flush cache on pg_ts_dict and pg_ts_template changes */
-		CacheRegisterSyscacheCallback(TSDICTOID, InvalidateTSCacheCallBack,
-									  PointerGetDatum(TSDictionaryCacheHash));
-		CacheRegisterSyscacheCallback(TSTEMPLATEOID, InvalidateTSCacheCallBack,
-									  PointerGetDatum(TSDictionaryCacheHash));
+		arg = PointerGetDatum(TSDictionaryCacheHash);
+		CacheRegisterSyscacheCallbackWithCounter(TSDICTOID,
+												 InvalidateTSCacheCallBack,
+												 arg,
+												 &dictionaryCacheGeneration);
+		CacheRegisterSyscacheCallbackWithCounter(TSTEMPLATEOID,
+												 InvalidateTSCacheCallBack,
+												 arg,
+												 &dictionaryCacheGeneration);
 
 		/* Also make sure CacheMemoryContext exists */
 		if (!CacheMemoryContext)
@@ -239,17 +247,23 @@ lookup_ts_dictionary_cache(Oid dictId)
 	entry = (TSDictionaryCacheEntry *) hash_search(TSDictionaryCacheHash,
 												   &dictId,
 												   HASH_FIND, NULL);
-	if (entry == NULL || !entry->isvalid)
+	while (entry == NULL || !entry->isvalid)
 	{
-		/*
-		 * If we didn't find one, we want to make one. But first look up the
-		 * object to be sure the OID is real.
-		 */
 		HeapTuple	tpdict,
 					tptmpl;
 		Form_pg_ts_dict dict;
 		Form_pg_ts_template template;
 		MemoryContext saveCtx;
+		uint64		generation;
+
+		/*
+		 * Looking up the template, calling its init function or setting up
+		 * the lexize function can process invalidations after we've fetched
+		 * the dictionary tuple.  Our callback can't flag an entry that's
+		 * absent from the hash table or already marked invalid, so remember
+		 * the dictionary cache generation until the entry is ready.
+		 */
+		generation = dictionaryCacheGeneration;
 
 		tpdict = SearchSysCache1(TSDICTOID, ObjectIdGetDatum(dictId));
 		if (!HeapTupleIsValid(tpdict))
@@ -360,6 +374,16 @@ lookup_ts_dictionary_cache(Oid dictId)
 		ReleaseSysCache(tpdict);
 
 		fmgr_info_cxt(entry->lexizeOid, &entry->lexize, entry->dictCtx);
+
+		/*
+		 * If the dictionary or template was invalidated, start over with
+		 * fresh catalog tuples.  The next iteration will reset dictCtx.
+		 */
+		if (generation != dictionaryCacheGeneration)
+		{
+			CHECK_FOR_INTERRUPTS();
+			continue;
+		}
 
 		entry->isvalid = true;
 	}

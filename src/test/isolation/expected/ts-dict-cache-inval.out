@@ -1,0 +1,28 @@
+Parsed test spec with 2 sessions
+
+starting permutation: alter read commit read
+step alter: BEGIN; ALTER TEXT SEARCH DICTIONARY public.cache_inval_dict (Accept = true); LOCK TABLE pg_catalog.pg_ts_template IN ACCESS EXCLUSIVE MODE;
+step read: SELECT ts_lexize('public.cache_inval_dict', 'Apple') IS NULL AS rejected; <waiting ...>
+step commit: COMMIT;
+step read: <... completed>
+rejected
+--------
+f       
+(1 row)
+
+step read: SELECT ts_lexize('public.cache_inval_dict', 'Apple') IS NULL AS rejected;
+rejected
+--------
+f       
+(1 row)
+
+
+starting permutation: alter commit read
+step alter: BEGIN; ALTER TEXT SEARCH DICTIONARY public.cache_inval_dict (Accept = true); LOCK TABLE pg_catalog.pg_ts_template IN ACCESS EXCLUSIVE MODE;
+step commit: COMMIT;
+step read: SELECT ts_lexize('public.cache_inval_dict', 'Apple') IS NULL AS rejected;
+rejected
+--------
+f       
+(1 row)
+
