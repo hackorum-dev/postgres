@@ -613,10 +613,14 @@ FindLockCycleRecurseMember(PGPROC *checkProc,
 					 * problems (which needs to read a different statusFlags
 					 * bit), but we don't do that here to avoid grabbing
 					 * ProcArrayLock.
+					 *
+					 * A parallel worker doesn't have PROC_IS_AUTOVACUUM, so
+					 * check its lock group leader, which is also what we need
+					 * to cancel.
 					 */
 					if (checkProc == MyProc &&
-						proc->statusFlags & PROC_IS_AUTOVACUUM)
-						blocking_autovacuum_proc = proc;
+						leader->statusFlags & PROC_IS_AUTOVACUUM)
+						blocking_autovacuum_proc = leader;
 
 					/* We're done looking at this proclock */
 					break;
