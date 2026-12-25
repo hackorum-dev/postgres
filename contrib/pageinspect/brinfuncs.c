@@ -59,13 +59,13 @@ brin_page_type(PG_FUNCTION_ARGS)
 		PG_RETURN_NULL();
 
 	/* verify the special space has the expected size */
-	if (PageGetSpecialSize(page) != MAXALIGN(sizeof(BrinSpecialSpace)))
+	if (get_special_size(page) != MAXALIGN(sizeof(BrinSpecialSpace)))
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("input page is not a valid %s page", "BRIN"),
 				 errdetail("Expected special size %d, got %d.",
 						   (int) MAXALIGN(sizeof(BrinSpecialSpace)),
-						   (int) PageGetSpecialSize(page))));
+						   (int) get_special_size(page))));
 
 	switch (BrinPageType(page))
 	{
@@ -99,13 +99,13 @@ verify_brin_page(bytea *raw_page, uint16 type, const char *strtype)
 		return page;
 
 	/* verify the special space has the expected size */
-	if (PageGetSpecialSize(page) != MAXALIGN(sizeof(BrinSpecialSpace)))
+	if (get_special_size(page) != MAXALIGN(sizeof(BrinSpecialSpace)))
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("input page is not a valid %s page", "BRIN"),
 				 errdetail("Expected special size %d, got %d.",
 						   (int) MAXALIGN(sizeof(BrinSpecialSpace)),
-						   (int) PageGetSpecialSize(page))));
+						   (int) get_special_size(page))));
 
 	/* verify the special space says this page is what we want */
 	if (BrinPageType(page) != type)

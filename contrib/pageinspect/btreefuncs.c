@@ -799,13 +799,13 @@ bt_page_items_bytea(PG_FUNCTION_ARGS)
 		uargs->offset = FirstOffsetNumber;
 
 		/* verify the special space has the expected size */
-		if (PageGetSpecialSize(uargs->page) != MAXALIGN(sizeof(BTPageOpaqueData)))
+		if (get_special_size(uargs->page) != MAXALIGN(sizeof(BTPageOpaqueData)))
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 					 errmsg("input page is not a valid %s page", "btree"),
 					 errdetail("Expected special size %d, got %d.",
 							   (int) MAXALIGN(sizeof(BTPageOpaqueData)),
-							   (int) PageGetSpecialSize(uargs->page))));
+							   (int) get_special_size(uargs->page))));
 
 		opaque = BTPageGetOpaque(uargs->page);
 

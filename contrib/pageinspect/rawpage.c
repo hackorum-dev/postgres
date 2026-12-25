@@ -275,6 +275,19 @@ get_max_offset_number(Page page)
 	return PageGetMaxOffsetNumber(page);
 }
 
+/*
+ * get_special_size
+ *
+ * Like PageGetSpecialSize(), for a page given as a bytea.  That one subtracts
+ * pd_special from the page size in the header, which can be damaged too and
+ * hide a pd_special that points outside the page.
+ */
+int
+get_special_size(Page page)
+{
+	return BLCKSZ - ((PageHeader) page)->pd_special;
+}
+
 
 /*
  * page_header

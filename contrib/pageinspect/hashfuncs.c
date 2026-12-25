@@ -66,13 +66,13 @@ verify_hash_page(bytea *raw_page, int flags)
 	{
 		HashPageOpaque pageopaque;
 
-		if (PageGetSpecialSize(page) != MAXALIGN(sizeof(HashPageOpaqueData)))
+		if (get_special_size(page) != MAXALIGN(sizeof(HashPageOpaqueData)))
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 					 errmsg("input page is not a valid %s page", "hash"),
 					 errdetail("Expected special size %d, got %d.",
 							   (int) MAXALIGN(sizeof(HashPageOpaqueData)),
-							   (int) PageGetSpecialSize(page))));
+							   (int) get_special_size(page))));
 
 		pageopaque = HashPageGetOpaque(page);
 		if (pageopaque->hasho_page_id != HASHO_PAGE_ID)

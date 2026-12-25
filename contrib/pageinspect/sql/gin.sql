@@ -38,4 +38,11 @@ SELECT gin_leafpage_items(decode(repeat('00', :block_size), 'hex'));
 SELECT gin_metapage_info(decode(repeat('00', :block_size), 'hex'));
 SELECT gin_page_opaque_info(decode(repeat('00', :block_size), 'hex'));
 
+-- A pd_special that points outside the page must be rejected, even if the
+-- page size in the header makes the special space look right.
+\set VERBOSITY terse
+SELECT gin_page_opaque_info(set_byte(set_byte(set_byte(set_byte(set_byte(
+  decode(repeat('00', :block_size), 'hex'), 14, 1), 16, 248), 17, 255), 18, 4), 19, 0));
+\set VERBOSITY default
+
 DROP TABLE test1;
