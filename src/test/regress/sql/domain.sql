@@ -378,6 +378,8 @@ COPY dnn_copytest (col2) FROM stdin; -- fail
 \.
 COPY dnn_copytest (col2) FROM stdin WITH (ON_ERROR ignore); -- ok
 1
+2
+3
 \.
 COPY dnn_copytest (col2) FROM stdin WITH (ON_ERROR set_null); -- fail
 1

@@ -726,7 +726,7 @@ COPY dnn_copytest (col2) FROM stdin; -- fail
 ERROR:  domain dnotnull does not allow null values
 CONTEXT:  COPY dnn_copytest, line 1: "1"
 COPY dnn_copytest (col2) FROM stdin WITH (ON_ERROR ignore); -- ok
-NOTICE:  1 row was skipped due to data type incompatibility
+NOTICE:  3 rows were skipped due to data type incompatibility
 COPY dnn_copytest (col2) FROM stdin WITH (ON_ERROR set_null); -- fail
 ERROR:  domain dnotnull does not allow null values
 DETAIL:  ON_ERROR SET_NULL cannot be applied because column "col1" (domain dnotnull) does not accept null values.

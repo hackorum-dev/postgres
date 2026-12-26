@@ -117,6 +117,12 @@ typedef struct CopyFromStateData
 	 */
 	bool	   *domain_with_constraint;
 
+	/*
+	 * Attribute number of a column not in the column list whose domain
+	 * does not accept NULL, or InvalidAttrNumber if none.
+	 */
+	AttrNumber	domain_null_fail_attnum;
+
 	bool		volatile_defexprs;	/* is any of defexprs volatile? */
 	List	   *range_table;	/* single element list of RangeTblEntry */
 	List	   *rteperminfos;	/* single element list of RTEPermissionInfo */

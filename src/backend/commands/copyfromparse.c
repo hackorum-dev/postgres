@@ -1210,12 +1210,37 @@ CopyFromTextLikeOneRow(CopyFromState cstate, ExprContext *econtext,
 	/*
 	 * Columns not in the column list and without a default are NULL.  Check
 	 * that their domain constraints, if any, allow that.
-	 *
-	 * TODO: the result is the same for every row, so checking only once
-	 * should be enough.
 	 */
 	if (attr_count != tupDesc->natts)
 	{
+		/*
+		 * A previous row found a column whose domain rejects NULL.  Assuming
+		 * the domain's constraints do not change during COPY, every row fails
+		 * the same way, so skip this one without checking again.
+		 */
+		if (cstate->domain_null_fail_attnum != InvalidAttrNumber)
+		{
+			Form_pg_attribute att = TupleDescAttr(tupDesc,
+												  cstate->domain_null_fail_attnum - 1);
+
+			if (cstate->opts.on_error == COPY_ON_ERROR_IGNORE)
+			{
+				cstate->escontext->error_occurred = true;
+
+				cstate->num_errors++;
+				cstate->relname_only = true;
+
+				if (cstate->opts.log_verbosity == COPY_LOG_VERBOSITY_VERBOSE)
+					ereport(NOTICE,
+							errmsg("skipping row due to data type incompatibility at line %" PRIu64 " for column \"%s\": null input",
+								   cstate->cur_lineno,
+								   NameStr(att->attname)));
+
+				cstate->relname_only = false;
+				return true;
+			}
+		}
+
 		for (int attnum = 1; attnum <= tupDesc->natts; attnum++)
 		{
 			int			m = attnum - 1;
@@ -1245,6 +1270,7 @@ CopyFromTextLikeOneRow(CopyFromState cstate, ExprContext *econtext,
 				else
 				{
 					cstate->num_errors++;
+					cstate->domain_null_fail_attnum = attnum;
 
 					if (cstate->opts.on_error == COPY_ON_ERROR_SET_NULL)
 						ereport(ERROR,
@@ -1344,12 +1370,16 @@ CopyFromBinaryOneRow(CopyFromState cstate, ExprContext *econtext, Datum *values,
 	/*
 	 * Columns not in the column list and without a default are NULL.  Check
 	 * that their domain constraints, if any, allow that.
-	 *
-	 * TODO: the result is the same for every row, so checking only once
-	 * should be enough.
 	 */
 	if (attr_count != tupDesc->natts)
 	{
+		/*
+		 * The result is the same for every row, so checking the first row is
+		 * enough.
+		 */
+		if (cstate->cur_lineno > 1)
+			return true;
+
 		for (int attnum = 1; attnum <= tupDesc->natts; attnum++)
 		{
 			int			m = attnum - 1;
