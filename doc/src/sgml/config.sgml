@@ -2124,6 +2124,46 @@ include_dir 'conf.d'
       </listitem>
      </varlistentry>
 
+     <varlistentry id="guc-catalog-cache-max-size" xreflabel="catalog_cache_max_size">
+      <term>
+       <varname>catalog_cache_max_size</varname> (<type>integer</type>)
+       <indexterm>
+        <primary><varname>catalog_cache_max_size</varname> configuration parameter</primary>
+       </indexterm>
+      </term>
+      <listitem>
+       <para>
+        Sets a soft limit on the memory used by the system catalog cache of
+        each server process.  When it is exceeded, entries that are not in use
+        are discarded, and are read again when needed.  If this value is
+        specified without units, it is taken as kilobytes.  The default is
+        <literal>0</literal>, which means no limit.  Only superusers and users
+        with the appropriate <literal>SET</literal> privilege can change this
+        setting.
+       </para>
+      </listitem>
+     </varlistentry>
+
+     <varlistentry id="guc-relation-cache-max-size" xreflabel="relation_cache_max_size">
+      <term>
+       <varname>relation_cache_max_size</varname> (<type>integer</type>)
+       <indexterm>
+        <primary><varname>relation_cache_max_size</varname> configuration parameter</primary>
+       </indexterm>
+      </term>
+      <listitem>
+       <para>
+        Sets a soft limit on the memory used by the relation cache of each
+        server process.  When it is exceeded, entries that are not in use are
+        discarded, and are built again when needed.  If this value is
+        specified without units, it is taken as kilobytes.  The default is
+        <literal>0</literal>, which means no limit.  Only superusers and users
+        with the appropriate <literal>SET</literal> privilege can change this
+        setting.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="guc-vacuum-buffer-usage-limit" xreflabel="vacuum_buffer_usage_limit">
       <term>
        <varname>vacuum_buffer_usage_limit</varname> (<type>integer</type>)
