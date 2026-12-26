@@ -1025,3 +1025,55 @@ EXPLAIN (COSTS OFF)
 SELECT a FROM gtestnn_parent2 WHERE a NOT IN (SELECT b FROM gtestnn_parent2);
 SELECT a FROM gtestnn_parent2 WHERE a NOT IN (SELECT b FROM gtestnn_parent2);
 DROP TABLE gtestnn_parent2;
+
+-- Ensure ANY_SUBLINK pull-up accounts for PlaceHolderVars wrapping
+-- variable-free virtual generated column expressions
+CREATE TABLE gtest_sl_t1 (a int);
+CREATE TABLE gtest_sl_t2 (a int, h int GENERATED ALWAYS AS (5) VIRTUAL);
+CREATE TABLE gtest_sl_t3 (a int, x int NOT NULL);
+CREATE TABLE gtest_sl_s (x int NOT NULL, y int);
+INSERT INTO gtest_sl_t1 VALUES (1), (2);
+INSERT INTO gtest_sl_t2 VALUES (1);
+INSERT INTO gtest_sl_t3 VALUES (1, 7), (2, 7);
+INSERT INTO gtest_sl_s VALUES (7, 1), (7, 5), (7, 9);
+
+-- Must not pull up into RHS of LEFT JOIN (t2.h is outside available_rels)
+EXPLAIN (COSTS OFF)
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+LEFT JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h)
+ORDER BY 1;
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+LEFT JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h)
+ORDER BY 1;
+
+-- Same for NOT IN with non-nullable columns
+EXPLAIN (COSTS OFF)
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+LEFT JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x NOT IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h)
+ORDER BY 1;
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+LEFT JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x NOT IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h)
+ORDER BY 1;
+
+-- Can pull up into inner JOIN, but must mark subquery LATERAL
+EXPLAIN (COSTS OFF)
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h LIMIT 1)
+ORDER BY 1;
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h LIMIT 1)
+ORDER BY 1;
+
+DROP TABLE gtest_sl_t1, gtest_sl_t2, gtest_sl_t3, gtest_sl_s;

@@ -1927,3 +1927,130 @@ SELECT a FROM gtestnn_parent2 WHERE a NOT IN (SELECT b FROM gtestnn_parent2);
 (0 rows)
 
 DROP TABLE gtestnn_parent2;
+-- Ensure ANY_SUBLINK pull-up accounts for PlaceHolderVars wrapping
+-- variable-free virtual generated column expressions
+CREATE TABLE gtest_sl_t1 (a int);
+CREATE TABLE gtest_sl_t2 (a int, h int GENERATED ALWAYS AS (5) VIRTUAL);
+CREATE TABLE gtest_sl_t3 (a int, x int NOT NULL);
+CREATE TABLE gtest_sl_s (x int NOT NULL, y int);
+INSERT INTO gtest_sl_t1 VALUES (1), (2);
+INSERT INTO gtest_sl_t2 VALUES (1);
+INSERT INTO gtest_sl_t3 VALUES (1, 7), (2, 7);
+INSERT INTO gtest_sl_s VALUES (7, 1), (7, 5), (7, 9);
+-- Must not pull up into RHS of LEFT JOIN (t2.h is outside available_rels)
+EXPLAIN (COSTS OFF)
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+LEFT JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h)
+ORDER BY 1;
+                     QUERY PLAN                     
+----------------------------------------------------
+ Merge Left Join
+   Merge Cond: (t1.a = t3.a)
+   Join Filter: (ANY (t3.x = (SubPlan any_1).col1))
+   ->  Merge Left Join
+         Merge Cond: (t1.a = t2.a)
+         ->  Sort
+               Sort Key: t1.a
+               ->  Seq Scan on gtest_sl_t1 t1
+         ->  Sort
+               Sort Key: t2.a
+               ->  Seq Scan on gtest_sl_t2 t2
+   ->  Sort
+         Sort Key: t3.a
+         ->  Seq Scan on gtest_sl_t3 t3
+   SubPlan any_1
+     ->  Seq Scan on gtest_sl_s s
+           Filter: (y = (5))
+(17 rows)
+
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+LEFT JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h)
+ORDER BY 1;
+ a | h | x 
+---+---+---
+ 1 | 5 | 7
+ 2 |   |  
+(2 rows)
+
+-- Same for NOT IN with non-nullable columns
+EXPLAIN (COSTS OFF)
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+LEFT JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x NOT IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h)
+ORDER BY 1;
+                        QUERY PLAN                        
+----------------------------------------------------------
+ Merge Left Join
+   Merge Cond: (t1.a = t3.a)
+   Join Filter: (NOT (ANY (t3.x = (SubPlan any_1).col1)))
+   ->  Merge Left Join
+         Merge Cond: (t1.a = t2.a)
+         ->  Sort
+               Sort Key: t1.a
+               ->  Seq Scan on gtest_sl_t1 t1
+         ->  Sort
+               Sort Key: t2.a
+               ->  Seq Scan on gtest_sl_t2 t2
+   ->  Sort
+         Sort Key: t3.a
+         ->  Seq Scan on gtest_sl_t3 t3
+   SubPlan any_1
+     ->  Seq Scan on gtest_sl_s s
+           Filter: (y = (5))
+(17 rows)
+
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+LEFT JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x NOT IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h)
+ORDER BY 1;
+ a | h | x 
+---+---+---
+ 1 | 5 |  
+ 2 |   | 7
+(2 rows)
+
+-- Can pull up into inner JOIN, but must mark subquery LATERAL
+EXPLAIN (COSTS OFF)
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h LIMIT 1)
+ORDER BY 1;
+                    QUERY PLAN                    
+--------------------------------------------------
+ Nested Loop
+   Join Filter: (t1.a = t3.a)
+   ->  Merge Left Join
+         Merge Cond: (t1.a = t2.a)
+         ->  Sort
+               Sort Key: t1.a
+               ->  Seq Scan on gtest_sl_t1 t1
+         ->  Sort
+               Sort Key: t2.a
+               ->  Seq Scan on gtest_sl_t2 t2
+   ->  Hash Semi Join
+         Hash Cond: (t3.x = s.x)
+         ->  Seq Scan on gtest_sl_t3 t3
+         ->  Hash
+               ->  Limit
+                     ->  Seq Scan on gtest_sl_s s
+                           Filter: (y = (5))
+(17 rows)
+
+SELECT t1.a, t2.h, t3.x
+FROM gtest_sl_t1 t1 LEFT JOIN gtest_sl_t2 t2 ON t1.a = t2.a
+JOIN gtest_sl_t3 t3 ON t3.a = t1.a
+  AND t3.x IN (SELECT s.x FROM gtest_sl_s s WHERE s.y = t2.h LIMIT 1)
+ORDER BY 1;
+ a | h | x 
+---+---+---
+ 1 | 5 | 7
+(1 row)
+
+DROP TABLE gtest_sl_t1, gtest_sl_t2, gtest_sl_t3, gtest_sl_s;
