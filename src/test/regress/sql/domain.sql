@@ -370,6 +370,40 @@ a	b	c	\N	a
 
 select * from nulltest;
 
+-- A column whose domain forbids NULL must be rejected even when it is left
+-- out of COPY's column list, where it would otherwise be silently NULL.
+create table dnn_copytest (col1 dnotnull, col2 integer);
+COPY dnn_copytest (col2) FROM stdin; -- fail
+1
+\.
+COPY dnn_copytest (col2) FROM stdin WITH (ON_ERROR ignore); -- ok
+1
+\.
+COPY dnn_copytest (col2) FROM stdin WITH (ON_ERROR set_null); -- fail
+1
+\.
+
+ALTER TABLE dnn_copytest DROP COLUMN col1, ADD COLUMN col1 dnotnull;
+COPY dnn_copytest (col2) FROM stdin WITH (ON_ERROR set_null); -- error
+1
+\.
+
+-- A domain that permits NULL is still accepted when left out of the list.
+create table dnull_copytest (col1 dnull, col2 integer);
+COPY dnull_copytest (col2) FROM stdin;
+2
+\.
+select * from dnull_copytest;
+
+-- binary copy from tests
+\getenv abs_builddir PG_ABS_BUILDDIR
+\set filename :abs_builddir '/results/domain_copy.data'
+COPY (SELECT 1 AS col2) TO :'filename' WITH (FORMAT binary);
+COPY dnn_copytest (col2) FROM :'filename' WITH (FORMAT binary); -- error
+COPY dnull_copytest (col2) FROM :'filename' WITH (FORMAT binary); -- ok
+
+drop table dnn_copytest, dnull_copytest;
+
 -- Test out coerced (casted) constraints
 SELECT cast('1' as dnotnull);
 SELECT cast(NULL as dnotnull); -- fail

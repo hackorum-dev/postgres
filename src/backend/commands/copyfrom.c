@@ -1638,7 +1638,8 @@ BeginCopyFrom(ParseState *pstate,
 	else
 		cstate->escontext = NULL;
 
-	if (cstate->opts.on_error == COPY_ON_ERROR_SET_NULL)
+	if (cstate->opts.on_error == COPY_ON_ERROR_SET_NULL ||
+		list_length(cstate->attnumlist) != num_phys_attrs)
 	{
 		/*
 		 * When data type conversion fails and ON_ERROR is SET_NULL, we need
@@ -1650,11 +1651,15 @@ BeginCopyFrom(ParseState *pstate,
 		 */
 		cstate->domain_with_constraint = palloc0_array(bool, num_phys_attrs);
 
-		foreach_int(attno, cstate->attnumlist)
+		for (int attnum = 1; attnum <= num_phys_attrs; attnum++)
 		{
-			Form_pg_attribute att = TupleDescAttr(tupDesc, attno - 1);
+			Form_pg_attribute att = TupleDescAttr(tupDesc, attnum - 1);
 
-			cstate->domain_with_constraint[attno - 1] = DomainHasConstraints(att->atttypid, NULL);
+			/* Skip dropped and generated columns */
+			if (att->attisdropped || att->attgenerated)
+				continue;
+
+			cstate->domain_with_constraint[attnum - 1] = DomainHasConstraints(att->atttypid, NULL);
 		}
 	}
 

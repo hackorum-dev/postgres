@@ -719,6 +719,41 @@ select * from nulltest;
  a    | b    | c    |      | d
 (2 rows)
 
+-- A column whose domain forbids NULL must be rejected even when it is left
+-- out of COPY's column list, where it would otherwise be silently NULL.
+create table dnn_copytest (col1 dnotnull, col2 integer);
+COPY dnn_copytest (col2) FROM stdin; -- fail
+ERROR:  domain dnotnull does not allow null values
+CONTEXT:  COPY dnn_copytest, line 1: "1"
+COPY dnn_copytest (col2) FROM stdin WITH (ON_ERROR ignore); -- ok
+NOTICE:  1 row was skipped due to data type incompatibility
+COPY dnn_copytest (col2) FROM stdin WITH (ON_ERROR set_null); -- fail
+ERROR:  domain dnotnull does not allow null values
+DETAIL:  ON_ERROR SET_NULL cannot be applied because column "col1" (domain dnotnull) does not accept null values.
+CONTEXT:  COPY dnn_copytest, line 1: "1"
+ALTER TABLE dnn_copytest DROP COLUMN col1, ADD COLUMN col1 dnotnull;
+COPY dnn_copytest (col2) FROM stdin WITH (ON_ERROR set_null); -- error
+ERROR:  domain dnotnull does not allow null values
+DETAIL:  ON_ERROR SET_NULL cannot be applied because column "col1" (domain dnotnull) does not accept null values.
+CONTEXT:  COPY dnn_copytest, line 1: "1"
+-- A domain that permits NULL is still accepted when left out of the list.
+create table dnull_copytest (col1 dnull, col2 integer);
+COPY dnull_copytest (col2) FROM stdin;
+select * from dnull_copytest;
+ col1 | col2 
+------+------
+      |    2
+(1 row)
+
+-- binary copy from tests
+\getenv abs_builddir PG_ABS_BUILDDIR
+\set filename :abs_builddir '/results/domain_copy.data'
+COPY (SELECT 1 AS col2) TO :'filename' WITH (FORMAT binary);
+COPY dnn_copytest (col2) FROM :'filename' WITH (FORMAT binary); -- error
+ERROR:  domain dnotnull does not allow null values
+CONTEXT:  COPY dnn_copytest, line 1, column col1
+COPY dnull_copytest (col2) FROM :'filename' WITH (FORMAT binary); -- ok
+drop table dnn_copytest, dnull_copytest;
 -- Test out coerced (casted) constraints
 SELECT cast('1' as dnotnull);
  dnotnull 

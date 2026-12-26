@@ -1207,6 +1207,74 @@ CopyFromTextLikeOneRow(CopyFromState cstate, ExprContext *econtext,
 
 	Assert(fieldno == attr_count);
 
+	/*
+	 * Columns not in the column list and without a default are NULL.  Check
+	 * that their domain constraints, if any, allow that.
+	 *
+	 * TODO: the result is the same for every row, so checking only once
+	 * should be enough.
+	 */
+	if (attr_count != tupDesc->natts)
+	{
+		for (int attnum = 1; attnum <= tupDesc->natts; attnum++)
+		{
+			int			m = attnum - 1;
+
+			Form_pg_attribute att = TupleDescAttr(tupDesc, m);
+
+			/* Skip dropped and generated columns */
+			if (att->attisdropped || att->attgenerated)
+				continue;
+
+			if (list_member_int(cstate->attnumlist, attnum) ||
+				defexprs[m] != NULL)
+				continue;
+
+			if (cstate->domain_with_constraint[m])
+			{
+				if (InputFunctionCallSafe(&in_functions[m],
+										  NULL,
+										  typioparams[m],
+										  att->atttypmod,
+										  (Node *) cstate->escontext,
+										  &values[m]))
+				{
+					nulls[m] = true;
+					values[m] = (Datum) 0;
+				}
+				else
+				{
+					cstate->num_errors++;
+
+					if (cstate->opts.on_error == COPY_ON_ERROR_SET_NULL)
+						ereport(ERROR,
+								errcode(ERRCODE_NOT_NULL_VIOLATION),
+								errmsg("domain %s does not allow null values",
+									   format_type_be(typioparams[m])),
+								errdetail("ON_ERROR SET_NULL cannot be applied because column \"%s\" (domain %s) does not accept null values.",
+										  NameStr(att->attname),
+										  format_type_be(typioparams[m])),
+								errdatatype(typioparams[m]));
+
+					if (cstate->opts.on_error == COPY_ON_ERROR_IGNORE)
+					{
+						cstate->relname_only = true;
+
+						if (cstate->opts.log_verbosity == COPY_LOG_VERBOSITY_VERBOSE)
+							ereport(NOTICE,
+									errmsg("skipping row due to data type incompatibility at line %" PRIu64 " for column \"%s\": null input",
+										   cstate->cur_lineno,
+										   NameStr(att->attname)));
+
+						cstate->relname_only = false;
+
+						return true;
+					}
+				}
+			}
+		}
+	}
+
 	return true;
 }
 
@@ -1271,6 +1339,43 @@ CopyFromBinaryOneRow(CopyFromState cstate, ExprContext *econtext, Datum *values,
 											att->atttypmod,
 											&nulls[m]);
 		cstate->cur_attname = NULL;
+	}
+
+	/*
+	 * Columns not in the column list and without a default are NULL.  Check
+	 * that their domain constraints, if any, allow that.
+	 *
+	 * TODO: the result is the same for every row, so checking only once
+	 * should be enough.
+	 */
+	if (attr_count != tupDesc->natts)
+	{
+		for (int attnum = 1; attnum <= tupDesc->natts; attnum++)
+		{
+			int			m = attnum - 1;
+
+			Form_pg_attribute att = TupleDescAttr(tupDesc, m);
+
+			/* Skip dropped and generated columns */
+			if (att->attisdropped || att->attgenerated)
+				continue;
+
+			if (list_member_int(cstate->attnumlist, attnum) ||
+				cstate->defexprs[m] != NULL)
+				continue;
+
+			if (cstate->domain_with_constraint[m])
+			{
+				cstate->cur_attname = NameStr(att->attname);
+
+				values[m] = ReceiveFunctionCall(&in_functions[m],
+												NULL,
+												typioparams[m],
+												att->atttypmod);
+
+				cstate->cur_attname = NULL;
+			}
+		}
 	}
 
 	return true;

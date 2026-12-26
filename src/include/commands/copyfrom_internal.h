@@ -111,8 +111,9 @@ typedef struct CopyFromStateData
 	bool		simd_enabled;	/* use SIMD to scan for special chars? */
 
 	/*
-	 * True if the corresponding attribute's is a constrained domain. This
-	 * will be populated only when ON_ERROR is SET_NULL, otherwise NULL.
+	 * True if the corresponding attribute is a constrained domain.  This is
+	 * populated when ON_ERROR is SET_NULL or the column list does not include
+	 * every attribute, otherwise NULL.
 	 */
 	bool	   *domain_with_constraint;
 
