@@ -533,3 +533,141 @@ select * from tbl_nocom t1 full join tbl_nocom t2 on t2.a = t1.b;
 (5 rows)
 
 abort;
+--
+-- Test find_computable_ec_member() when sorting above a node whose targetlist
+-- contains expressions rather than bare Vars (e.g., Append, ProjectSet, Gather).
+--
+create table ec_part (id int, net int, tax int, total int) partition by range (id);
+create table ec_part1 partition of ec_part for values from (0) to (10);
+create table ec_part2 partition of ec_part for values from (10) to (20);
+insert into ec_part select g, g % 5, g % 3, (g % 5) + (g % 3)
+  from generate_series(0, 19) g;
+analyze ec_part;
+-- Append: total is only inside total / 5, so sort must use net + tax
+explain (verbose, costs off)
+select total / 5, count(distinct net + tax)
+  from ec_part where total = net + tax group by total / 5;
+                                             QUERY PLAN                                             
+----------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Output: ((ec_part.total / 5)), count(DISTINCT ((ec_part.net + ec_part.tax)))
+   Group Key: ((ec_part.total / 5))
+   ->  Sort
+         Output: ((ec_part.total / 5)), ec_part.net, ec_part.tax, ((ec_part.net + ec_part.tax))
+         Sort Key: ((ec_part.total / 5)), ((ec_part.net + ec_part.tax))
+         ->  Result
+               Output: ((ec_part.total / 5)), ec_part.net, ec_part.tax, (ec_part.net + ec_part.tax)
+               ->  Append
+                     ->  Seq Scan on public.ec_part1 ec_part_1
+                           Output: (ec_part_1.total / 5), ec_part_1.net, ec_part_1.tax
+                           Filter: (ec_part_1.total = (ec_part_1.net + ec_part_1.tax))
+                     ->  Seq Scan on public.ec_part2 ec_part_2
+                           Output: (ec_part_2.total / 5), ec_part_2.net, ec_part_2.tax
+                           Filter: (ec_part_2.total = (ec_part_2.net + ec_part_2.tax))
+(15 rows)
+
+select total / 5, count(distinct net + tax)
+  from ec_part where total = net + tax group by total / 5 order by 1;
+ ?column? | count 
+----------+-------
+        0 |     5
+        1 |     2
+(2 rows)
+
+-- Append: EC member computable from a matching subexpression (total / 5)
+explain (verbose, costs off)
+select total / 5, count(distinct net + tax)
+  from ec_part where (total / 5) + 1 = net + tax group by total / 5;
+                                             QUERY PLAN                                             
+----------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Output: ((ec_part.total / 5)), count(DISTINCT (ec_part.net + ec_part.tax))
+   Group Key: ((ec_part.total / 5))
+   ->  Sort
+         Output: ((ec_part.total / 5)), ec_part.net, ec_part.tax, ((((ec_part.total / 5)) + 1))
+         Sort Key: ((ec_part.total / 5)), ((((ec_part.total / 5)) + 1))
+         ->  Result
+               Output: ((ec_part.total / 5)), ec_part.net, ec_part.tax, (((ec_part.total / 5)) + 1)
+               ->  Append
+                     ->  Seq Scan on public.ec_part1 ec_part_1
+                           Output: (ec_part_1.total / 5), ec_part_1.net, ec_part_1.tax
+                           Filter: (((ec_part_1.total / 5) + 1) = (ec_part_1.net + ec_part_1.tax))
+                     ->  Seq Scan on public.ec_part2 ec_part_2
+                           Output: (ec_part_2.total / 5), ec_part_2.net, ec_part_2.tax
+                           Filter: (((ec_part_2.total / 5) + 1) = (ec_part_2.net + ec_part_2.tax))
+(15 rows)
+
+select total / 5, count(distinct net + tax)
+  from ec_part where (total / 5) + 1 = net + tax group by total / 5 order by 1;
+ ?column? | count 
+----------+-------
+        0 |     1
+(1 row)
+
+-- ProjectSet (SRF) on a plain table
+explain (verbose, costs off)
+select total / 5, generate_series(1, 2) s, count(distinct net + tax)
+  from ec_part1 where total = net + tax group by total / 5, 2;
+                                             QUERY PLAN                                             
+----------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Output: ((total / 5)), (generate_series(1, 2)), count(DISTINCT ((net + tax)))
+   Group Key: ((ec_part1.total / 5)), (generate_series(1, 2))
+   ->  Sort
+         Output: ((total / 5)), (generate_series(1, 2)), net, tax, ((net + tax))
+         Sort Key: ((ec_part1.total / 5)), (generate_series(1, 2)), ((ec_part1.net + ec_part1.tax))
+         ->  Result
+               Output: ((total / 5)), (generate_series(1, 2)), net, tax, (net + tax)
+               ->  ProjectSet
+                     Output: (total / 5), generate_series(1, 2), net, tax
+                     ->  Seq Scan on public.ec_part1
+                           Output: id, net, tax, total
+                           Filter: (ec_part1.total = (ec_part1.net + ec_part1.tax))
+(13 rows)
+
+select total / 5, generate_series(1, 2) s, count(distinct net + tax)
+  from ec_part1 where total = net + tax group by total / 5, 2 order by 1, 2;
+ ?column? | s | count 
+----------+---+-------
+        0 | 1 |     5
+        0 | 2 |     5
+        1 | 1 |     1
+        1 | 2 |     1
+(4 rows)
+
+-- Gather on a plain table (projection-capable upper node over CP_EXACT_TLIST)
+begin;
+set local max_parallel_workers_per_gather = 1;
+set local parallel_setup_cost = 0;
+set local parallel_tuple_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local enable_gathermerge = off;
+explain (verbose, costs off)
+select total / 5, count(distinct net + tax)
+  from ec_part1 where total = net + tax group by total / 5;
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ GroupAggregate
+   Output: ((total / 5)), count(DISTINCT ((net + tax)))
+   Group Key: ((ec_part1.total / 5))
+   ->  Sort
+         Output: ((total / 5)), net, tax, ((net + tax))
+         Sort Key: ((ec_part1.total / 5)), ((ec_part1.net + ec_part1.tax))
+         ->  Gather
+               Output: ((total / 5)), net, tax, (net + tax)
+               Workers Planned: 1
+               ->  Parallel Seq Scan on public.ec_part1
+                     Output: (total / 5), net, tax
+                     Filter: (ec_part1.total = (ec_part1.net + ec_part1.tax))
+(12 rows)
+
+select total / 5, count(distinct net + tax)
+  from ec_part1 where total = net + tax group by total / 5 order by 1;
+ ?column? | count 
+----------+-------
+        0 |     5
+        1 |     1
+(2 rows)
+
+commit;
+drop table ec_part;

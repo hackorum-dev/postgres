@@ -30,6 +30,7 @@
 #include "optimizer/paths.h"
 #include "optimizer/planmain.h"
 #include "optimizer/restrictinfo.h"
+#include "optimizer/tlist.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/lsyscache.h"
 
@@ -958,6 +959,65 @@ find_ec_member_matching_expr(EquivalenceClass *ec,
 	return NULL;
 }
 
+typedef struct
+{
+	List	   *exprs;
+	bool		is_tlist;
+} ec_member_computable_context;
+
+/*
+ * ec_member_computable_walker
+ *		Determine whether an expression cannot be computed from context->exprs.
+ *
+ * Returns true if the expression contains any Var or quasi-Var that is not
+ * directly present in (or covered by a matching subexpression in)
+ * context->exprs; returns false if the expression can be computed from
+ * context->exprs.
+ */
+static bool
+ec_member_computable_walker(Node *node, ec_member_computable_context *context)
+{
+	if (node == NULL)
+		return false;
+
+	/* Consts and Params need no input expressions. */
+	if (IsA(node, Const) || IsA(node, Param))
+		return false;
+
+	/*
+	 * If this expression directly matches one of the available expressions,
+	 * setrefs.c can reference that tlist entry directly without needing its
+	 * constituent Vars.  (Skip List nodes, which can never match an Expr.)
+	 */
+	if (!IsA(node, List))
+	{
+		if (context->is_tlist)
+		{
+			if (tlist_member((Expr *) node, context->exprs) != NULL)
+				return false;
+		}
+		else
+		{
+			if (list_member(context->exprs, node))
+				return false;
+		}
+	}
+
+	/*
+	 * If we reach a Var or quasi-Var that was not matched above, it is not
+	 * available from context->exprs.  Do not descend into quasi-Vars
+	 * (matching pull_var_clause's PVC_INCLUDE_* semantics).
+	 */
+	if (IsA(node, Var) ||
+		IsA(node, Aggref) ||
+		IsA(node, GroupingFunc) ||
+		IsA(node, WindowFunc) ||
+		IsA(node, PlaceHolderVar))
+		return true;
+
+	return expression_tree_walker(node, ec_member_computable_walker, context);
+}
+
 /*
  * find_computable_ec_member
  *		Locate an EquivalenceClass member that can be computed from the
@@ -965,22 +1025,24 @@ find_ec_member_matching_expr(EquivalenceClass *ec,
  *
  * "exprs" can be either a list of bare expression trees, or a list of
  * TargetEntry nodes.  Typically it will contain Vars and possibly Aggrefs
- * and WindowFuncs; however, when considering an appendrel member the list
- * could contain arbitrary expressions.  We consider an EC member to be
- * computable if all the Vars, PlaceHolderVars, Aggrefs, and WindowFuncs
- * it needs are present in "exprs".
+ * and WindowFuncs; however, when considering an appendrel member or a
+ * post-scanjoin targetlist, the list can contain arbitrary expressions.
  *
- * There is some subtlety in that definition: for example, if an EC member is
- * Var_A + 1 while what is in "exprs" is Var_A + 2, it's still computable.
- * This works because in the final plan tree, the EC member's expression will
- * be computed as part of the same plan node targetlist that is currently
- * represented by "exprs".  So if we have Var_A available for the existing
- * tlist member, it must be OK to use it in the EC expression too.
+ * We consider an EC member to be computable if every Var, PlaceHolderVar,
+ * Aggref, GroupingFunc, and WindowFunc it needs is either directly present
+ * in "exprs" or contained within a larger subexpression that matches an
+ * element of "exprs".  We must NOT assume that a Var buried inside a larger
+ * expression in "exprs" (for example, Var_A inside Var_A / 100) is
+ * independently available: when sorting atop a non-projection-capable node
+ * (such as Append, MergeAppend, or ProjectSet) or an upper node whose child
+ * has already projected "exprs" (such as Gather or GatherMerge), setrefs.c
+ * will resolve the sort expression against "exprs" via fix_upper_expr(), and
+ * can only reference whole entries of "exprs".
  *
  * Unlike find_ec_member_matching_expr, there's no special provision here
  * for binary-compatible relabeling.  This is intentional: if we have to
  * compute an expression in this way, setrefs.c is going to insist on exact
- * matches of Vars to the source tlist.
+ * matches of Vars and subexpressions to the source tlist.
  *
  * If 'relids' is given, EC members are ignored unless they belong to it.  If
  * 'relids' is NULL, all child members are ignored.
@@ -996,27 +1058,16 @@ find_computable_ec_member(PlannerInfo *root,
 						  Relids relids,
 						  bool require_parallel_safe)
 {
-	List	   *exprvars;
+	ec_member_computable_context context;
 	EquivalenceMemberIterator it;
 	EquivalenceMember *em;
 
-	/*
-	 * Pull out the Vars and quasi-Vars present in "exprs".  In the typical
-	 * non-appendrel case, this is just another representation of the same
-	 * list.  However, it does remove the distinction between the case of a
-	 * list of plain expressions and a list of TargetEntrys.
-	 */
-	exprvars = pull_var_clause((Node *) exprs,
-							   PVC_INCLUDE_AGGREGATES |
-							   PVC_INCLUDE_WINDOWFUNCS |
-							   PVC_INCLUDE_PLACEHOLDERS);
+	context.exprs = exprs;
+	context.is_tlist = (exprs != NIL && IsA(linitial(exprs), TargetEntry));
 
 	setup_eclass_member_iterator(&it, ec, relids);
 	while ((em = eclass_member_iterator_next(&it)) != NULL)
 	{
-		List	   *emvars;
-		ListCell   *lc2;
-
 		/*
 		 * We shouldn't be trying to sort by an equivalence class that
 		 * contains a constant, so no need to consider such cases any further.
@@ -1036,20 +1087,10 @@ find_computable_ec_member(PlannerInfo *root,
 			continue;
 
 		/*
-		 * Match if all Vars and quasi-Vars are present in "exprs".
+		 * Match if the expression can be computed directly from "exprs".
 		 */
-		emvars = pull_var_clause((Node *) em->em_expr,
-								 PVC_INCLUDE_AGGREGATES |
-								 PVC_INCLUDE_WINDOWFUNCS |
-								 PVC_INCLUDE_PLACEHOLDERS);
-		foreach(lc2, emvars)
-		{
-			if (!list_member(exprvars, lfirst(lc2)))
-				break;
-		}
-		list_free(emvars);
-		if (lc2)
-			continue;			/* we hit a non-available Var */
+		if (ec_member_computable_walker((Node *) em->em_expr, &context))
+			continue;			/* we hit a non-available Var or quasi-Var */
 
 		/*
 		 * If requested, reject expressions that are not parallel-safe.  We

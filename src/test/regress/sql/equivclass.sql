@@ -319,3 +319,51 @@ explain (costs off)
 select * from tbl_nocom t1 full join tbl_nocom t2 on t2.a = t1.b;
 
 abort;
+
+--
+-- Test find_computable_ec_member() when sorting above a node whose targetlist
+-- contains expressions rather than bare Vars (e.g., Append, ProjectSet, Gather).
+--
+create table ec_part (id int, net int, tax int, total int) partition by range (id);
+create table ec_part1 partition of ec_part for values from (0) to (10);
+create table ec_part2 partition of ec_part for values from (10) to (20);
+insert into ec_part select g, g % 5, g % 3, (g % 5) + (g % 3)
+  from generate_series(0, 19) g;
+analyze ec_part;
+
+-- Append: total is only inside total / 5, so sort must use net + tax
+explain (verbose, costs off)
+select total / 5, count(distinct net + tax)
+  from ec_part where total = net + tax group by total / 5;
+select total / 5, count(distinct net + tax)
+  from ec_part where total = net + tax group by total / 5 order by 1;
+
+-- Append: EC member computable from a matching subexpression (total / 5)
+explain (verbose, costs off)
+select total / 5, count(distinct net + tax)
+  from ec_part where (total / 5) + 1 = net + tax group by total / 5;
+select total / 5, count(distinct net + tax)
+  from ec_part where (total / 5) + 1 = net + tax group by total / 5 order by 1;
+
+-- ProjectSet (SRF) on a plain table
+explain (verbose, costs off)
+select total / 5, generate_series(1, 2) s, count(distinct net + tax)
+  from ec_part1 where total = net + tax group by total / 5, 2;
+select total / 5, generate_series(1, 2) s, count(distinct net + tax)
+  from ec_part1 where total = net + tax group by total / 5, 2 order by 1, 2;
+
+-- Gather on a plain table (projection-capable upper node over CP_EXACT_TLIST)
+begin;
+set local max_parallel_workers_per_gather = 1;
+set local parallel_setup_cost = 0;
+set local parallel_tuple_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local enable_gathermerge = off;
+explain (verbose, costs off)
+select total / 5, count(distinct net + tax)
+  from ec_part1 where total = net + tax group by total / 5;
+select total / 5, count(distinct net + tax)
+  from ec_part1 where total = net + tax group by total / 5 order by 1;
+commit;
+
+drop table ec_part;
