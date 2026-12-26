@@ -3856,6 +3856,8 @@ typedef struct AggTransInfo
 	/* Initial value from pg_aggregate entry */
 	Datum		initValue pg_node_attr(read_write_ignore);
 	bool		initValueIsNull;
+	/* agginitval as text, or NULL */
+	char	   *initValueText;
 } AggTransInfo;
 
 #endif							/* PATHNODES_H */
