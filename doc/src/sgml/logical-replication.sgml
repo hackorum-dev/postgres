@@ -2799,18 +2799,27 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
    The apply process on the subscriber database always runs with
    <link linkend="guc-session-replication-role"><varname>session_replication_role</varname></link>
    set to <literal>replica</literal>. This means that, by default,
-   triggers and rules will not fire on a subscriber. Users can optionally choose to
-   enable triggers and rules on a table using the
+   triggers will not fire on a subscriber. Users can optionally choose to
+   enable triggers on a table using the
    <link linkend="sql-altertable"><command>ALTER TABLE</command></link> command
-   and the <literal>ENABLE TRIGGER</literal> and <literal>ENABLE RULE</literal>
-   clauses.
+   and the <literal>ENABLE REPLICA TRIGGER</literal> or
+   <literal>ENABLE ALWAYS TRIGGER</literal> clause.
   </para>
 
   <para>
-   The logical replication apply process currently only fires row triggers,
-   not statement triggers.  The initial table synchronization, however, is
-   implemented like a <command>COPY</command> command and thus fires both row
-   and statement triggers for <command>INSERT</command>.
+   During incremental replication, the apply process fires only row
+   triggers for replicated <command>INSERT</command>, <command>UPDATE</command>
+   and <command>DELETE</command> changes, and statement triggers for
+   replicated <command>TRUNCATE</command>.  The initial table
+   synchronization, however, is implemented like a <command>COPY</command>
+   command and thus fires both row and statement triggers for
+   <command>INSERT</command>.
+  </para>
+
+  <para>
+   Rewrite rules on a subscriber's target table are not applied to
+   replicated changes, including the initial table synchronization,
+   whatever their <literal>ENABLE ... RULE</literal> setting.
   </para>
 
   <sect2 id="logical-replication-snapshot">
