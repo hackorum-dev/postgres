@@ -1,13 +1,23 @@
 --
 -- Tests for the backend-local cache limits (catalog_cache_max_size,
--- relation_cache_max_size).
+-- relation_cache_max_size).  The shared L2 cache (shared_cache_max_size) is
+-- cluster-wide, so it is tested in src/test/modules/test_misc instead.
 --
 
+-- Verify pg_cache_stats() returns non-negative counters and enforces ACL
 SELECT catcache_bytes >= 0 AS ok_cbytes,
-       relcache_bytes >= 0 AS ok_rbytes
+       relcache_bytes >= 0 AS ok_rbytes,
+       shcache_bytes >= 0 AS ok_sbytes
 FROM pg_cache_stats();
 
 CREATE ROLE regress_cachelim_nonsuper;
+SET SESSION AUTHORIZATION regress_cachelim_nonsuper;
+SELECT count(*) FROM pg_cache_stats();
+RESET SESSION AUTHORIZATION;
+GRANT pg_read_all_stats TO regress_cachelim_nonsuper;
+SET SESSION AUTHORIZATION regress_cachelim_nonsuper;
+SELECT count(*) FROM pg_cache_stats();
+RESET SESSION AUTHORIZATION;
 
 -- Only superusers may configure L1 eviction limits (PGC_SUSET)
 SET SESSION AUTHORIZATION regress_cachelim_nonsuper;
@@ -88,3 +98,30 @@ DROP TABLE cachelim_part;
 DROP TABLE cachelim_temp;
 RESET catalog_cache_max_size;
 RESET relation_cache_max_size;
+
+-- An optional GiST support procedure that is dropped must not be used by an
+-- index built later in the same session, even though the operator class
+-- entry was loaded before the drop.
+CREATE FUNCTION cachelim_point_fetch(internal) RETURNS internal
+    LANGUAGE internal IMMUTABLE STRICT AS 'gist_point_fetch';
+CREATE OPERATOR FAMILY cachelim_gist_opf USING gist;
+CREATE OPERATOR CLASS cachelim_gist_ops FOR TYPE point USING gist FAMILY cachelim_gist_opf AS
+    FUNCTION 1 gist_point_consistent(internal, point, smallint, oid, internal),
+    FUNCTION 2 gist_box_union(internal, internal),
+    FUNCTION 3 gist_point_compress(internal),
+    FUNCTION 5 gist_box_penalty(internal, internal, internal),
+    FUNCTION 6 gist_box_picksplit(internal, internal),
+    FUNCTION 7 gist_box_same(box, box, internal);
+CREATE TABLE cachelim_gist_t (p point);
+INSERT INTO cachelim_gist_t SELECT point(g, g) FROM generate_series(1, 50) g;
+ALTER OPERATOR FAMILY cachelim_gist_opf USING gist
+    ADD FUNCTION 9 (point, point) cachelim_point_fetch(internal);
+CREATE INDEX cachelim_gist_idx1 ON cachelim_gist_t USING gist (p cachelim_gist_ops);
+ALTER OPERATOR FAMILY cachelim_gist_opf USING gist
+    DROP FUNCTION 9 (point, point);
+DROP FUNCTION cachelim_point_fetch(internal);
+CREATE INDEX cachelim_gist_idx2 ON cachelim_gist_t USING gist (p cachelim_gist_ops);
+SELECT count(*) FROM cachelim_gist_t;
+DROP TABLE cachelim_gist_t;
+DROP OPERATOR CLASS cachelim_gist_ops USING gist;
+DROP OPERATOR FAMILY cachelim_gist_opf USING gist;
