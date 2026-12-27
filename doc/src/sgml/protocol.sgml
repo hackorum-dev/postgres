@@ -3731,7 +3731,9 @@ psql "dbname=postgres replication=database" -c "IDENTIFY_SYSTEM;"
    of a built-in type, it is assumed that the client can look up that
    type OID locally, so no additional data is needed.  For a non-built-in
    type OID, a Type message will be sent before the Relation message,
-   to provide the type name associated with that OID.  Thus, a client that
+   to provide the type name associated with that OID.  If the type is a
+   domain, the message contains the OID of the domain, but the namespace and
+   the name of its base type.  Thus, a client that
    needs to specifically identify the types of relation columns should
    cache the contents of Type messages, and first consult that cache to
    see if the type OID is defined there.  If not, look up the type OID
@@ -6967,6 +6969,7 @@ psql "dbname=postgres replication=database" -c "IDENTIFY_SYSTEM;"
        <listitem>
         <para>
          Namespace (empty string for <literal>pg_catalog</literal>).
+         For a domain, this is the namespace of its base type.
         </para>
        </listitem>
       </varlistentry>
@@ -6976,6 +6979,7 @@ psql "dbname=postgres replication=database" -c "IDENTIFY_SYSTEM;"
        <listitem>
         <para>
          Name of the data type.
+         For a domain, this is the name of its base type.
         </para>
        </listitem>
       </varlistentry>
