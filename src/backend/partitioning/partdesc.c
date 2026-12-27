@@ -19,6 +19,7 @@
 #include "access/table.h"
 #include "catalog/partition.h"
 #include "catalog/pg_inherits.h"
+#include "common/hashfn.h"
 #include "partitioning/partbounds.h"
 #include "partitioning/partdesc.h"
 #include "utils/builtins.h"
@@ -46,9 +47,463 @@ typedef struct PartitionDirectoryEntry
 	PartitionDesc pd;
 } PartitionDirectoryEntry;
 
+/*
+ * Backend-local record of the last partition descriptor built for each
+ * partitioned table.
+ *
+ * Attaching, detaching, creating or dropping a partition invalidates the
+ * parent's relcache entry, and the next use of the table in every backend
+ * rebuilds its partition descriptor from scratch: it reads the relpartbound of
+ * every partition from the catalog, converts it from its text form, and sorts
+ * all the bounds.  A dump restore of N partitions thus does O(N^2) work, and
+ * every other session pays O(N) after each such command.
+ *
+ * Instead, keep the partitions and a copy of the bound info of the last
+ * descriptor built for each table, and build the next one from that plus what
+ * changed.  Every change of a partition's bounds or of its membership in the
+ * table updates the partition's pg_class row, which sends a relcache
+ * invalidation for the partition; the callback marks the partition dirty in
+ * the record that has it.  A rebuild still reads pg_inherits, but it takes
+ * the partitions found there that are not dirty from the record, with their
+ * bounds and without any catalog access, and reads only the others.
+ *
+ * Relcache invalidations are frequent, and most of them are for relations
+ * that no record lists, so the callback must not look at every record.  A
+ * second hash table maps each recorded partition to the record that lists
+ * it.  A partition has only one parent, but a record can be out of date
+ * until its table is rebuilt: when a new record lists a partition that the
+ * index points to another record, the partition is marked dirty in that
+ * other record before the index is pointed to the new one.  So every
+ * partition that a valid record lists and has not marked dirty is found
+ * through the index, and the callback only has to look there.
+ *
+ * The record is a copy, not the relcache's descriptor, which can be freed at
+ * any invalidation; and a new descriptor is built separately and only then
+ * replaces the record, so an error halfway leaves the old record intact.
+ *
+ * Records are released when their table is dropped.  The table's own relcache
+ * invalidation flags its record, but it also arrives on every ATTACH or
+ * DETACH, and the callback cannot look at the catalog to tell the two apart.
+ * PreCommit_PartitionDescRecords() does that at the end of the transaction,
+ * and releases the flagged records whose table no longer exists, as well as
+ * those that a global invalidation left unusable.  Otherwise, the records of
+ * tables that still exist are kept for the life of the backend.
+ */
+typedef struct PartDescRecord
+{
+	Oid			parent;			/* hash key */
+	MemoryContext cxt;			/* holds everything below */
+	bool		valid;			/* false after a full reset, or if a store
+								 * failed partway */
+	bool		recheck;		/* table invalidated: does it still exist? */
+	int			nparts;
+	Oid		   *oids;			/* canonical order */
+	bool	   *is_leaf;		/* canonical order */
+	bool	   *dirty;			/* canonical order */
+	Oid		   *sorted_oids;	/* ascending */
+	int		   *sorted_pos;		/* canonical index of sorted_oids[i] */
+	PartitionBoundInfo boundinfo;
+} PartDescRecord;
+
+/* Entry of PartDescMembers: the record that lists a partition */
+typedef struct PartDescMember
+{
+	Oid			partoid;		/* hash key */
+	Oid			parent;			/* key of that record in PartDescRecords */
+	char		status;			/* for simplehash */
+} PartDescMember;
+
+#define SH_PREFIX		partdesc_members
+#define SH_ELEMENT_TYPE	PartDescMember
+#define SH_KEY_TYPE		Oid
+#define SH_KEY			partoid
+#define SH_HASH_KEY(tb, key)	murmurhash32((uint32) key)
+#define SH_EQUAL(tb, a, b)		(a == b)
+#define SH_SCOPE		static inline
+#define SH_DECLARE
+#define SH_DEFINE
+#include "lib/simplehash.h"
+
+static HTAB *PartDescRecords = NULL;
+static partdesc_members_hash *PartDescMembers = NULL;
+static MemoryContext PartDescRecordContext = NULL;
+static int	PartDescBuildDepth = 0;
+static uint64 PartDescInvalCount = 0;
+static bool PartDescRecheckPending = false;
+
 static PartitionDesc RelationBuildPartitionDesc(Relation rel,
 												bool omit_detached);
+static PartitionDesc RelationBuildPartitionDescGuts(Relation rel,
+													bool omit_detached);
 
+/*
+ * Mark relid dirty in rec, if rec lists it.
+ */
+static void
+PartDescRecordMarkDirty(PartDescRecord *rec, Oid relid)
+{
+	int			lo = 0,
+				hi = rec->nparts;
+
+	while (lo < hi)
+	{
+		int			mid = lo + (hi - lo) / 2;
+
+		if (rec->sorted_oids[mid] < relid)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	if (lo < rec->nparts && rec->sorted_oids[lo] == relid)
+		rec->dirty[rec->sorted_pos[lo]] = true;
+}
+
+/*
+ * A relcache invalidation for relid: flag its record if it is a recorded
+ * partitioned table, and mark it dirty in the record that lists it if it is
+ * a recorded partition.  InvalidOid means that all relcache entries are
+ * being invalidated.
+ */
+static void
+PartDescRecordCallback(Datum arg, Oid relid)
+{
+	PartDescRecord *rec;
+	PartDescMember *member;
+
+	PartDescInvalCount++;
+	if (PartDescRecords == NULL)
+		return;
+
+	if (!OidIsValid(relid))
+	{
+		HASH_SEQ_STATUS status;
+
+		hash_seq_init(&status, PartDescRecords);
+		while ((rec = hash_seq_search(&status)) != NULL)
+		{
+			rec->recheck = true;
+			rec->valid = false;
+		}
+		PartDescRecheckPending = true;
+		return;
+	}
+
+	/* the table may be gone: see PreCommit_PartitionDescRecords() */
+	rec = hash_search(PartDescRecords, &relid, HASH_FIND, NULL);
+	if (rec != NULL)
+	{
+		rec->recheck = true;
+		PartDescRecheckPending = true;
+	}
+
+	member = partdesc_members_lookup(PartDescMembers, relid);
+	if (member != NULL)
+	{
+		rec = hash_search(PartDescRecords, &member->parent, HASH_FIND, NULL);
+		if (rec != NULL && rec->valid)
+			PartDescRecordMarkDirty(rec, relid);
+	}
+}
+
+/*
+ * Point the index entry of partition partoid to the record of parent.  If
+ * the index pointed it to another record, that record is out of date: mark
+ * the partition dirty there first, so that no valid record lists a clean
+ * partition that the index does not point to it.
+ */
+static void
+PartDescMemberSet(Oid partoid, Oid parent)
+{
+	PartDescMember *member;
+	bool		found;
+
+	member = partdesc_members_insert(PartDescMembers, partoid, &found);
+	if (found && member->parent != parent)
+	{
+		PartDescRecord *other;
+
+		other = hash_search(PartDescRecords, &member->parent, HASH_FIND,
+							NULL);
+		if (other != NULL)
+			PartDescRecordMarkDirty(other, partoid);
+	}
+	member->parent = parent;
+}
+
+/*
+ * Remove the index entry of partition partoid, if it points to the record of
+ * parent.
+ */
+static void
+PartDescMemberRemove(Oid partoid, Oid parent)
+{
+	PartDescMember *member;
+
+	member = partdesc_members_lookup(PartDescMembers, partoid);
+	if (member != NULL && member->parent == parent)
+		partdesc_members_delete_item(PartDescMembers, member);
+}
+
+/*
+ * Remove the index entries that point to rec, which are all for partitions
+ * that it lists.
+ */
+static void
+PartDescRecordUnindex(PartDescRecord *rec)
+{
+	for (int i = 0; i < rec->nparts; i++)
+		PartDescMemberRemove(rec->sorted_oids[i], rec->parent);
+}
+
+static void
+PartDescRecordInit(void)
+{
+	static bool registered = false;
+	MemoryContext cxt;
+	HTAB	   *records;
+	partdesc_members_hash *members;
+	HASHCTL		ctl;
+
+	if (PartDescRecords != NULL)
+		return;
+	cxt = AllocSetContextCreate(CacheMemoryContext,
+								"partition descriptor records",
+								ALLOCSET_SMALL_SIZES);
+	ctl.keysize = sizeof(Oid);
+	ctl.entrysize = sizeof(PartDescRecord);
+	ctl.hcxt = cxt;
+	records = hash_create("partition descriptor records", 16, &ctl,
+						  HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+	members = partdesc_members_create(cxt, 64, NULL);
+	PartDescRecordContext = cxt;
+	PartDescRecords = records;
+	PartDescMembers = members;
+	if (!registered)
+	{
+		CacheRegisterRelcacheCallback(PartDescRecordCallback, (Datum) 0);
+		registered = true;
+	}
+}
+
+/*
+ * PreCommit_PartitionDescRecords
+ *		Release the records of partitioned tables that were dropped, and those
+ *		that a global invalidation left unusable.
+ *
+ * Called when a top-level transaction commits, before the commit itself, so
+ * that the catalog can still be read.  The records to check are those that
+ * PartDescRecordCallback() flagged; no descriptor is being built here, so
+ * none of them is in use.  If the table was dropped by this transaction, the
+ * catalog lookup no longer finds it either.  A table dropped by a transaction
+ * that then aborted is found, and keeps its record.
+ */
+void
+PreCommit_PartitionDescRecords(void)
+{
+	HASH_SEQ_STATUS status;
+	PartDescRecord *rec;
+	Oid		   *parents;
+	int			n = 0;
+
+	if (!PartDescRecheckPending)
+		return;
+	PartDescRecheckPending = false;
+	Assert(PartDescBuildDepth == 0);
+
+	parents = palloc_array(Oid, hash_get_num_entries(PartDescRecords));
+	hash_seq_init(&status, PartDescRecords);
+	while ((rec = hash_seq_search(&status)) != NULL)
+		if (rec->recheck)
+			parents[n++] = rec->parent;
+
+	for (int i = 0; i < n; i++)
+	{
+		rec = hash_search(PartDescRecords, &parents[i], HASH_FIND, NULL);
+		Assert(rec != NULL);
+
+		/* an invalidation that arrives during the lookup flags it again */
+		rec->recheck = false;
+		if (rec->valid &&
+			SearchSysCacheExists1(RELOID, ObjectIdGetDatum(parents[i])))
+			continue;
+		PartDescRecordUnindex(rec);
+		if (rec->cxt != NULL)
+			MemoryContextDelete(rec->cxt);
+		hash_search(PartDescRecords, &parents[i], HASH_REMOVE, NULL);
+	}
+	pfree(parents);
+
+	/*
+	 * Nothing left: give back the hash tables as well.  An invalidation that
+	 * arrived during the lookups may have set PartDescRecheckPending again,
+	 * but there is no record left to check.
+	 */
+	if (hash_get_num_entries(PartDescRecords) == 0)
+	{
+		Assert(PartDescMembers->members == 0);
+		MemoryContextDelete(PartDescRecordContext);
+		PartDescRecords = NULL;
+		PartDescMembers = NULL;
+		PartDescRecordContext = NULL;
+		PartDescRecheckPending = false;
+	}
+}
+
+/*
+ * Replace the record of parent with the descriptor just built.  The input
+ * arrays are in build order; mapping gives each one's canonical index, and
+ * order (if not NULL) its index in the list pg_inherits returned, which is
+ * sorted by OID.
+ *
+ * The new contents are built aside, so that an error there leaves the record
+ * as it was.  Then the index entries of the partitions that the record no
+ * longer lists are removed, the new contents replace the old ones, and the
+ * partitions that the index might not point to the record are indexed: the
+ * new ones, and those that the old record had marked dirty.  The others are
+ * indexed to it already.  An error while indexing leaves the record invalid,
+ * with every index entry that points to it for a partition that it lists.
+ */
+static void
+PartDescRecordStore(Oid parent, Oid *oids, bool *is_leaf, int *mapping,
+					int *order, int nparts, PartitionBoundInfo boundinfo,
+					PartitionKey key)
+{
+	PartDescRecord *rec;
+	bool		found;
+	bool		was_valid;
+	MemoryContext cxt = NULL;
+	MemoryContext oldcxt;
+	Oid		   *new_oids = NULL;
+	bool	   *new_is_leaf = NULL;
+	bool	   *new_dirty = NULL;
+	Oid		   *new_sorted_oids = NULL;
+	int		   *new_sorted_pos = NULL;
+	PartitionBoundInfo new_boundinfo = NULL;
+	bool	   *indexed = NULL;
+	int			j = 0;
+
+	rec = hash_search(PartDescRecords, &parent, HASH_ENTER, &found);
+	if (!found)
+	{
+		rec->cxt = NULL;
+		rec->valid = false;
+		rec->recheck = false;
+		rec->nparts = 0;
+	}
+
+	if (nparts > 0)
+	{
+		/* a child of the caller's context until it is complete */
+		cxt = AllocSetContextCreate(CurrentMemoryContext,
+									"partition descriptor record",
+									ALLOCSET_SMALL_SIZES);
+		oldcxt = MemoryContextSwitchTo(cxt);
+		new_oids = palloc_array(Oid, nparts);
+		new_is_leaf = palloc_array(bool, nparts);
+		new_dirty = palloc0_array(bool, nparts);
+		new_sorted_oids = palloc_array(Oid, nparts);
+		new_sorted_pos = palloc_array(int, nparts);
+		new_boundinfo = partition_bounds_copy(boundinfo, key);
+		MemoryContextSwitchTo(oldcxt);
+		indexed = palloc0_array(bool, nparts);
+
+		for (int i = 0; i < nparts; i++)
+		{
+			int			k = order ? order[i] : i;
+
+			new_oids[mapping[i]] = oids[i];
+			new_is_leaf[mapping[i]] = is_leaf[i];
+			new_sorted_oids[k] = oids[i];
+			new_sorted_pos[k] = mapping[i];
+		}
+		MemoryContextSetParent(cxt, PartDescRecordContext);
+	}
+
+	/* both lists are sorted by OID */
+	was_valid = rec->valid;
+	rec->valid = false;
+	for (int i = 0; i < rec->nparts; i++)
+	{
+		Oid			partoid = rec->sorted_oids[i];
+
+		while (j < nparts && new_sorted_oids[j] < partoid)
+			j++;
+		if (j < nparts && new_sorted_oids[j] == partoid)
+			indexed[j] = was_valid && !rec->dirty[rec->sorted_pos[i]];
+		else
+			PartDescMemberRemove(partoid, parent);
+	}
+
+	if (rec->cxt != NULL)
+		MemoryContextDelete(rec->cxt);
+	rec->cxt = cxt;
+	rec->nparts = nparts;
+	rec->oids = new_oids;
+	rec->is_leaf = new_is_leaf;
+	rec->dirty = new_dirty;
+	rec->sorted_oids = new_sorted_oids;
+	rec->sorted_pos = new_sorted_pos;
+	rec->boundinfo = new_boundinfo;
+	if (nparts == 0)
+		return;
+
+	for (int k = 0; k < nparts; k++)
+		if (!indexed[k])
+			PartDescMemberSet(new_sorted_oids[k], parent);
+	pfree(indexed);
+	rec->valid = true;
+}
+
+/*
+ * Put the partitions taken from the record first, in their canonical order
+ * there, followed by the others in their original order.  prevpos[] holds
+ * each one's canonical index in the record (-1 if not taken from it), all
+ * below maxpos.  Returns the permutation applied (new index -> original
+ * index).
+ */
+static int *
+PartDescReorder(Oid *oids, bool *is_leaf, PartitionBoundSpec **boundspecs,
+				int *prevpos, int nparts, int maxpos)
+{
+	int		   *slot = palloc_array(int, maxpos);
+	int		   *order = palloc_array(int, nparts);
+	Oid		   *oids2 = palloc_array(Oid, nparts);
+	bool	   *is_leaf2 = palloc_array(bool, nparts);
+	PartitionBoundSpec **specs2 = palloc_array(PartitionBoundSpec *, nparts);
+	int		   *prevpos2 = palloc_array(int, nparts);
+	int			n = 0;
+
+	for (int p = 0; p < maxpos; p++)
+		slot[p] = -1;
+	for (int i = 0; i < nparts; i++)
+		if (prevpos[i] >= 0)
+			slot[prevpos[i]] = i;
+	for (int p = 0; p < maxpos; p++)
+		if (slot[p] >= 0)
+			order[n++] = slot[p];
+	for (int i = 0; i < nparts; i++)
+		if (prevpos[i] < 0)
+			order[n++] = i;
+	Assert(n == nparts);
+
+	for (int i = 0; i < nparts; i++)
+	{
+		oids2[i] = oids[order[i]];
+		is_leaf2[i] = is_leaf[order[i]];
+		specs2[i] = boundspecs[order[i]];
+		prevpos2[i] = prevpos[order[i]];
+	}
+	memcpy(oids, oids2, sizeof(Oid) * nparts);
+	memcpy(is_leaf, is_leaf2, sizeof(bool) * nparts);
+	memcpy(boundspecs, specs2, sizeof(PartitionBoundSpec *) * nparts);
+	memcpy(prevpos, prevpos2, sizeof(int) * nparts);
+	pfree(slot);
+	pfree(oids2);
+	pfree(is_leaf2);
+	pfree(specs2);
+	pfree(prevpos2);
+	return order;
+}
 
 /*
  * RelationGetPartitionDesc -- get partition descriptor, if relation is partitioned
@@ -134,6 +589,35 @@ static PartitionDesc
 RelationBuildPartitionDesc(Relation rel, bool omit_detached)
 {
 	PartitionDesc partdesc;
+
+	/*
+	 * A build nested inside another one (which could happen if a support
+	 * function of the partition key used the table) must not replace a record
+	 * that the outer build may be using.
+	 */
+	PartDescRecordInit();
+	PartDescBuildDepth++;
+	PG_TRY();
+	{
+		partdesc = RelationBuildPartitionDescGuts(rel, omit_detached);
+	}
+	PG_FINALLY();
+	{
+		PartDescBuildDepth--;
+	}
+	PG_END_TRY();
+
+	return partdesc;
+}
+
+/*
+ * RelationBuildPartitionDescGuts
+ *		Workhorse of RelationBuildPartitionDesc
+ */
+static PartitionDesc
+RelationBuildPartitionDescGuts(Relation rel, bool omit_detached)
+{
+	PartitionDesc partdesc;
 	PartitionBoundInfo boundinfo = NULL;
 	List	   *inhoids;
 	PartitionBoundSpec **boundspecs = NULL;
@@ -150,6 +634,12 @@ RelationBuildPartitionDesc(Relation rel, bool omit_detached)
 	MemoryContext new_pdcxt;
 	MemoryContext oldcxt;
 	int		   *mapping;
+	PartDescRecord *rec;
+	int			recidx;
+	int		   *prevpos = NULL;
+	int			nreused;
+	int		   *order = NULL;
+	uint64		inval_count = PartDescInvalCount;
 
 retry:
 
@@ -174,6 +664,24 @@ retry:
 		oids = palloc_array(Oid, nparts);
 		is_leaf = palloc_array(bool, nparts);
 		boundspecs = palloc_array(PartitionBoundSpec *, nparts);
+		prevpos = palloc_array(int, nparts);
+	}
+
+	/*
+	 * If the last descriptor built for this table is recorded, the partitions
+	 * that are still listed in pg_inherits (which returns them sorted by OID)
+	 * and are not dirty can be taken from the record.
+	 */
+	rec = NULL;
+	recidx = 0;
+	nreused = 0;
+	if (nparts > 0)
+	{
+		Oid			relid = RelationGetRelid(rel);
+
+		rec = hash_search(PartDescRecords, &relid, HASH_FIND, NULL);
+		if (rec != NULL && (!rec->valid || rec->nparts == 0))
+			rec = NULL;
 	}
 
 	/* Collect bound spec nodes for each partition. */
@@ -183,6 +691,31 @@ retry:
 		Oid			inhrelid = lfirst_oid(cell);
 		HeapTuple	tuple;
 		PartitionBoundSpec *boundspec = NULL;
+
+		prevpos[i] = -1;
+		if (rec != NULL)
+		{
+			while (recidx < rec->nparts && rec->sorted_oids[recidx] < inhrelid)
+				recidx++;
+			if (recidx < rec->nparts && rec->sorted_oids[recidx] == inhrelid &&
+				!rec->dirty[rec->sorted_pos[recidx]])
+			{
+				int			pos = rec->sorted_pos[recidx];
+
+				/* see the check on partdefid below */
+				if (rec->boundinfo->default_index == pos &&
+					get_default_partition_oid(RelationGetRelid(rel)) != inhrelid)
+					elog(ERROR, "expected partdefid %u, but got %u", inhrelid,
+						 get_default_partition_oid(RelationGetRelid(rel)));
+				oids[i] = inhrelid;
+				is_leaf[i] = rec->is_leaf[pos];
+				boundspecs[i] = NULL;
+				prevpos[i] = pos;
+				nreused++;
+				++i;
+				continue;
+			}
+		}
 
 		/* Try fetching the tuple from the catcache, for speed. */
 		tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(inhrelid));
@@ -307,8 +840,32 @@ retry:
 	 * Create PartitionBoundInfo and mapping, working in the caller's context.
 	 * This could fail, but we haven't done any damage if so.
 	 */
-	if (nparts > 0)
+	if (nparts > 0 && nreused > 0)
+	{
+		PartitionBoundsHint hint;
+
+		order = PartDescReorder(oids, is_leaf, boundspecs, prevpos, nparts,
+								rec->nparts);
+		hint.prev = rec->boundinfo;
+		hint.nprev = nreused;
+		hint.prev_index = prevpos;
+		boundinfo = partition_bounds_create_hinted(boundspecs, nparts, partkey,
+												   &mapping, &hint);
+	}
+	else if (nparts > 0)
 		boundinfo = partition_bounds_create(boundspecs, nparts, partkey, &mapping);
+
+	/*
+	 * Record this descriptor for the next rebuild, unless this build is
+	 * nested in another one, or the descriptor omits partitions being
+	 * detached, or invalidations arrived meanwhile: then the descriptor may
+	 * already be out of date, while the existing record still has its dirty
+	 * marks.
+	 */
+	if (PartDescBuildDepth == 1 && !(omit_detached && detached_exist) &&
+		inval_count == PartDescInvalCount)
+		PartDescRecordStore(RelationGetRelid(rel), oids, is_leaf, mapping,
+							order, nparts, boundinfo, partkey);
 
 	/*
 	 * Now build the actual relcache partition descriptor, copying all the

@@ -2188,10 +2188,13 @@ ParserState
 PartClauseInfo
 PartClauseMatchStatus
 PartClauseTarget
+PartDescMember
+PartDescRecord
 PartialFileSetState
 PartitionBoundInfo
 PartitionBoundInfoData
 PartitionBoundSpec
+PartitionBoundsHint
 PartitionCmd
 PartitionDesc
 PartitionDescData
@@ -4006,6 +4009,7 @@ pairingheap_node
 pam_handle_t
 parallel_worker_main_type
 parse_error_callback_arg
+partdesc_members_hash
 partition_method_t
 pe_test_config
 pe_test_escape_func
