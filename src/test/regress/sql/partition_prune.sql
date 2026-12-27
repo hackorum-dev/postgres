@@ -494,7 +494,18 @@ where asptab.id > ss.b::int;
 explain (costs off)
 select * from asptab where id = (null::int in (select f1 from int4_tbl))::int;
 
-drop table asptab;
+-- check that a rescan redoes the pruning when the only changed Param is one
+-- that a SubPlan in the pruning expression reads from an upper query level
+create table asptab_t (x int, y int);
+insert into asptab_t values (0, 0), (1, 1);
+insert into asptab values (0), (1);
+select t.y,
+  (select count(*) from asptab where id =
+     case when 0 = any (select x from asptab_t t2 where t2.y = t.y)
+     then 0 else 1 end) as c
+from asptab_t t order by t.y;
+
+drop table asptab, asptab_t;
 
 --
 -- Test Partition pruning for HASH partitioning

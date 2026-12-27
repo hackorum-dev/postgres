@@ -107,6 +107,8 @@ static Bitmapset *finalize_plan(PlannerInfo *root,
 								Bitmapset *scan_params);
 static bool finalize_primnode(Node *node, finalize_primnode_context *context);
 static bool finalize_agg_primnode(Node *node, finalize_primnode_context *context);
+static void finalize_partprune_paramids(PlannerInfo *root,
+										int part_prune_index);
 static const char *sublinktype_to_string(SubLinkType subLinkType);
 
 
@@ -2990,7 +2992,9 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 
 		case T_Append:
 			{
-				foreach(l, ((Append *) plan)->appendplans)
+				Append	   *aplan = (Append *) plan;
+
+				foreach(l, aplan->appendplans)
 				{
 					context.paramids =
 						bms_add_members(context.paramids,
@@ -3000,12 +3004,16 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 													  valid_params,
 													  scan_params));
 				}
+				if (aplan->part_prune_index >= 0)
+					finalize_partprune_paramids(root, aplan->part_prune_index);
 			}
 			break;
 
 		case T_MergeAppend:
 			{
-				foreach(l, ((MergeAppend *) plan)->mergeplans)
+				MergeAppend *mplan = (MergeAppend *) plan;
+
+				foreach(l, mplan->mergeplans)
 				{
 					context.paramids =
 						bms_add_members(context.paramids,
@@ -3015,6 +3023,8 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 													  valid_params,
 													  scan_params));
 				}
+				if (mplan->part_prune_index >= 0)
+					finalize_partprune_paramids(root, mplan->part_prune_index);
 			}
 			break;
 
@@ -3343,6 +3353,51 @@ finalize_primnode(Node *node, finalize_primnode_context *context)
 		return false;			/* no more to do here */
 	}
 	return expression_tree_walker(node, finalize_primnode, context);
+}
+
+/*
+ * finalize_partprune_paramids
+ *		Add the Params that SubPlans in the exec pruning steps depend on.
+ *
+ * A SubPlan's plan can read Params from an upper query level that are not
+ * in its args, so make_partition_pruneinfo() can't see them.  A rescan that
+ * changes only such a Param must still redo the pruning.
+ */
+static void
+finalize_partprune_paramids(PlannerInfo *root, int part_prune_index)
+{
+	PartitionPruneInfo *pruneinfo;
+	ListCell   *l;
+
+	pruneinfo = list_nth_node(PartitionPruneInfo, root->partPruneInfos,
+							  part_prune_index);
+
+	foreach(l, pruneinfo->prune_infos)
+	{
+		List	   *prune_infos = lfirst(l);
+		ListCell   *l2;
+
+		foreach(l2, prune_infos)
+		{
+			PartitionedRelPruneInfo *pinfo = lfirst(l2);
+			finalize_primnode_context context;
+			ListCell   *l3;
+
+			context.root = root;
+			context.paramids = NULL;
+
+			foreach(l3, pinfo->exec_pruning_steps)
+			{
+				PartitionPruneStepOp *step = lfirst(l3);
+
+				if (IsA(step, PartitionPruneStepOp))
+					finalize_primnode((Node *) step->exprs, &context);
+			}
+
+			pinfo->execparamids = bms_join(pinfo->execparamids,
+										   context.paramids);
+		}
+	}
 }
 
 /*
