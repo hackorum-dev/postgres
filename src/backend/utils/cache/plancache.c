@@ -1839,6 +1839,7 @@ GetCachedExpression(Node *expr)
 	CachedExpression *cexpr;
 	List	   *relationOids;
 	List	   *invalItems;
+	uint64		inval_count;
 	MemoryContext cexpr_context;
 	MemoryContext oldcxt;
 
@@ -1847,6 +1848,7 @@ GetCachedExpression(Node *expr)
 	 * Everything built here is leaked in the caller's context; that's
 	 * intentional to minimize the size of the permanent data structure.
 	 */
+	inval_count = SharedInvalidMessageCounter;
 	expr = (Node *) expression_planner_with_deps((Expr *) expr,
 												 &relationOids,
 												 &invalItems);
@@ -1865,7 +1867,8 @@ GetCachedExpression(Node *expr)
 	cexpr = palloc_object(CachedExpression);
 	cexpr->magic = CACHEDEXPR_MAGIC;
 	cexpr->expr = copyObject(expr);
-	cexpr->is_valid = true;
+	/* As in BuildCachedPlan, invalidations during planning weren't noticed */
+	cexpr->is_valid = (inval_count == SharedInvalidMessageCounter);
 	cexpr->relationOids = copyObject(relationOids);
 	cexpr->invalItems = copyObject(invalItems);
 	cexpr->context = cexpr_context;

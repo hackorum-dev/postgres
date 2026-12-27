@@ -1,0 +1,21 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_elem s2_lock s1_first s2_alter s2_commit s1_arr
+step s1_elem: SELECT 1::d_elem;
+d_elem
+------
+     1
+(1 row)
+
+step s2_lock: BEGIN; LOCK TABLE pg_constraint;
+step s1_first: 
+  DO $$ BEGIN
+    PERFORM to_d_arr(ARRAY[-1]);
+  EXCEPTION WHEN check_violation THEN NULL;
+  END $$;
+ <waiting ...>
+step s2_alter: ALTER DOMAIN d_elem ADD CONSTRAINT positive CHECK (VALUE > 0);
+step s2_commit: COMMIT;
+step s1_first: <... completed>
+step s1_arr: SELECT to_d_arr(ARRAY[-1]);
+ERROR:  value for domain d_elem violates check constraint "positive"
