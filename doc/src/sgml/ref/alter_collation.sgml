@@ -131,6 +131,47 @@ HINT:  Rebuild all objects affected by this collation and run ALTER COLLATION pg
    correctly.
   </para>
   <para>
+   A change in collation definitions can also affect <literal>CHECK</literal>
+   constraints and partitioned tables.  For example, a change in sort order
+   can affect <literal>RANGE</literal> partitioning, and a change in a
+   nondeterministic collation can affect <literal>LIST</literal> or
+   <literal>HASH</literal> partitioning.  A partition key expression can
+   itself depend on a collation.  <command>REINDEX</command> does not
+   revalidate <literal>CHECK</literal> constraints or partition bounds,
+   or move rows between partitions.  If a row no longer satisfies its
+   partition's bound, partition pruning can omit it from query results.
+  </para>
+  <para>
+   Before refreshing the collation version, identify affected
+   <literal>CHECK</literal> constraints and check existing rows against
+   them.  Verify that the partition bounds are valid under the new
+   collation and that each row belongs in its partition.  Correct any
+   violations and move misplaced rows.  Recreate and validate any affected
+   constraints that are still needed (see <xref
+   linkend="ddl-constraints-check-constraints"/>).  Running
+   <command>ALTER TABLE ... VALIDATE CONSTRAINT</command> on a constraint
+   already marked valid does not scan the table again.
+  </para>
+  <para>
+   If you use <link linkend="sql-altertable-detach-partition"><literal>DETACH
+   PARTITION</literal></link> and <link
+   linkend="sql-altertable-attach-partition"><literal>ATTACH
+   PARTITION</literal></link> to move rows, check the data independently.
+   <command>ATTACH PARTITION</command> can skip the scan if an existing
+   <literal>CHECK</literal> constraint implies the partition bound, even
+   if a collation change has made that constraint false for some rows.
+  </para>
+  <para>
+   Restoring a dump that loads rows directly into their original partitions
+   can fail if those rows no longer fit.  With
+   <option>--load-via-partition-root</option>,
+   <application>pg_dump</application> directs the load through the partition
+   root so that each row is routed anew (see <xref linkend="app-pgdump"/>).
+   This does not guarantee a successful restore.  The target bounds must be
+   valid under the new collation, each row must have a partition that can
+   accept it, and the data must satisfy the applicable constraints.
+  </para>
+  <para>
    When using collations provided by <literal>libc</literal>, version
    information is recorded on systems using the GNU C library (most Linux
    systems), FreeBSD and Windows.  When using collations provided by ICU, the
