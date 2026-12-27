@@ -401,6 +401,13 @@ copy any SIREAD locks it finds onto the child page. If the child page
 has a widened downlink too, then the locks would be copied down
 another level, and so on.
 
+    * With some opclasses (e.g. intarray's gist__int_ops), a key on
+a child page can cover values its downlink does not. Then an insert
+may widen a downlink but nothing below it. So after widening a
+downlink, an insert copies the locks at every level on its way down.
+That doesn't reach sibling pages, so a later insert into one of them
+can still miss the conflict.
+
     * Hash index searches acquire predicate locks on the primary
 page of a bucket. It acquires a lock on both the old and new buckets
 for scans that happen concurrently with page splits. During a bucket

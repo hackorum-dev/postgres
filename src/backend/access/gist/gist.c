@@ -648,6 +648,7 @@ gistdoinsert(Relation r, IndexTuple itup, Size freespace,
 	GISTInsertStack *stack;
 	GISTInsertState state;
 	bool		xlocked = false;
+	bool		widened = false;
 
 	memset(&state, 0, sizeof(GISTInsertState));
 	state.freespace = freespace;
@@ -812,6 +813,7 @@ gistdoinsert(Relation r, IndexTuple itup, Size freespace,
 				 */
 				if (!state.is_build)
 					PredicateLockPageSplit(state.r, stack->blkno, childblkno);
+				widened = true;
 
 				/*
 				 * Update the tuple.
@@ -840,6 +842,25 @@ gistdoinsert(Relation r, IndexTuple itup, Size freespace,
 					}
 					continue;
 				}
+			}
+			else if (widened && !is_build)
+			{
+				/*
+				 * We widened a downlink above and copied its locks here, but
+				 * this downlink already covers the new key, so nothing would
+				 * copy the locks further down.  Usually that's fine, since a
+				 * downlink covers the keys below it.  But with some opclasses
+				 * (e.g. intarray's gist__int_ops) a downlink can leave a gap
+				 * that a key below it covers, so copy the locks to the child
+				 * anyway.  This only reaches the leaf we insert into, not its
+				 * siblings.
+				 *
+				 * We hold only a share lock here, so a scan could lock this
+				 * page without its lock getting copied.  That's fine: the
+				 * scan sees a downlink that covers the new key, so it
+				 * descends to the child itself.
+				 */
+				PredicateLockPageSplit(state.r, stack->blkno, childblkno);
 			}
 			LockBuffer(stack->buffer, GIST_UNLOCK);
 			xlocked = false;

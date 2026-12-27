@@ -42,4 +42,9 @@ tests += {
       '_int',
     ],
   },
+  'isolation': {
+    'specs': [
+      'gist-deep-below',
+    ],
+  },
 }
