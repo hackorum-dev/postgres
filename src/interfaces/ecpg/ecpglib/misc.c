@@ -490,10 +490,12 @@ ecpg_gettext(const char *msgid)
 	 * not known that similar bugs exist on non-Windows platforms, but we
 	 * might as well do it the same way everywhere.
 	 */
-	static volatile bool already_bound = false;
+	static bool already_bound = false;
 	static pthread_mutex_t binddomain_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-	if (!already_bound)
+#ifdef HAVE_GCC__ATOMIC_INT32_CAS
+	if (!__atomic_load_n(&already_bound, __ATOMIC_ACQUIRE))
+#endif
 	{
 		/* dgettext() preserves errno, but bindtextdomain() doesn't */
 #ifdef WIN32
@@ -504,7 +506,11 @@ ecpg_gettext(const char *msgid)
 
 		(void) pthread_mutex_lock(&binddomain_mutex);
 
+#ifdef HAVE_GCC__ATOMIC_INT32_CAS
+		if (!__atomic_load_n(&already_bound, __ATOMIC_RELAXED))
+#else
 		if (!already_bound)
+#endif
 		{
 			const char *ldir;
 
@@ -516,7 +522,11 @@ ecpg_gettext(const char *msgid)
 			if (!ldir)
 				ldir = LOCALEDIR;
 			bindtextdomain(PG_TEXTDOMAIN("ecpglib"), ldir);
+#ifdef HAVE_GCC__ATOMIC_INT32_CAS
+			__atomic_store_n(&already_bound, true, __ATOMIC_RELEASE);
+#else
 			already_bound = true;
+#endif
 		}
 
 		(void) pthread_mutex_unlock(&binddomain_mutex);
