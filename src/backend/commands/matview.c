@@ -429,13 +429,10 @@ refresh_matview_datafill(DestReceiver *dest, Query *query,
 	plan = pg_plan_query(query, queryString, CURSOR_OPT_PARALLEL_OK, NULL, NULL);
 
 	/*
-	 * Use a snapshot with an updated command ID to ensure this query sees
-	 * results of any previously executed queries.  (This could only matter if
-	 * the planner executed an allegedly-stable function that changed the
-	 * database contents, but let's do it anyway to be safe.)
+	 * Take a new snapshot, as the active one could predate a wait for the
+	 * locks taken above, and thus miss changes committed in the meantime.
 	 */
-	PushCopiedSnapshot(GetActiveSnapshot());
-	UpdateActiveSnapshotCommandId();
+	PushActiveSnapshot(GetTransactionSnapshot());
 
 	/* Create a QueryDesc, redirecting output to our tuple receiver */
 	queryDesc = CreateQueryDesc(plan, queryString,
