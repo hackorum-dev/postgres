@@ -1015,7 +1015,7 @@ SlabStats(MemoryContext context,
 
 	if (totals)
 	{
-		totals->nblocks += nblocks;
+		totals->nblocks += nblocks + nemptyblocks;
 		totals->freechunks += freechunks;
 		totals->totalspace += totalspace;
 		totals->freespace += freespace;
