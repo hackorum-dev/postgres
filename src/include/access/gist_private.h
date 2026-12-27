@@ -227,6 +227,13 @@ typedef struct GISTInsertStack
 	/* offset of the downlink in the parent page, that points to this page */
 	OffsetNumber downlinkoffnum;
 
+	/*
+	 * Copy of that downlink as we followed or last wrote it, or NULL if
+	 * unknown.  gistSplitPredicateLocks() checks the halves of a split
+	 * against it.
+	 */
+	IndexTuple	downlink;
+
 	/* pointer to parent */
 	struct GISTInsertStack *parent;
 } GISTInsertStack;

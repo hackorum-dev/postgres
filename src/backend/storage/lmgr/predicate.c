@@ -3066,6 +3066,63 @@ PredicateLockPageSplit(Relation relation, BlockNumber oldblkno,
 }
 
 /*
+ *		PredicateLockingActive
+ *
+ * Are any serializable transactions running?  The answer can go stale at
+ * once, but a caller holding a buffer lock on a page can trust a false answer
+ * for that page: no transaction can take a predicate lock on it until the
+ * caller lets go.  See PredicateLockPageSplit().
+ */
+bool
+PredicateLockingActive(void)
+{
+	return TransactionIdIsValid(PredXact->SxactGlobalXmin);
+}
+
+/*
+ *		PredicateLockPagePromote
+ *
+ * Replaces the predicate locks on a page with locks on its relation, for an
+ * index AM that can't tell which pages they should cover.  The caller must
+ * hold the page's buffer lock.
+ */
+void
+PredicateLockPagePromote(Relation relation, BlockNumber blkno)
+{
+	PREDICATELOCKTARGETTAG pagetargettag;
+	PREDICATELOCKTARGETTAG reltargettag;
+	bool		success PG_USED_FOR_ASSERTS_ONLY;
+
+	Assert(BlockNumberIsValid(blkno));
+
+	/* See PredicateLockPageSplit() */
+	if (!TransactionIdIsValid(PredXact->SxactGlobalXmin))
+		return;
+
+	if (!PredicateLockingNeededForRelation(relation))
+		return;
+
+	SET_PREDICATELOCKTARGETTAG_PAGE(pagetargettag,
+									relation->rd_locator.dbOid,
+									relation->rd_id,
+									blkno);
+	success = GetParentPredicateLockTag(&pagetargettag, &reltargettag);
+	Assert(success);
+
+	LWLockAcquire(SerializablePredicateListLock, LW_EXCLUSIVE);
+
+	/*
+	 * Unlike copying, moving the locks can't run out of shared memory.  Other
+	 * backends' local lock tables go stale, but the new lock covers the old.
+	 */
+	success = TransferPredicateLocksToNewTarget(pagetargettag, reltargettag,
+												true);
+	Assert(success);
+
+	LWLockRelease(SerializablePredicateListLock);
+}
+
+/*
  *		PredicateLockPageCombine
  *
  * Combines predicate locks for two existing pages.

@@ -24,6 +24,7 @@
 #include "storage/predicate.h"
 #include "utils/fmgrprotos.h"
 #include "utils/index_selfuncs.h"
+#include "utils/injection_point.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
 
@@ -36,6 +37,10 @@ static bool gistinserttuples(GISTInsertState *state, GISTInsertStack *stack,
 							 IndexTuple *tuples, int ntup, OffsetNumber oldoffnum,
 							 Buffer leftchild, Buffer rightchild,
 							 bool unlockbuf, bool unlockleftchild);
+static void gistSplitPredicateLocks(GISTInsertState *state,
+									GISTInsertStack *stack,
+									GISTSTATE *giststate, List *splitinfo,
+									int nhalves);
 static void gistfinishsplit(GISTInsertState *state, GISTInsertStack *stack,
 							GISTSTATE *giststate, List *splitinfo, bool unlockbuf);
 static void gistprunepage(Relation rel, Page page, Buffer buffer,
@@ -662,6 +667,7 @@ gistdoinsert(Relation r, IndexTuple itup, Size freespace,
 	firststack.retry_from_parent = false;
 	firststack.parent = NULL;
 	firststack.downlinkoffnum = InvalidOffsetNumber;
+	firststack.downlink = NULL;
 	state.stack = stack = &firststack;
 
 	/*
@@ -862,14 +868,18 @@ gistdoinsert(Relation r, IndexTuple itup, Size freespace,
 				 */
 				PredicateLockPageSplit(state.r, stack->blkno, childblkno);
 			}
-			LockBuffer(stack->buffer, GIST_UNLOCK);
-			xlocked = false;
 
 			/* descend to the chosen child */
 			item = palloc0_object(GISTInsertStack);
 			item->blkno = childblkno;
 			item->parent = stack;
 			item->downlinkoffnum = downlinkoffnum;
+			if (!is_build)
+				item->downlink = newtup ? newtup : CopyIndexTuple(idxtuple);
+
+			LockBuffer(stack->buffer, GIST_UNLOCK);
+			xlocked = false;
+			INJECTION_POINT("gist-insert-descend", NULL);
 			state.stack = stack = item;
 		}
 		else
@@ -1024,6 +1034,9 @@ gistFindPath(Relation r, BlockNumber child, OffsetNumber *downlinkoffnum)
 			ptr->parent = top->parent;
 
 			fifo = lcons(ptr, fifo);
+
+			/* The downlink we copied for this page predates the split. */
+			top->downlink = NULL;
 		}
 
 		maxoff = PageGetMaxOffsetNumber(page);
@@ -1046,6 +1059,7 @@ gistFindPath(Relation r, BlockNumber child, OffsetNumber *downlinkoffnum)
 				ptr = palloc0_object(GISTInsertStack);
 				ptr->blkno = blkno;
 				ptr->downlinkoffnum = i;
+				ptr->downlink = CopyIndexTuple(idxtuple);
 				ptr->parent = top;
 
 				fifo = lappend(fifo, ptr);
@@ -1128,6 +1142,7 @@ gistFindCorrectParent(Relation r, GISTInsertStack *child, bool is_build)
 
 		parent->blkno = GistPageGetOpaque(parent->page)->rightlink;
 		parent->downlinkoffnum = InvalidOffsetNumber;
+		parent->downlink = NULL;	/* it pointed to the old block */
 		UnlockReleaseBuffer(parent->buffer);
 		if (parent->blkno == InvalidBlockNumber)
 		{
@@ -1137,6 +1152,7 @@ gistFindCorrectParent(Relation r, GISTInsertStack *child, bool is_build)
 			 */
 			break;
 		}
+		INJECTION_POINT("gist-find-parent-move-right", NULL);
 		parent->buffer = ReadBuffer(r, parent->blkno);
 		LockBuffer(parent->buffer, GIST_EXCLUSIVE);
 		gistcheckpage(r, parent->buffer);
@@ -1284,6 +1300,12 @@ gistfixsplit(GISTInsertState *state, GISTSTATE *giststate)
 			break;
 	}
 
+	/*
+	 * Another backend split this page, and the downlink may have been widened
+	 * since, so we can't tell which halves it covered.
+	 */
+	stack->downlink = NULL;
+
 	/* Insert the downlinks */
 	gistfinishsplit(state, stack, giststate, splitinfo, false);
 }
@@ -1384,6 +1406,72 @@ gistinserttuples(GISTInsertState *state, GISTInsertStack *stack,
 }
 
 /*
+ * Copy the parent's predicate locks to each half of a split whose downlink
+ * the old one doesn't cover.
+ *
+ * Normally a split narrows the downlinks, but with some opclasses (e.g.
+ * intarray's gist__int_ops) a half's key can cover values the old downlink
+ * didn't.  A scan looking for such a value stopped at the parent, and an
+ * insert of it below the new downlink won't touch the parent.
+ *
+ * If the half is a leaf, copying the locks there is enough.  If not, a key
+ * further down may already cover the value, so nothing would carry the locks
+ * down to the leaf.  Then we promote the parent's locks to a relation lock.
+ *
+ * A half counts as covered only if both the downlink we followed and the one
+ * now in the parent cover it.  Another backend may have widened the downlink
+ * after we split the page, copying the locks to the left half only.  Or it
+ * may have split the page before us, after we descended past it, narrowing the
+ * downlink, and scans since then have judged the narrower one.  If we don't
+ * know which downlink we followed, every half counts as uncovered.
+ *
+ * Only the first nhalves halves are checked, since the rest are linked
+ * already.  The caller has found the downlink with gistFindCorrectParent()
+ * and holds the parent and the halves locked.
+ */
+static void
+gistSplitPredicateLocks(GISTInsertState *state, GISTInsertStack *stack,
+						GISTSTATE *giststate, List *splitinfo, int nhalves)
+{
+	BlockNumber parentblkno = BufferGetBlockNumber(stack->parent->buffer);
+	Page		parentpage = BufferGetPage(stack->parent->buffer);
+	IndexTuple	curdownlink;
+
+	/*
+	 * With no serializable transactions running, nobody holds predicate locks
+	 * on the parent, and nobody can take one while we hold it locked.
+	 */
+	if (!PredicateLockingActive())
+		return;
+
+	Assert(OffsetNumberIsValid(stack->downlinkoffnum));
+	curdownlink = (IndexTuple)
+		PageGetItem(parentpage,
+					PageGetItemId(parentpage, stack->downlinkoffnum));
+
+	for (int i = 0; i < nhalves; i++)
+	{
+		GISTPageSplitInfo *si = list_nth(splitinfo, i);
+
+		if (stack->downlink != NULL &&
+			gistgetadjusted(state->r, stack->downlink, si->downlink,
+							giststate) == NULL &&
+			gistgetadjusted(state->r, curdownlink, si->downlink,
+							giststate) == NULL)
+			continue;			/* both downlinks cover this half */
+
+		if (GistPageIsLeaf(BufferGetPage(si->buf)))
+			PredicateLockPageSplit(state->r, parentblkno,
+								   BufferGetBlockNumber(si->buf));
+		else
+		{
+			PredicateLockPagePromote(state->r, parentblkno);
+			break;
+		}
+	}
+}
+
+/*
  * Finish an incomplete split by inserting/updating the downlinks in parent
  * page. 'splitinfo' contains all the child pages involved in the split,
  * from left-to-right.
@@ -1399,6 +1487,7 @@ gistfinishsplit(GISTInsertState *state, GISTInsertStack *stack,
 	GISTPageSplitInfo *right;
 	GISTPageSplitInfo *left;
 	IndexTuple	tuples[2];
+	BlockNumber checkedparent = InvalidBlockNumber;
 
 	/* A split always contains at least two halves */
 	Assert(list_length(splitinfo) >= 2);
@@ -1410,7 +1499,26 @@ gistfinishsplit(GISTInsertState *state, GISTInsertStack *stack,
 	 * left. Finally insert the downlink for the last new page and update the
 	 * downlink for the original page as one operation.
 	 */
+
+	/*
+	 * This runs again if inserting the downlinks splits the parent.  The
+	 * children stay locked meanwhile, so a test should detach the point
+	 * before waking it.
+	 */
+	INJECTION_POINT("gist-finish-split-before-parent-lock", NULL);
 	LockBuffer(stack->parent->buffer, GIST_EXCLUSIVE);
+
+	/*
+	 * Copy the parent's predicate locks before any new downlink is visible.
+	 * An index being built has no SIREAD locks.
+	 */
+	if (!state->is_build)
+	{
+		gistFindCorrectParent(state->r, stack, state->is_build);
+		gistSplitPredicateLocks(state, stack, giststate, splitinfo,
+								list_length(splitinfo));
+		checkedparent = stack->parent->blkno;
+	}
 
 	/*
 	 * Insert downlinks for the siblings from right to left, until there are
@@ -1422,6 +1530,19 @@ gistfinishsplit(GISTInsertState *state, GISTInsertStack *stack,
 		left = (GISTPageSplitInfo *) list_nth(splitinfo, pos - 1);
 
 		gistFindCorrectParent(state->r, stack, state->is_build);
+
+		/*
+		 * If inserting a downlink split the parent and the old downlink moved
+		 * right, a scan may have locked the new parent while we held neither
+		 * page.  So check the remaining halves against it too.
+		 */
+		if (!state->is_build && stack->parent->blkno != checkedparent)
+		{
+			gistSplitPredicateLocks(state, stack, giststate, splitinfo,
+									pos + 1);
+			checkedparent = stack->parent->blkno;
+		}
+
 		if (gistinserttuples(state, stack->parent, giststate,
 							 &right->downlink, 1,
 							 InvalidOffsetNumber,
@@ -1447,6 +1568,8 @@ gistfinishsplit(GISTInsertState *state, GISTInsertStack *stack,
 	tuples[0] = left->downlink;
 	tuples[1] = right->downlink;
 	gistFindCorrectParent(state->r, stack, state->is_build);
+	if (!state->is_build && stack->parent->blkno != checkedparent)
+		gistSplitPredicateLocks(state, stack, giststate, splitinfo, 2);
 	(void) gistinserttuples(state, stack->parent, giststate,
 							tuples, 2,
 							stack->downlinkoffnum,
@@ -1462,6 +1585,7 @@ gistfinishsplit(GISTInsertState *state, GISTInsertStack *stack,
 	 * tuple by removing and re-inserting it!
 	 */
 	stack->downlinkoffnum = InvalidOffsetNumber;
+	stack->downlink = left->downlink;
 
 	Assert(left->buf == stack->buffer);
 

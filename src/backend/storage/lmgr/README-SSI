@@ -406,7 +406,11 @@ a child page can cover values its downlink does not. Then an insert
 may widen a downlink but nothing below it. So after widening a
 downlink, an insert copies the locks at every level on its way down.
 That doesn't reach sibling pages, so a later insert into one of them
-can still miss the conflict.
+can still miss the conflict. Likewise a page split can give a new page
+a key that covers values the old downlink didn't. If the new page is a
+leaf, we copy the parent's locks to it. If not, its children may
+already cover those values, so we promote the parent's locks to a
+relation lock instead.
 
     * Hash index searches acquire predicate locks on the primary
 page of a bucket. It acquires a lock on both the old and new buckets

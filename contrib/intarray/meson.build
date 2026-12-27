@@ -44,6 +44,8 @@ tests += {
   },
   'isolation': {
     'specs': [
+      'gist-split-widen',
+      'gist-deep-promote',
       'gist-deep-below',
     ],
   },

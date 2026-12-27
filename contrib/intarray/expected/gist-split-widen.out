@@ -1,0 +1,30 @@
+Parsed test spec with 3 sessions
+
+starting permutation: r1 r2 split shape w1 w2 c1 c2
+step r1: SELECT count(*) FROM gist_split_tbl WHERE a && ARRAY[6000];
+count
+-----
+    0
+(1 row)
+
+step r2: SELECT count(*) FROM gist_split_tbl WHERE a && ARRAY[9000];
+count
+-----
+    0
+(1 row)
+
+step split: INSERT INTO gist_split_tbl VALUES (ARRAY[5504]);
+step shape: SELECT ctid, split_part(split_part(keys, '=("', 2), chr(125), 1) || chr(125) AS a
+		  FROM gist_page_items(get_raw_page('gist_split_idx', 0), 'gist_split_idx');
+ctid     |a                       
+---------+------------------------
+(2,65535)|{5418,5501,10591,16096} 
+(1,65535)|{5442,5519,10586,16061} 
+(3,65535)|{5420,10676,15741,16089}
+(3 rows)
+
+step w1: INSERT INTO gist_split_tbl VALUES (ARRAY[9000]);
+step w2: INSERT INTO gist_split_tbl VALUES (ARRAY[6000]);
+step c1: COMMIT;
+step c2: COMMIT;
+ERROR:  could not serialize access due to read/write dependencies among transactions

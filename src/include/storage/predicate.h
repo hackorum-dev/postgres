@@ -54,6 +54,8 @@ extern void PredicateLockPage(Relation relation, BlockNumber blkno, Snapshot sna
 extern void PredicateLockTID(Relation relation, const ItemPointerData *tid, Snapshot snapshot,
 							 TransactionId tuple_xid);
 extern void PredicateLockPageSplit(Relation relation, BlockNumber oldblkno, BlockNumber newblkno);
+extern void PredicateLockPagePromote(Relation relation, BlockNumber blkno);
+extern bool PredicateLockingActive(void);
 extern void PredicateLockPageCombine(Relation relation, BlockNumber oldblkno, BlockNumber newblkno);
 extern void TransferPredicateLocksToHeapRelation(Relation relation);
 extern void ReleasePredicateLocks(bool isCommit, bool isReadOnlySafe);
