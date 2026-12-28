@@ -830,6 +830,42 @@ select jsonb_path_query('"2023-08-15 12:34:56.789"', '$.timestamp(5)');
 select jsonb_path_query('"2023-08-15 12:34:56.789"', '$.timestamp(10)');
 select jsonb_path_query('"2023-08-15 12:34:56.789012"', '$.timestamp(8)');
 
+-- Basic timestamp() conversion
+select jsonb_path_query('"2000-01-01"', '$.timestamp()');
+
+-- timestamp() errors for dates outside the timestamp range
+select jsonb_path_query('"500000-01-01"', '$.timestamp()');
+select jsonb_path_query('"500000-01-01"', '$.timestamp()', silent => true);
+select jsonb_path_query('"500000-01-01"', '$.timestamp()', silent => false);
+
+-- @? suppresses errors raised by timestamp()
+select '"500000-01-01"'::jsonb @? '$.timestamp()';
+
+-- SQL/JSON ON ERROR handles errors raised by timestamp()
+select JSON_VALUE('"500000-01-01"'::jsonb,
+                  '$.timestamp()' DEFAULT 'err' ON ERROR);
+
+-- @@: errors in timestamp() operands and predicates
+select '"500000-01-01"'::jsonb @@
+       '$.timestamp() == "2000-01-01".timestamp()';
+
+select '"2000-01-01"'::jsonb @@
+       '$.timestamp() == "500000-01-01".timestamp()';
+
+select '"500000-01-01"'::jsonb @@
+       '$.timestamp() > "2000-01-01".timestamp()';
+
+-- @?: errors inside predicates and filters
+select '"500000-01-01"'::jsonb @?
+       '$.timestamp() ? (@ > "2000-01-01".timestamp())';
+
+select '"2000-01-01"'::jsonb @?
+       '$.timestamp() ? (@ > "500000-01-01".timestamp())';
+
+-- timestamp() upper and lower range boundaries
+select jsonb_path_query('"294277-01-01"', '$.timestamp()', silent => true);
+select jsonb_path_query('"-500000-01-01"', '$.timestamp()', silent => true);
+
 -- Test .timestamp_tz()
 select jsonb_path_query('null', '$.timestamp_tz()');
 select jsonb_path_query('true', '$.timestamp_tz()');
@@ -938,6 +974,29 @@ select jsonb_path_query('"12:34:56+3"', '$.datetime()');
 select jsonb_path_query('"12:34:56+3:10"', '$.datetime().type()');
 select jsonb_path_query('"12:34:56+3:10"', '$.datetime()');
 
+set time zone '+00';
+
+-- Basic timestamp_tz() conversion
+select jsonb_path_query_tz('"2000-01-01"', '$.timestamp_tz()');
+-- timestamp_tz() errors for dates outside the timestamp range
+select jsonb_path_query_tz('"500000-01-01"', '$.timestamp_tz()', silent => true);
+select jsonb_path_query_tz('"500000-01-01"', '$.timestamp_tz()');
+-- timestamp_tz() upper and lower range boundaries
+select jsonb_path_query_tz('"294277-01-01"', '$.timestamp_tz()', silent => true);
+select jsonb_path_query_tz('"-500000-01-01"', '$.timestamp_tz()', silent => true);
+
+-- timestamp <-> timestamptz conversions that leave the range because of the
+-- session time zone
+set time zone 'America/New_York';
+select jsonb_path_query_tz('"294276-12-31 23:59:59"', '$.timestamp_tz()', silent => true);
+select jsonb_path_query_tz('"294276-12-31 23:59:59"', '$.timestamp_tz()');
+select jsonb_path_query_tz('"-4714-11-24 00:00:00+00"', '$.timestamp()', silent => true);
+select jsonb_path_query_tz('"-4714-11-24 00:00:00+00"', '$.timestamp()');
+set time zone 'Asia/Tokyo';
+select jsonb_path_query_tz('"294276-12-31 23:59:59+00"', '$.timestamp()', silent => true);
+select jsonb_path_query_tz('"294276-12-31 23:59:59+00"', '$.timestamp()');
+select jsonb_path_query_tz('"-4714-11-24 00:00:00"', '$.timestamp_tz()', silent => true);
+select jsonb_path_query_tz('"-4714-11-24 00:00:00"', '$.timestamp_tz()');
 set time zone '+00';
 
 -- date comparison
