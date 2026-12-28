@@ -13,6 +13,7 @@
  */
 #include "postgres.h"
 
+#include "miscadmin.h"
 #include "tsearch/ts_cache.h"
 #include "tsearch/ts_utils.h"
 #include "utils/builtins.h"
@@ -556,6 +557,8 @@ pushval_morph(void *opaque, TSQueryParserState state, char *strval, int lenval, 
 					   pos == prs.words[count].pos.pos &&
 					   variant == prs.words[count].nvariant)
 				{
+					CHECK_FOR_INTERRUPTS();
+
 					pushValue(state,
 							  prs.words[count].word,
 							  prs.words[count].len,

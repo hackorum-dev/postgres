@@ -87,7 +87,7 @@ struct TSQueryParserStateData
 								 * decremented by ) */
 	ts_parserstate state;
 
-	/* polish (prefix) notation in list, filled in by push* functions */
+	/* postfix (reverse polish) notation in list, filled in by push* functions */
 	List	   *polstr;
 
 	/*
@@ -540,7 +540,7 @@ pushOperator(TSQueryParserState state, int8 oper, int16 distance)
 	tmp->distance = (oper == OP_PHRASE) ? distance : 0;
 	/* left is filled in later with findoprnd */
 
-	state->polstr = lcons(tmp, state->polstr);
+	state->polstr = lappend(state->polstr, tmp);
 }
 
 static void
@@ -567,7 +567,7 @@ pushValue_internal(TSQueryParserState state, pg_crc32 valcrc, int distance, int 
 	tmp->length = lenval;
 	tmp->distance = distance;
 
-	state->polstr = lcons(tmp, state->polstr);
+	state->polstr = lappend(state->polstr, tmp);
 }
 
 /*
@@ -620,7 +620,7 @@ pushStop(TSQueryParserState state)
 	tmp = palloc0_object(QueryOperand);
 	tmp->type = QI_VALSTOP;
 
-	state->polstr = lcons(tmp, state->polstr);
+	state->polstr = lappend(state->polstr, tmp);
 }
 
 
@@ -668,7 +668,7 @@ cleanOpStack(TSQueryParserState state,
 }
 
 /*
- * Make polish (prefix) notation of query.
+ * Make reverse polish (postfix) notation of query.
  *
  * See parse_tsquery for explanation of pushval.
  */
@@ -693,6 +693,8 @@ makepol(TSQueryParserState state,
 								   &lenval, &strval,
 								   &weight, &prefix)) != PT_END)
 	{
+		CHECK_FOR_INTERRUPTS();
+
 		switch (type)
 		{
 			case PT_VAL:
@@ -868,7 +870,7 @@ parse_tsquery(char *buf,
 	state.curop = state.op = (char *) palloc(state.lenop);
 	*(state.curop) = '\0';
 
-	/* parse query & make polish notation (postfix, but in reverse order) */
+	/* parse query & make reverse polish (postfix) notation */
 	makepol(&state, pushval, opaque);
 
 	close_tsvector_parser(state.valstate);
@@ -900,8 +902,11 @@ parse_tsquery(char *buf,
 	query->size = list_length(state.polstr);
 	ptr = GETQUERY(query);
 
-	/* Copy QueryItems to TSQuery */
-	i = 0;
+	/*
+	 * Copy QueryItems to TSQuery in reverse order to convert from postfix
+	 * (reverse polish) to prefix (polish) notation.
+	 */
+	i = query->size - 1;
 	foreach(cell, state.polstr)
 	{
 		QueryItem  *item = (QueryItem *) lfirst(cell);
@@ -920,7 +925,7 @@ parse_tsquery(char *buf,
 			default:
 				elog(ERROR, "unrecognized QueryItem type: %d", item->type);
 		}
-		i++;
+		i--;
 	}
 
 	/* Copy all the operand strings to TSQuery */
