@@ -25,6 +25,7 @@
 #include <float.h>
 #include <limits.h>
 
+#include "common/pg_prng.h"
 #include "optimizer/geqo.h"
 #include "optimizer/joininfo.h"
 #include "optimizer/pathnode.h"
@@ -113,7 +114,11 @@ geqo_eval(PlannerInfo *root, Gene *tour, int num_gene)
 		Path	   *best_path = joinrel->cheapest_total_path;
 
 		fitness.disabled_nodes = best_path->disabled_nodes;
+#ifdef CHAOS_COSTCMP
+		fitness.cost = pg_prng_double(&pg_global_prng_state);
+#else
 		fitness.cost = best_path->total_cost;
+#endif
 	}
 	else
 	{

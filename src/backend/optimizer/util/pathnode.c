@@ -15,6 +15,7 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "common/pg_prng.h"
 #include "executor/nodeSetOp.h"
 #include "foreign/fdwapi.h"
 #include "miscadmin.h"
@@ -76,6 +77,10 @@ compare_path_costs(Path *path1, Path *path2, CostSelector criterion)
 			return +1;
 	}
 
+#ifdef CHAOS_COSTCMP
+	return pg_prng_bool(&pg_global_prng_state) ? -1 : +1;
+#endif
+
 	if (criterion == STARTUP_COST)
 	{
 		if (path1->startup_cost < path2->startup_cost)
@@ -135,6 +140,10 @@ compare_fractional_path_costs(Path *path1, Path *path2,
 			return +1;
 	}
 
+#ifdef CHAOS_COSTCMP
+	return pg_prng_bool(&pg_global_prng_state) ? -1 : +1;
+#endif
+
 	if (fraction <= 0.0 || fraction >= 1.0)
 		return compare_path_costs(path1, path2, TOTAL_COST);
 	cost1 = path1->startup_cost +
@@ -191,6 +200,12 @@ compare_path_costs_fuzzily(Path *path1, Path *path2, double fuzz_factor)
 		else
 			return COSTS_BETTER2;
 	}
+
+#ifdef CHAOS_COSTCMP
+	/* any of BETTER1, BETTER2, EQUAL, DIFFERENT */
+	return (PathCostComparison) pg_prng_uint64_range(&pg_global_prng_state,
+													 0, 3);
+#endif
 
 	/*
 	 * Check total cost first since it's more likely to be different; many
