@@ -1121,7 +1121,7 @@ DROP TABLE ret_nn;
 -- Bug #19929: OLD/NEW in subplans
 --
 CREATE TABLE ret_sp (a int PRIMARY KEY, b text);
-CREATE VIEW ret_spv AS SELECT a, b, COALESCE(a, 0) AS c FROM ret_sp;
+CREATE VIEW ret_spv AS SELECT a, b, COALESCE(a, 0) AS c, 1 AS d FROM ret_sp;
 -- test original crash
 INSERT INTO ret_sp VALUES (1, 'one') RETURNING old.a IN (SELECT 1);
  ?column? 
@@ -1269,6 +1269,17 @@ UPDATE ret_spv SET a = a + 10
  old_c | new_c 
 -------+-------
  t     | t
+(1 row)
+
+-- A constant view column still depends on the outer query's OLD row.
+CREATE TEMP TABLE ret_s (x int, y int);
+INSERT INTO ret_s VALUES (NULL, 1);
+UPDATE ret_spv SET a = a
+  RETURNING EXISTS (SELECT FROM ret_s
+                    WHERE x = ret_spv.a AND y = old.d);
+ exists 
+--------
+ f
 (1 row)
 
 DELETE FROM ret_spv

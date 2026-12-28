@@ -475,6 +475,13 @@ contain_vars_of_level_walker(Node *node, int *sublevels_up)
 			return true;		/* abort the tree traversal and return true */
 		/* else fall through to check the contained expr */
 	}
+	if (IsA(node, ReturningExpr))
+	{
+		/* Even a constant expression depends on the OLD or NEW row. */
+		if (((ReturningExpr *) node)->retlevelsup == *sublevels_up)
+			return true;
+		/* else fall through to check the contained expr */
+	}
 	if (IsA(node, Query))
 	{
 		/* Recurse into subselects */
