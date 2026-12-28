@@ -2671,14 +2671,6 @@ ExecFindMatchingSubPlans(PartitionPruneState *prunestate,
 		pprune = &prunedata->partrelprunedata[0];
 		find_matching_subplans_recurse(prunedata, pprune, initial_prune,
 									   &result, validsubplan_rtis);
-
-		/*
-		 * Expression eval may have used space in ExprContext too. Avoid
-		 * accessing exec_context during initial pruning, as it is not valid
-		 * at that stage.
-		 */
-		if (!initial_prune && pprune->exec_pruning_steps)
-			ResetExprContext(pprune->exec_context.exprcontext);
 	}
 
 	/* Add in any subplans that partition pruning didn't account for */
@@ -2692,6 +2684,13 @@ ExecFindMatchingSubPlans(PartitionPruneState *prunestate,
 		*validsubplan_rtis = bms_copy(*validsubplan_rtis);
 
 	MemoryContextReset(prunestate->prune_context);
+
+	/*
+	 * Expression evaluation in partkey_datum_from_expr() may also have
+	 * allocated memory in the standalone ExprContext's per-tuple context at
+	 * any partitioning level.
+	 */
+	ResetExprContext(prunestate->econtext);
 
 	return result;
 }
