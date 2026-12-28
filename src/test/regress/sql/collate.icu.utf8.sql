@@ -1017,6 +1017,10 @@ WHERE x = 'abc' COLLATE case_insensitive;
 SELECT * FROM (SELECT DISTINCT ON (x) id, x FROM pushdown_ci ORDER BY x, id) s
 WHERE x = 'abc' COLLATE case_insensitive;
 
+EXPLAIN (COSTS OFF)
+SELECT * FROM (SELECT DISTINCT x FROM pushdown_ci) s
+WHERE x <> 'abc' COLLATE case_insensitive;
+
 -- Set operations: any operation other than UNION ALL groups rows by equality,
 -- so the same collation-mismatch rules apply.
 CREATE TABLE pushdown_ci2 (x text COLLATE case_insensitive);

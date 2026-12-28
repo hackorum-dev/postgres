@@ -133,6 +133,7 @@ static List *find_nonnullable_vars_walker(Node *node, bool top_level);
 static bool is_strict_saop(ScalarArrayOpExpr *expr, bool falseOK);
 static bool convert_saop_to_hashed_saop_walker(Node *node, void *context);
 static bool grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx);
+static Oid	grouping_comparison_op(Oid opno);
 static bool grouping_check_operands(Oid opno, Oid inputcollid,
 									List *args, grouping_walker_ctx *ctx);
 static bool grouping_check_operand(Node *arg, Oid opno, Oid inputcollid,
@@ -6784,11 +6785,11 @@ expression_has_grouping_conflict(Node *expr,
  * which does not recurse into a grouping-column operand.  A grouping column
  * therefore reaches the Var branch only when it is referenced in some other
  * way: wrapped in a function or other expression, used as the whole qual (a
- * bare boolean column), or used as an operand of an operator that is not a
- * btree/hash member and so is not treated as a comparison here.
+ * bare boolean column), or used as an operand of an operator that is not
+ * treated as a comparison here (see grouping_comparison_op).
  *
- * Comparison nodes are OpExpr/ScalarArrayOpExpr whose operator is a btree/hash
- * member, and RowCompareExpr (one operator and collation per column).  A
+ * Comparison nodes are OpExpr/ScalarArrayOpExpr whose operator has btree/hash
+ * semantics, and RowCompareExpr (one operator and collation per column).  A
  * simple CASE (CaseExpr with a non-NULL arg) is a comparison in disguise:
  * parse analysis builds each WHEN as "OpExpr(CaseTestExpr op val)", with the
  * CaseTestExpr standing in for the arg.  If the arg is a Var (after looking
@@ -6826,18 +6827,20 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 	else if (IsA(node, OpExpr))
 	{
 		OpExpr	   *opexpr = (OpExpr *) node;
+		Oid			opno = grouping_comparison_op(opexpr->opno);
 
-		if (op_is_safe_index_member(opexpr->opno))
-			return grouping_check_operands(opexpr->opno, opexpr->inputcollid,
+		if (OidIsValid(opno))
+			return grouping_check_operands(opno, opexpr->inputcollid,
 										   opexpr->args, ctx);
 		/* fall through */
 	}
 	else if (IsA(node, ScalarArrayOpExpr))
 	{
 		ScalarArrayOpExpr *saop = (ScalarArrayOpExpr *) node;
+		Oid			opno = grouping_comparison_op(saop->opno);
 
-		if (op_is_safe_index_member(saop->opno))
-			return grouping_check_operands(saop->opno, saop->inputcollid,
+		if (OidIsValid(opno))
+			return grouping_check_operands(opno, saop->inputcollid,
 										   saop->args, ctx);
 		/* fall through */
 	}
@@ -6952,6 +6955,30 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 	}
 
 	return expression_tree_walker(node, grouping_conflict_walker, ctx);
+}
+
+/*
+ * grouping_comparison_op
+ *		If operator 'opno' is a comparison, return the operator that identifies
+ *		its equality semantics, else InvalidOid.
+ *
+ * That is 'opno' itself if it is a btree/hash member.  "<>" is not a member of
+ * any btree or hash opfamily, but it distinguishes exactly the values that its
+ * negator "=" does, so use the negator for it.
+ */
+static Oid
+grouping_comparison_op(Oid opno)
+{
+	Oid			negator;
+
+	if (op_is_safe_index_member(opno))
+		return opno;
+
+	negator = get_negator(opno);
+	if (OidIsValid(negator) && op_is_safe_index_member(negator))
+		return negator;
+
+	return InvalidOid;
 }
 
 /*

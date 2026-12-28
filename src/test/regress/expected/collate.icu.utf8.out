@@ -2728,6 +2728,17 @@ WHERE x = 'abc' COLLATE case_insensitive;
   1 | ABC
 (1 row)
 
+EXPLAIN (COSTS OFF)
+SELECT * FROM (SELECT DISTINCT x FROM pushdown_ci) s
+WHERE x <> 'abc' COLLATE case_insensitive;
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ HashAggregate
+   Group Key: pushdown_ci.x
+   ->  Seq Scan on pushdown_ci
+         Filter: (x <> 'abc'::text COLLATE case_insensitive)
+(4 rows)
+
 -- Set operations: any operation other than UNION ALL groups rows by equality,
 -- so the same collation-mismatch rules apply.
 CREATE TABLE pushdown_ci2 (x text COLLATE case_insensitive);
