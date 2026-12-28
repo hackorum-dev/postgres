@@ -3565,8 +3565,14 @@ XLogSendPhysical(void)
 		return;
 	}
 
-	/* Do we have any work to do? */
-	Assert(sentPtr <= SendRqstPtr);
+	/*
+	 * Do we have any work to do?
+	 *
+	 * Note that sentPtr can legitimately be ahead of SendRqstPtr after a
+	 * timeline switch: a standby that rewound to the fork point re-attaches
+	 * with a start position that may exceed the WAL we are able to send yet.
+	 * Report caught up and wait.
+	 */
 	if (SendRqstPtr <= sentPtr)
 	{
 		WalSndCaughtUp = true;

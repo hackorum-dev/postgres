@@ -3911,6 +3911,26 @@ WaitForWALToBecomeAvailable(XLogRecPtr RecPtr, bool randAccess,
 								elog(ERROR, "according to history file, WAL location %X/%08X belongs to timeline %u, but previous recovered WAL file came from timeline %u",
 									 LSN_FORMAT_ARGS(tliRecPtr),
 									 tli, curFileTLI);
+
+							if (curFileTLI > 0 && tli > curFileTLI)
+							{
+								TimeLineID nextTLI;
+								XLogRecPtr	forkPoint;
+
+								forkPoint = tliSwitchPoint(curFileTLI, expectedTLEs, &nextTLI);
+
+								Assert(tli == nextTLI);
+
+								if (forkPoint < ptr)
+								{
+									Assert(forkPoint == tliRecPtr);
+
+									elog(DEBUG1, "restart point %X/%08X on timeline %u is past the fork point %X/%08X; restarting from the fork point",
+											LSN_FORMAT_ARGS(ptr), tli,
+											LSN_FORMAT_ARGS(forkPoint));
+									ptr = forkPoint;
+								}
+							}
 						}
 						curFileTLI = tli;
 						SetInstallXLogFileSegmentActive();
