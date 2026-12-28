@@ -59,6 +59,12 @@ typedef struct finalize_primnode_context
 	Bitmapset  *paramids;		/* Non-local PARAM_EXEC paramids found */
 } finalize_primnode_context;
 
+typedef struct contain_returning_ref_context
+{
+	int			sublevels_up;
+	bool		is_merge;
+} contain_returning_ref_context;
+
 typedef struct inline_cte_walker_context
 {
 	const char *ctename;		/* name and relative level of target CTE */
@@ -87,6 +93,8 @@ static bool testexpr_is_hashable(Node *testexpr, List *param_ids);
 static bool test_opexpr_is_hashable(OpExpr *testexpr, List *param_ids);
 static bool hash_ok_operator(OpExpr *expr);
 static bool contain_dml(Node *node);
+static bool contain_returning_ref_walker(Node *node,
+										 contain_returning_ref_context *context);
 static bool contain_dml_walker(Node *node, void *context);
 static bool contain_outer_selfref(Node *node);
 static bool contain_outer_selfref_walker(Node *node, Index *depth);
@@ -1973,6 +1981,55 @@ simplify_EXISTS_query(PlannerInfo *root, Query *query)
 }
 
 /*
+ * Does this part of the subquery refer to the immediate parent's
+ * RETURNING context?
+ */
+static bool
+contain_returning_ref(PlannerInfo *root, Node *node)
+{
+	contain_returning_ref_context context;
+
+	if (root->parse->returningList == NIL)
+		return false;
+
+	context.sublevels_up = 1;
+	context.is_merge = (root->parse->commandType == CMD_MERGE);
+
+	/* Don't count the initial Query as an additional nesting level. */
+	return query_or_expression_tree_walker(node, contain_returning_ref_walker,
+										   &context, 0);
+}
+
+static bool
+contain_returning_ref_walker(Node *node, contain_returning_ref_context *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, ReturningExpr))
+	{
+		if (((ReturningExpr *) node)->retlevelsup == context->sublevels_up)
+			return true;
+		/* Else fall through to examine the contained expression. */
+	}
+	if (IsA(node, MergeSupportFunc))
+	{
+		/* A nested SELECT cannot introduce a MERGE action of its own. */
+		return context->is_merge;
+	}
+	if (IsA(node, Query))
+	{
+		bool		result;
+
+		context->sublevels_up++;
+		result = query_tree_walker((Query *) node, contain_returning_ref_walker,
+								   context, 0);
+		context->sublevels_up--;
+		return result;
+	}
+	return expression_tree_walker(node, contain_returning_ref_walker, context);
+}
+
+/*
  * convert_EXISTS_to_ANY: try to convert EXISTS to a hashable ANY sublink
  *
  * The subselect is expected to be a fresh copy that we can munge up,
@@ -2029,6 +2086,15 @@ convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
 	 * contain an uplevel Var reference.  This is not the case below ...
 	 */
 	if (contain_vars_of_level((Node *) subselect, 1))
+		return NULL;
+
+	/*
+	 * A ReturningExpr can depend on the parent's OLD or NEW row even
+	 * when its argument contains no Vars.  Similarly, merge_action()
+	 * depends on the current MERGE action.  Neither can be left in a
+	 * subquery that we intend to hash.
+	 */
+	if (contain_returning_ref(root, (Node *) subselect))
 		return NULL;
 
 	/*
@@ -2135,6 +2201,9 @@ convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
 	if (root->parse->hasAggs &&
 		(contain_aggs_of_level((Node *) newWhere, 1) ||
 		 contain_aggs_of_level((Node *) rightargs, 1)))
+		return NULL;
+	if (contain_returning_ref(root, (Node *) newWhere) ||
+		contain_returning_ref(root, (Node *) rightargs))
 		return NULL;
 
 	/*

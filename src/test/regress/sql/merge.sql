@@ -977,6 +977,21 @@ RETURNING (SELECT abbrev FROM merge_actions
           END AS description;
 ROLLBACK;
 
+-- Neither a constant OLD column nor merge_action() contains a Var.
+BEGIN;
+CREATE TEMP VIEW merge_v AS SELECT tid, 1 AS d FROM sq_target;
+CREATE TEMP TABLE merge_lookup (id int, action text);
+INSERT INTO merge_lookup VALUES (NULL, 'UPDATE');
+
+MERGE INTO merge_v t
+USING (VALUES (1)) s(id) ON t.tid = s.id
+WHEN MATCHED THEN UPDATE SET tid = t.tid
+RETURNING EXISTS (SELECT FROM merge_lookup l
+                  WHERE l.id = t.tid AND l.action = merge_action()) AS ordinary,
+          EXISTS (SELECT FROM merge_lookup l
+                  WHERE l.id = old.d AND l.action = merge_action()) AS mixed;
+ROLLBACK;
+
 -- error when using merge_action() outside MERGE
 SELECT merge_action() FROM sq_target;
 UPDATE sq_target SET balance = balance + 1 RETURNING merge_action();
