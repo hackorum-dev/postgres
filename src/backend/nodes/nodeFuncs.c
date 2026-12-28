@@ -1313,6 +1313,9 @@ exprSetCollation(Node *expr, Oid collation)
 			/* NextValueExpr's result is an integer type ... */
 			Assert(!OidIsValid(collation)); /* ... so never set a collation */
 			break;
+		case T_ReturningExpr:
+			Assert(collation == exprCollation((Node *) ((ReturningExpr *) expr)->retexpr));
+			break;
 		default:
 			elog(ERROR, "unrecognized node type: %d", (int) nodeTag(expr));
 			break;

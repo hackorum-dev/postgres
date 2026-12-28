@@ -619,6 +619,22 @@ DELETE FROM ret_sp
 
 ROLLBACK;
 
+-- Check collation assignment for ReturningExpr in a SQL function.
+CREATE TEMP TABLE ret_coll (a int, b text);
+CREATE TEMP VIEW ret_coll_v AS
+  SELECT a, b, a + 1 AS n, upper(b COLLATE "C") AS s FROM ret_coll;
+
+CREATE FUNCTION pg_temp.ret_coll_fn() RETURNS TABLE (n int, s text)
+LANGUAGE sql
+BEGIN ATOMIC
+  INSERT INTO ret_coll_v (a, b) VALUES (8, 'abc') RETURNING new.n, new.s;
+END;
+
+SELECT * FROM pg_temp.ret_coll_fn();
+DROP FUNCTION pg_temp.ret_coll_fn();
+DROP VIEW ret_coll_v;
+DROP TABLE ret_coll;
+
 DROP VIEW ret_spv;
 DROP TABLE ret_sp;
 
