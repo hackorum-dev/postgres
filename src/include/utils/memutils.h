@@ -55,6 +55,9 @@
  * Only TopMemoryContext and ErrorContext are initialized by
  * MemoryContextInit() itself.
  */
+/* > 0 while planner() runs: freed memory is not reused (testing build) */
+extern PGDLLIMPORT int chaos_noreuse_depth;
+
 extern PGDLLIMPORT MemoryContext TopMemoryContext;
 extern PGDLLIMPORT MemoryContext ErrorContext;
 extern PGDLLIMPORT MemoryContext PostmasterContext;

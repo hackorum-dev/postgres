@@ -61,6 +61,7 @@
 #include "utils/acl.h"
 #include "utils/backend_status.h"
 #include "utils/lsyscache.h"
+#include "utils/memutils.h"
 #include "utils/rel.h"
 #include "utils/selfuncs.h"
 
@@ -340,13 +341,24 @@ planner(Query *parse, const char *query_string, int cursorOptions,
 		ParamListInfo boundParams, ExplainState *es)
 {
 	PlannedStmt *result;
+	int			save_depth = chaos_noreuse_depth;
 
-	if (planner_hook)
-		result = (*planner_hook) (parse, query_string, cursorOptions,
-								  boundParams, es);
-	else
-		result = standard_planner(parse, query_string, cursorOptions,
-								  boundParams, es);
+	/* memory freed while planning is never reused, see aset.c */
+	chaos_noreuse_depth++;
+	PG_TRY();
+	{
+		if (planner_hook)
+			result = (*planner_hook) (parse, query_string, cursorOptions,
+									  boundParams, es);
+		else
+			result = standard_planner(parse, query_string, cursorOptions,
+									  boundParams, es);
+	}
+	PG_FINALLY();
+	{
+		chaos_noreuse_depth = save_depth;
+	}
+	PG_END_TRY();
 
 	pgstat_report_plan_id(result->planId, false);
 

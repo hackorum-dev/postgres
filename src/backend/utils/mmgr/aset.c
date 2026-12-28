@@ -1127,6 +1127,24 @@ AllocSetAlloc(MemoryContext context, Size size, int flags)
 }
 
 /*
+ * Depth of planner() calls in progress.  While it is above zero, AllocSetFree
+ * does not give chunks back: it fills them with 0x7F and leaves them
+ * allocated until the context is reset or deleted.  A Path that is still
+ * referenced after pfree() then always carries the NodeTag 0x7F7F7F7F,
+ * whereas a recycled chunk can hold the freelist link (often NULL, which
+ * reads as T_Invalid) or another valid node.  Testing builds only.
+ */
+int			chaos_noreuse_depth = 0;
+
+static inline void
+chaos_noreuse_wipe(void *ptr, Size size)
+{
+	VALGRIND_MAKE_MEM_UNDEFINED(ptr, size);
+	memset(ptr, 0x7F, size);
+	VALGRIND_MAKE_MEM_NOACCESS(ptr, size);
+}
+
+/*
  * AllocSetFree
  *		Frees allocated memory; memory is removed from the set.
  */
@@ -1154,6 +1172,11 @@ AllocSetFree(void *pointer)
 		set = block->aset;
 
 #ifdef MEMORY_CONTEXT_CHECKING
+		/* a retained block (see below) must not be freed twice */
+		if (unlikely(chunk->requested_size == InvalidAllocSize))
+			elog(ERROR, "detected double pfree in %s %p",
+				 set->header.name, chunk);
+
 		{
 			/* Test for someone scribbling on unused space in chunk */
 			Assert(chunk->requested_size < (block->endptr - (char *) pointer));
@@ -1162,6 +1185,17 @@ AllocSetFree(void *pointer)
 					 set->header.name, chunk);
 		}
 #endif
+
+		if (chaos_noreuse_depth > 0)
+		{
+			/* keep the block in the set; AllocSetReset/Delete frees it */
+			chaos_noreuse_wipe(pointer, block->endptr - (char *) pointer);
+#ifdef MEMORY_CONTEXT_CHECKING
+			chunk->requested_size = InvalidAllocSize;
+#endif
+			VALGRIND_MAKE_MEM_NOACCESS(chunk, ALLOC_CHUNKHDRSZ);
+			return;
+		}
 
 		/* OK, remove block from aset's list and free it */
 		if (block->prev)
@@ -1227,6 +1261,17 @@ AllocSetFree(void *pointer)
 				elog(WARNING, "detected write past chunk end in %s %p",
 					 set->header.name, chunk);
 #endif
+
+		if (chaos_noreuse_depth > 0)
+		{
+			/* leave it off the freelist, so it is never handed out again */
+			chaos_noreuse_wipe(pointer, GetChunkSizeFromFreeListIdx(fidx));
+#ifdef MEMORY_CONTEXT_CHECKING
+			chunk->requested_size = InvalidAllocSize;
+#endif
+			VALGRIND_MAKE_MEM_NOACCESS(chunk, ALLOC_CHUNKHDRSZ);
+			return;
+		}
 
 #ifdef CLOBBER_FREED_MEMORY
 		wipe_mem(pointer, GetChunkSizeFromFreeListIdx(fidx));
