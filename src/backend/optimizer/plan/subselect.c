@@ -2078,14 +2078,15 @@ convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
 	subselect->jointree->quals = NULL;
 
 	/*
-	 * The rest of the sub-select must not refer to any Vars of the parent
-	 * query.  (Vars of higher levels should be okay, though.)
-	 *
-	 * Note: we need not check for Aggrefs separately because we know the
-	 * sub-select is as yet unoptimized; any uplevel Aggref must therefore
-	 * contain an uplevel Var reference.  This is not the case below ...
+	 * The rest of the subquery must not depend on the immediate parent
+	 * query.  References to higher levels are OK.  Check for parent-level
+	 * aggregates separately, since view expansion can remove all Vars
+	 * from their arguments even before the subquery is optimized.
 	 */
 	if (contain_vars_of_level((Node *) subselect, 1))
+		return NULL;
+	if (root->parse->hasAggs &&
+		contain_aggs_of_level((Node *) subselect, 1))
 		return NULL;
 
 	/*

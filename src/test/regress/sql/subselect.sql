@@ -1832,3 +1832,12 @@ SELECT * FROM not_null_text_tab
 WHERE t NOT IN (SELECT id FROM not_null_tab);
 
 ROLLBACK;
+
+-- View expansion can remove the last outer Var from an aggregate in JOIN ON.
+CREATE TEMP TABLE exists_tab (a int);
+INSERT INTO exists_tab VALUES (1), (2), (NULL);
+CREATE TEMP VIEW exists_view AS SELECT a, 1 AS d FROM exists_tab;
+
+SELECT v.a, EXISTS (SELECT FROM exists_tab t JOIN (VALUES (1)) u(x)
+                    ON u.x = sum(v.d) WHERE t.a = v.a)
+FROM exists_view v GROUP BY v.a ORDER BY v.a;
