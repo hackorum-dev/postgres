@@ -411,6 +411,8 @@ static const char *fmtCopyColumnList(const TableInfo *ti, PQExpBuffer buffer);
 static bool nonemptyReloptions(const char *reloptions);
 static void appendReloptionsArrayAH(PQExpBuffer buffer, const char *reloptions,
 									const char *prefix, Archive *fout);
+static void appendICURulesAH(PQExpBuffer buffer, const char *rules,
+							 Archive *fout);
 static char *get_synchronized_snapshot(Archive *fout);
 static void set_restrict_relation_kind(Archive *AH, const char *value);
 static void setupDumpWorker(Archive *AH);
@@ -3463,7 +3465,7 @@ dumpDatabase(Archive *fout)
 	if (icurules)
 	{
 		appendPQExpBufferStr(creaQry, " ICU_RULES = ");
-		appendStringLiteralAH(creaQry, icurules, fout);
+		appendICURulesAH(creaQry, icurules, fout);
 	}
 
 	/*
@@ -15272,7 +15274,7 @@ dumpCollation(Archive *fout, const CollInfo *collinfo)
 		if (collicurules)
 		{
 			appendPQExpBufferStr(q, ", rules = ");
-			appendStringLiteralAH(q, collicurules ? collicurules : "", fout);
+			appendICURulesAH(q, collicurules, fout);
 		}
 	}
 	else if (collprovider[0] == 'c')
@@ -20888,6 +20890,30 @@ appendReloptionsArrayAH(PQExpBuffer buffer, const char *reloptions,
 								fout->std_strings);
 	if (!res)
 		pg_log_warning("could not parse %s array", "reloptions");
+}
+
+/*
+ * Format ICU collation rules as a string literal and append it to the given
+ * buffer.
+ *
+ * Servers before version 19 ignored strength settings in the rules and always
+ * used tertiary strength.  In a binary upgrade, existing indexes and
+ * partitions depend on that, so add an explicit setting to keep it.  The last
+ * setting wins; the newline is there in case the rules end with a comment.
+ */
+static void
+appendICURulesAH(PQExpBuffer buffer, const char *rules, Archive *fout)
+{
+	if (fout->dopt->binary_upgrade && fout->remoteVersion < 190000 &&
+		strstr(rules, "strength") != NULL)
+	{
+		char	   *compat_rules = psprintf("%s\n[strength 3]", rules);
+
+		appendStringLiteralAH(buffer, compat_rules, fout);
+		pfree(compat_rules);
+	}
+	else
+		appendStringLiteralAH(buffer, rules, fout);
 }
 
 /*
