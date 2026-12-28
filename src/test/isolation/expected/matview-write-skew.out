@@ -1,4 +1,4 @@
-Parsed test spec with 2 sessions
+Parsed test spec with 4 sessions
 
 starting permutation: s1_begin s2_begin s1_refresh s2_read s2_insert s1_commit s2_commit
 step s1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE;
@@ -119,3 +119,94 @@ step s2_read: SELECT max(date) FROM order_summary;
 step s1_commit: COMMIT;
 step s2_commit: COMMIT;
 ERROR:  could not serialize access due to read/write dependencies among transactions
+
+starting permutation: s1_begin_rc s2_begin s2_truncate s2_insert s1_refresh s2_commit s1_read s1_commit
+step s1_begin_rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s2_truncate: TRUNCATE orders;
+step s2_insert: INSERT INTO orders VALUES ('2022-04-02', 'orange', 15);
+step s1_refresh: REFRESH MATERIALIZED VIEW CONCURRENTLY order_summary; <waiting ...>
+step s2_commit: COMMIT;
+step s1_refresh: <... completed>
+step s1_read: SELECT * FROM order_summary;
+      date|item  |sum
+----------+------+---
+04-02-2022|orange| 15
+(1 row)
+
+step s1_commit: COMMIT;
+
+starting permutation: s2_begin s2_read_parted s3_begin s3_read s1_refresh_parted s4_detach s2_insert_parted1 s2_commit s1_read_parted s3_commit
+step s2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s2_read_parted: SELECT * FROM parted_mv;
+a
+-
+1
+2
+(2 rows)
+
+step s3_begin: BEGIN;
+step s3_read: SELECT * FROM parted;
+a
+-
+1
+2
+(2 rows)
+
+step s1_refresh_parted: REFRESH MATERIALIZED VIEW parted_mv; <waiting ...>
+step s4_detach: ALTER TABLE parted DETACH PARTITION parted1 CONCURRENTLY; <waiting ...>
+step s2_insert_parted1: INSERT INTO parted1 VALUES (1);
+step s2_commit: COMMIT;
+step s1_refresh_parted: <... completed>
+step s1_read_parted: SELECT * FROM parted_mv;
+a
+-
+2
+(1 row)
+
+step s3_commit: COMMIT;
+step s4_detach: <... completed>
+
+starting permutation: s2_begin s2_rewrite_parted1 s1_refresh_parted s2_commit s1_read_parted
+step s2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s2_rewrite_parted1: TRUNCATE parted1; INSERT INTO parted1 VALUES (1);
+step s1_refresh_parted: REFRESH MATERIALIZED VIEW parted_mv; <waiting ...>
+step s2_commit: COMMIT;
+step s1_refresh_parted: <... completed>
+step s1_read_parted: SELECT * FROM parted_mv;
+a
+-
+1
+2
+(2 rows)
+
+
+starting permutation: s1_begin_rr s1_read_parted s2_begin s2_read_parted s2_insert_parted1 s1_refresh_parted s2_commit s1_read_parted s1_commit
+step s1_begin_rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1_read_parted: SELECT * FROM parted_mv;
+a
+-
+1
+2
+(2 rows)
+
+step s2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s2_read_parted: SELECT * FROM parted_mv;
+a
+-
+1
+2
+(2 rows)
+
+step s2_insert_parted1: INSERT INTO parted1 VALUES (1);
+step s1_refresh_parted: REFRESH MATERIALIZED VIEW parted_mv; <waiting ...>
+step s2_commit: COMMIT;
+step s1_refresh_parted: <... completed>
+step s1_read_parted: SELECT * FROM parted_mv;
+a
+-
+1
+2
+(2 rows)
+
+step s1_commit: COMMIT;
