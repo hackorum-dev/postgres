@@ -423,3 +423,76 @@ SELECT nextval('test_seq1');
 SELECT last_value, is_called, page_lsn <= pg_current_wal_lsn() as lsn FROM pg_get_sequence_data('test_seq1');
 
 DROP SEQUENCE test_seq1;
+
+--
+-- Changing a sequence must discard the values that this session has already
+-- reserved from it because of CACHE.
+--
+
+-- setval()
+CREATE SEQUENCE seq_cache_setval CACHE 10;
+BEGIN;
+SELECT nextval('seq_cache_setval');
+SELECT setval('seq_cache_setval', 100);
+SELECT nextval('seq_cache_setval');
+SELECT setval('seq_cache_setval', 50, false);
+SELECT nextval('seq_cache_setval');
+COMMIT;
+DROP SEQUENCE seq_cache_setval;
+
+-- ALTER SEQUENCE RESTART, and its rollback
+CREATE SEQUENCE seq_cache_restart CACHE 10;
+BEGIN;
+SELECT nextval('seq_cache_restart');
+SAVEPOINT save;
+ALTER SEQUENCE seq_cache_restart RESTART WITH 100;
+SELECT nextval('seq_cache_restart');
+ROLLBACK TO save;
+SELECT nextval('seq_cache_restart');
+COMMIT;
+DROP SEQUENCE seq_cache_restart;
+
+-- change of persistence
+CREATE SEQUENCE seq_cache_persistence CACHE 10;
+BEGIN;
+SELECT nextval('seq_cache_persistence');
+ALTER SEQUENCE seq_cache_persistence SET UNLOGGED;
+SELECT nextval('seq_cache_persistence');
+COMMIT;
+DROP SEQUENCE seq_cache_persistence;
+
+-- TRUNCATE RESTART IDENTITY
+CREATE TABLE seq_cache_identity
+  (a int GENERATED ALWAYS AS IDENTITY (CACHE 10), b int);
+BEGIN;
+INSERT INTO seq_cache_identity (b) VALUES (1), (2);
+TRUNCATE seq_cache_identity RESTART IDENTITY;
+INSERT INTO seq_cache_identity (b) VALUES (3), (4);
+SELECT * FROM seq_cache_identity ORDER BY a;
+COMMIT;
+DROP TABLE seq_cache_identity;
+
+--
+-- nextval() must perform its usual checks on each call, even if it returns a
+-- cached value.
+--
+CREATE SEQUENCE seq_cache_check CACHE 10;
+CREATE ROLE regress_seq_cache_user;
+BEGIN;
+SELECT nextval('seq_cache_check');
+SET LOCAL ROLE regress_seq_cache_user;
+SELECT nextval('seq_cache_check');  -- error
+ROLLBACK;
+BEGIN;
+SELECT nextval('seq_cache_check');
+SET TRANSACTION READ ONLY;
+SELECT nextval('seq_cache_check');  -- error
+ROLLBACK;
+DROP ROLE regress_seq_cache_user;
+
+-- alternate between two sequences with cached values
+CREATE SEQUENCE seq_cache_other START 101 CACHE 10;
+SELECT nextval('seq_cache_check') AS a, nextval('seq_cache_other') AS b
+  FROM generate_series(1, 3);
+SELECT lastval();
+DROP SEQUENCE seq_cache_check, seq_cache_other;

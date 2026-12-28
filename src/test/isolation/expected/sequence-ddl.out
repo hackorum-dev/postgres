@@ -38,14 +38,16 @@ nextval
 (15 rows)
 
 
-starting permutation: s1restart s2nv s1commit
-step s1restart: ALTER SEQUENCE seq1 RESTART WITH 5;
-step s2nv: SELECT nextval('seq1') FROM generate_series(1, 15); <waiting ...>
-step s1commit: COMMIT;
-step s2nv: <... completed>
+starting permutation: s1setval s2nv s1commit
+step s1setval: SELECT setval('seq1', 5);
+setval
+------
+     5
+(1 row)
+
+step s2nv: SELECT nextval('seq1') FROM generate_series(1, 15);
 nextval
 -------
-      5
       6
       7
       8
@@ -60,8 +62,10 @@ nextval
      17
      18
      19
+     20
 (15 rows)
 
+step s1commit: COMMIT;
 
 starting permutation: s2begin s2nv s1alter2 s2commit s1commit
 step s2begin: BEGIN;
@@ -88,4 +92,71 @@ nextval
 step s1alter2: ALTER SEQUENCE seq1 MAXVALUE 20; <waiting ...>
 step s2commit: COMMIT;
 step s1alter2: <... completed>
+step s1commit: COMMIT;
+
+starting permutation: s2nv2 s1setval2 s1commit s2nv2
+step s2nv2: SELECT nextval('seq2');
+nextval
+-------
+      1
+(1 row)
+
+step s1setval2: SELECT setval('seq2', 100);
+setval
+------
+   100
+(1 row)
+
+step s1commit: COMMIT;
+step s2nv2: SELECT nextval('seq2');
+nextval
+-------
+      2
+(1 row)
+
+
+starting permutation: s2begin s2save s2nv2 s2rollback s1restart2 s2nv2 s2commit s1commit s2nv2
+step s2begin: BEGIN;
+step s2save: SAVEPOINT s;
+step s2nv2: SELECT nextval('seq2');
+nextval
+-------
+      1
+(1 row)
+
+step s2rollback: ROLLBACK TO s;
+step s1restart2: ALTER SEQUENCE seq2 RESTART WITH 5; <waiting ...>
+step s2nv2: SELECT nextval('seq2');
+nextval
+-------
+      2
+(1 row)
+
+step s2commit: COMMIT;
+step s1restart2: <... completed>
+step s1commit: COMMIT;
+step s2nv2: SELECT nextval('seq2');
+nextval
+-------
+      5
+(1 row)
+
+
+starting permutation: s2nv2 s2begin s2nv2 s1restart2 s2commit s1commit
+step s2nv2: SELECT nextval('seq2');
+nextval
+-------
+      1
+(1 row)
+
+step s2begin: BEGIN;
+step s2nv2: SELECT nextval('seq2');
+nextval
+-------
+      2
+(1 row)
+
+step s1restart2: ALTER SEQUENCE seq2 RESTART WITH 5; <waiting ...>
+step s2commit: COMMIT;
+step s1restart2: <... completed>
 step s1commit: COMMIT;
