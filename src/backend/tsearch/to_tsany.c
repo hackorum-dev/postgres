@@ -13,6 +13,7 @@
  */
 #include "postgres.h"
 
+#include "miscadmin.h"
 #include "tsearch/ts_cache.h"
 #include "tsearch/ts_utils.h"
 #include "utils/builtins.h"
@@ -524,6 +525,8 @@ pushval_morph(void *opaque, TSQueryParserState state, char *strval, int lenval, 
 	{
 		while (count < prs.curwords)
 		{
+			CHECK_FOR_INTERRUPTS();
+
 			/*
 			 * Were any stop words removed? If so, fill empty positions with
 			 * placeholders linked by an appropriate operator.
