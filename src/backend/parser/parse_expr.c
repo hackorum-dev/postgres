@@ -4914,7 +4914,7 @@ transformJsonBehavior(ParseState *pstate, JsonExpr *jsexpr,
 	 * Try to coerce the expression if needed.
 	 *
 	 * Use runtime coercion using json_populate_type() if the expression is
-	 * NULL, jsonb-valued, or boolean-valued (unless the target type is
+	 * NULL, jsonb-valued, or a TRUE/FALSE behavior (unless the target type is
 	 * integer or domain over integer, in which case use the
 	 * boolean-to-integer cast function).
 	 *
@@ -4936,7 +4936,7 @@ transformJsonBehavior(ParseState *pstate, JsonExpr *jsexpr,
 
 		if (isnull ||
 			exprType(expr) == JSONBOID ||
-			(exprType(expr) == BOOLOID &&
+			((btype == JSON_BEHAVIOR_TRUE || btype == JSON_BEHAVIOR_FALSE) &&
 			 getBaseType(returning->typid) != INT4OID))
 		{
 			coerce_at_runtime = true;
@@ -4947,7 +4947,7 @@ transformJsonBehavior(ParseState *pstate, JsonExpr *jsexpr,
 			 * as jsonb, discarding the original Const containing a plain
 			 * boolean.
 			 */
-			if (exprType(expr) == BOOLOID)
+			if (btype == JSON_BEHAVIOR_TRUE || btype == JSON_BEHAVIOR_FALSE)
 			{
 				char	   *val = btype == JSON_BEHAVIOR_TRUE ? "true" : "false";
 
