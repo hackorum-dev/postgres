@@ -70,6 +70,7 @@
 #include "replication/walreceiver.h"
 #include "replication/walsender.h"
 #include "storage/ipc.h"
+#include "storage/latch.h"
 #include "storage/proc.h"
 #include "storage/procarray.h"
 #include "storage/procsignal.h"
@@ -171,6 +172,8 @@ WalReceiverMain(const void *startup_data, size_t startup_data_len)
 	char	   *sender_host = NULL;
 	int			sender_port = 0;
 	char	   *appname;
+	WaitEventSet *wait_set;
+	int			wait_sock_pos = -1;
 
 	Assert(startup_data_len == 0);
 
@@ -313,6 +316,22 @@ WalReceiverMain(const void *startup_data, size_t startup_data_len)
 
 	/* Initialize buffers for processing messages */
 	initStringInfo(&reply_message);
+
+	/*
+	 * Create a single, long-lived WaitEventSet for the streaming loop below,
+	 * rather than letting WaitLatchOrSocket() build and tear one down on
+	 * every iteration.  The latch and postmaster-death events are permanent
+	 * members of the set, added just once here; the event for the connection
+	 * to the primary is added and removed on each iteration, because libpq
+	 * (or any other walreceiver implementation) may have closed and reopened
+	 * its socket in the meantime, even reusing the same file descriptor
+	 * number.
+	 */
+	wait_set = CreateWaitEventSet(NULL, 3);
+	AddWaitEventToSet(wait_set, WL_LATCH_SET, PGINVALID_SOCKET, MyLatch, NULL);
+	if (IsUnderPostmaster)
+		AddWaitEventToSet(wait_set, WL_EXIT_ON_PM_DEATH, PGINVALID_SOCKET,
+						  NULL, NULL);
 
 	first_stream = true;
 	for (;;)
@@ -515,6 +534,7 @@ WalReceiverMain(const void *startup_data, size_t startup_data_len)
 				int			rc;
 				TimestampTz nextWakeup;
 				long		nap;
+				WaitEvent	event;
 
 				/*
 				 * Exit walreceiver if we're not in recovery. This should not
@@ -604,24 +624,24 @@ WalReceiverMain(const void *startup_data, size_t startup_data_len)
 				nap = TimestampDifferenceMilliseconds(now, nextWakeup);
 
 				/*
-				 * Ideally we would reuse a WaitEventSet object repeatedly
-				 * here to avoid the overheads of WaitLatchOrSocket on epoll
-				 * systems, but we can't be sure that libpq (or any other
-				 * walreceiver implementation) has the same socket (even if
-				 * the fd is the same number, it may have been closed and
-				 * reopened since the last time).  In future, if there is a
-				 * function for removing sockets from WaitEventSet, then we
-				 * could add and remove just the socket each time, potentially
-				 * avoiding some system calls.
+				 * Register the current connection socket with our long-lived
+				 * WaitEventSet.  We always drop the previous iteration's
+				 * socket event first, even if the file descriptor number is
+				 * unchanged, because it may have been closed and reopened
+				 * (pointing at a different connection) since we last waited.
 				 */
+				if (wait_sock_pos >= 0)
+				{
+					RemoveWaitEvent(wait_set, wait_sock_pos);
+					wait_sock_pos = -1;
+				}
 				Assert(wait_fd != PGINVALID_SOCKET);
-				rc = WaitLatchOrSocket(MyLatch,
-									   WL_EXIT_ON_PM_DEATH | WL_SOCKET_READABLE |
-									   WL_TIMEOUT | WL_LATCH_SET,
-									   wait_fd,
-									   nap,
-									   WAIT_EVENT_WAL_RECEIVER_MAIN);
-				if (rc & WL_LATCH_SET)
+				wait_sock_pos = AddWaitEventToSet(wait_set, WL_SOCKET_READABLE,
+												  wait_fd, NULL, NULL);
+
+				rc = WaitEventSetWait(wait_set, nap, &event, 1,
+									  WAIT_EVENT_WAL_RECEIVER_MAIN);
+				if (rc > 0 && (event.events & WL_LATCH_SET))
 				{
 					ResetLatch(MyLatch);
 					CHECK_FOR_INTERRUPTS();
@@ -639,7 +659,9 @@ WalReceiverMain(const void *startup_data, size_t startup_data_len)
 						XLogWalRcvSendReply(false, false, true);
 					}
 				}
-				if (rc & WL_TIMEOUT)
+
+				/* The wait timed out -- no event was ready. */
+				if (rc == 0)
 				{
 					/*
 					 * We didn't receive anything new. If we haven't heard

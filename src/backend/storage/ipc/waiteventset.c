@@ -730,6 +730,105 @@ ModifyWaitEvent(WaitEventSet *set, int pos, uint32 events, Latch *latch)
 #endif
 }
 
+/*
+ * Remove an event, previously added with AddWaitEventToSet(), from the set.
+ *
+ * 'pos' is the id returned by AddWaitEventToSet. Only the event that was added
+ * most recently may be removed; to remove several events, remove them in
+ * reverse order of addition.
+ *
+ * Restricting removals to the end of the array keeps it dense without moving
+ * any other event, so the 'pos' values of the remaining events stay valid
+ * after a removal. The caller must pass it explicitly (rather than having the
+ * function implicitly remove the last event), so that we can detect the case
+ * where it is trying to remove an event that is not the most recently added
+ * one; otherwise we would silently remove the wrong event. Passing 'pos' also
+ * keeps this function symmetric with ModifyWaitEvent(), which likewise
+ * identifies the target event by its id.
+ *
+ * NB: We deliberately avoid the more general "tombstone" approach (marking a
+ * slot dead and skipping it later). 'nevents' doubles as both the number of
+ * live events and the bound for scanning the array, so leaving holes behind
+ * would force every consumer to skip dead entries: WaitEventSetWait(),
+ * FreeWaitEventSet(), and notably the poll and win32 implementations, which
+ * maintain their own parallel arrays and cannot take a sparse handle list.
+ * The consistency checks in AddWaitEventToSet()/ModifyWaitEvent() would need to
+ * change too.  Keeping removals at the end confines the change to this
+ * function, at the cost of a slightly narrower API.
+ */
+void
+RemoveWaitEvent(WaitEventSet *set, int pos)
+{
+	WaitEvent  *event;
+
+	Assert(pos >= 0 && pos < set->nevents);
+
+	if (pos != set->nevents - 1)
+		elog(ERROR, "can only remove the most recently added event");
+
+	event = &set->events[pos];
+
+	/* The latch and postmaster death events are not removable. */
+	if (event->events & WL_LATCH_SET || event->events & WL_POSTMASTER_DEATH)
+		elog(ERROR, "cannot remove latch or postmaster death event");
+
+	/*
+	 * Unregister the event from the underlying kernel object (if any).
+	 */
+#if defined(WAIT_USE_EPOLL)
+	{
+		struct epoll_event epoll_ev;
+
+		epoll_ev.data.ptr = event;
+		epoll_ev.events = 0;
+
+		if (epoll_ctl(set->epoll_fd, EPOLL_CTL_DEL, event->fd, &epoll_ev) < 0)
+		{
+			/*
+			 * The caller may already have closed the file descriptor, in
+			 * which case the kernel would have removed it from the epoll
+			 * object automatically.  Tolerate that.
+			 */
+			if (errno != ENOENT && errno != EBADF)
+				ereport(ERROR,
+						(errcode_for_socket_access(),
+						 errmsg("%s() failed: %m", "epoll_ctl")));
+		}
+	}
+#elif defined(WAIT_USE_KQUEUE)
+	{
+		struct kevent k_ev[2];
+		int			count = 0;
+
+		if (event->events & (WL_SOCKET_READABLE | WL_SOCKET_CLOSED))
+			WaitEventAdjustKqueueAdd(&k_ev[count++], EVFILT_READ, EV_DELETE,
+									 event);
+		if (event->events & WL_SOCKET_WRITEABLE)
+			WaitEventAdjustKqueueAdd(&k_ev[count++], EVFILT_WRITE, EV_DELETE,
+									 event);
+
+		if (count > 0 &&
+			kevent(set->kqueue_fd, &k_ev[0], count, NULL, 0, NULL) < 0 &&
+			errno != ENOENT && errno != EBADF)
+			ereport(ERROR,
+					(errcode_for_socket_access(),
+					 errmsg("%s() failed: %m", "kevent")));
+	}
+#elif defined(WAIT_USE_WIN32)
+
+	/*
+	 * Disassociate the socket from the event object we created for it, and
+	 * destroy that object.
+	 */
+	WSAEventSelect(event->fd, NULL, 0);
+	WSACloseEvent(set->handles[pos + 1]);
+	set->handles[pos + 1] = WSA_INVALID_EVENT;
+#endif
+	/* (WAIT_USE_POLL needs no kernel-side unregistration.) */
+
+	set->nevents--;
+}
+
 #if defined(WAIT_USE_EPOLL)
 /*
  * action can be one of EPOLL_CTL_ADD | EPOLL_CTL_MOD | EPOLL_CTL_DEL
