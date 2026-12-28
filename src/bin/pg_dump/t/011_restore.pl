@@ -67,10 +67,70 @@ CREATE VIEW key_dependent_view AS
 -- ALTER would be silly in a non-test database.
 ALTER EXTENSION plpgsql DROP LANGUAGE plpgsql;
 REVOKE USAGE ON LANGUAGE plpgsql FROM public;
+
+-- GRANTs must be dumped after the grant options that they depend on, even if
+-- the ACL lists them the other way around.
+CREATE ROLE alice;
+CREATE ROLE bob;
+CREATE ROLE charlie;
+CREATE ROLE david;
+
+-- charlie's grant to david is listed before bob's grant to charlie
+CREATE TABLE acl_order (i int);
+GRANT SELECT ON acl_order TO alice, bob WITH GRANT OPTION;
+SET ROLE alice;
+GRANT SELECT ON acl_order TO charlie WITH GRANT OPTION;
+SET ROLE charlie;
+GRANT SELECT ON acl_order TO david;
+SET ROLE bob;
+GRANT SELECT ON acl_order TO charlie WITH GRANT OPTION;
+SET ROLE alice;
+REVOKE SELECT ON acl_order FROM charlie CASCADE;
+RESET ROLE;
+
+-- alice's grants to bob and bob's grants to alice depend on each other, so one
+-- of these two items must be split
+CREATE TABLE acl_split (i int);
+GRANT SELECT ON acl_split TO alice WITH GRANT OPTION;
+GRANT UPDATE ON acl_split TO bob WITH GRANT OPTION;
+SET ROLE alice;
+GRANT SELECT ON acl_split TO bob WITH GRANT OPTION;
+SET ROLE bob;
+GRANT SELECT ON acl_split TO alice;
+GRANT UPDATE ON acl_split TO alice WITH GRANT OPTION;
+SET ROLE alice;
+GRANT UPDATE ON acl_split TO bob;
+RESET ROLE;
+
+-- charlie can give the grant option back to alice only because of david's
+-- grant to bob, which is listed later
+CREATE TABLE acl_circle (i int);
+GRANT SELECT ON acl_circle TO alice, david WITH GRANT OPTION;
+SET ROLE alice;
+GRANT SELECT ON acl_circle TO bob WITH GRANT OPTION;
+SET ROLE bob;
+GRANT SELECT ON acl_circle TO charlie WITH GRANT OPTION;
+SET ROLE charlie;
+GRANT SELECT ON acl_circle TO alice;
+SET ROLE david;
+GRANT SELECT ON acl_circle TO bob WITH GRANT OPTION;
+SET ROLE charlie;
+GRANT SELECT ON acl_circle TO alice WITH GRANT OPTION;
+
+-- a column's ACL doesn't show where alice got the grant option
+SET ROLE alice;
+GRANT SELECT (i) ON acl_circle TO david;
+RESET ROLE;
 EOSQL
 # restore runs an identity sequence setval that prints a "3"
 my $want_psql_stdout = qr/\n+3/;
 $node->safe_psql('regression_utf8', $setup);
+# all privileges must survive the round trips below
+my $acl_query = q{
+	SELECT table_name, grantor, grantee, privilege_type, is_grantable
+	FROM information_schema.column_privileges
+	WHERE table_name ~ '^acl_' ORDER BY 1, 2, 3, 4, 5};
+my $want_acls = $node->safe_psql('regression_utf8', $acl_query);
 my @fmt_cases = (
 	{ fmt => 'custom' },
 	{ fmt => 'directory' },
@@ -157,6 +217,10 @@ foreach my $case (@fmt_cases)
 	);
 	is($stderr, '',
 		"comparison dump after restore$space_rextra from $fmt$space_dextra: no stderr"
+	);
+	is( $node->safe_psql('regression_utf8', $acl_query),
+		$want_acls,
+		"privileges after restore$space_rextra from $fmt$space_dextra: unchanged"
 	);
 
 	# restore via plain format

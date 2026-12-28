@@ -19,14 +19,36 @@
 #include "common/file_perm.h"
 #include "common/logging.h"
 #include "dumputils.h"
+#include "fe_utils/simple_list.h"
 #include "fe_utils/string_utils.h"
 
 static const char restrict_chars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+/*
+ * An ACL item to be granted, split into its parts by orderGrantItems()
+ */
+struct GrantItem
+{
+	char	   *grantee;		/* role names, quoted as in the ACL */
+	char	   *grantor;
+	bool		isowner;		/* is the grantor the owner? */
+	char	   *privs;			/* privilege codes, blank if already placed */
+	bool		goptions[256];	/* grant options placed so far, by code */
+	bool		ignored;		/* see canGrant() */
+};
 
 static bool parseAclItem(const char *item, const char *type,
 						 const char *name, const char *subname, int remoteVersion,
 						 PQExpBuffer grantee, PQExpBuffer grantor,
 						 PQExpBuffer privs, PQExpBuffer privswgo);
+static bool hasGrantOption(const struct GrantItem *items, int nitems,
+						   const char *role, char priv);
+static void ignoreGrantOptionsFrom(struct GrantItem *items, int nitems,
+								   const char *role, char priv);
+static bool canGrant(struct GrantItem *items, int nitems,
+					 const struct GrantItem *item, char priv, bool wgo);
+static void orderGrantItems(char **aclitems, int nitems, const char *owner,
+							SimpleStringList *result);
 static char *dequoteAclUserName(PQExpBuffer output, char *input);
 static void AddAcl(PQExpBuffer aclbuf, const char *keyword,
 				   const char *subname);
@@ -116,6 +138,7 @@ buildACLCommands(const char *name, const char *subname, const char *nspname,
 	int			ngrantitems = 0;
 	int			nrevokeitems = 0;
 	int			i;
+	SimpleStringList ordered;
 	PQExpBuffer grantee,
 				grantor,
 				privs,
@@ -251,16 +274,16 @@ buildACLCommands(const char *name, const char *subname, const char *nspname,
 	/*
 	 * Scan individual ACL items to be granted.
 	 *
-	 * The order in which privileges appear in the ACL string (the order they
-	 * have been GRANT'd in, which the backend maintains) must be preserved to
-	 * ensure that GRANTs WITH GRANT OPTION and subsequent GRANTs based on
-	 * those are dumped in the correct order.  However, some old server
-	 * versions will show grants to PUBLIC before the owner's own grants; for
-	 * consistency's sake, force the owner's grants to be output first.
+	 * GRANTs WITH GRANT OPTION must be dumped before any GRANTs based on
+	 * those, so first put the items into a suitable order.  Also, some old
+	 * server versions will show grants to PUBLIC before the owner's own
+	 * grants; for consistency's sake, force the owner's grants to be output
+	 * first.
 	 */
-	for (i = 0; i < ngrantitems; i++)
+	orderGrantItems(grantitems, ngrantitems, owner, &ordered);
+	for (SimpleStringListCell *cell = ordered.head; cell; cell = cell->next)
 	{
-		if (parseAclItem(grantitems[i], type, name, subname, remoteVersion,
+		if (parseAclItem(cell->val, type, name, subname, remoteVersion,
 						 grantee, grantor, privs, privswgo))
 		{
 			/*
@@ -336,6 +359,7 @@ buildACLCommands(const char *name, const char *subname, const char *nspname,
 	destroyPQExpBuffer(grantor);
 	destroyPQExpBuffer(privs);
 	destroyPQExpBuffer(privswgo);
+	simple_string_list_destroy(&ordered);
 
 	appendPQExpBuffer(sql, "%s%s", firstsql->data, secondsql->data);
 	destroyPQExpBuffer(firstsql);
@@ -575,6 +599,177 @@ do { \
 	pg_free(buf);
 
 	return true;
+}
+
+/*
+ * Check whether a role has been given the grant option for a privilege by the
+ * items placed so far.
+ */
+static bool
+hasGrantOption(const struct GrantItem *items, int nitems, const char *role,
+			   char priv)
+{
+	for (int i = 0; i < nitems; i++)
+	{
+		if (items[i].goptions[(unsigned char) priv] && !items[i].ignored &&
+			strcmp(items[i].grantee, role) == 0)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Ignore the grant options that a role has given out.
+ *
+ * Do the same for each recipient who doesn't have the grant option from
+ * somebody else, like recursive_revoke() in the backend.  The owner can't
+ * lose grant options, so leave the ones given out by the owner alone.
+ */
+static void
+ignoreGrantOptionsFrom(struct GrantItem *items, int nitems, const char *role,
+					   char priv)
+{
+	for (int i = 0; i < nitems; i++)
+	{
+		if (items[i].goptions[(unsigned char) priv] && !items[i].ignored &&
+			!items[i].isowner && strcmp(items[i].grantor, role) == 0)
+		{
+			items[i].ignored = true;
+			if (!hasGrantOption(items, nitems, items[i].grantee, priv))
+				ignoreGrantOptionsFrom(items, nitems, items[i].grantee, priv);
+		}
+	}
+}
+
+/*
+ * Check whether the backend would accept a grant after those placed so far.
+ *
+ * The grantor needs the grant option.  If it's to be passed on, it also must
+ * not come from the grantee.  Like check_circularity() in the backend, find
+ * that out by ignoring what the grantee has given out, and seeing if the
+ * grantor still has the grant option.
+ */
+static bool
+canGrant(struct GrantItem *items, int nitems, const struct GrantItem *item,
+		 char priv, bool wgo)
+{
+	bool		result;
+
+	if (item->isowner)
+		return true;
+
+	if (wgo)
+		ignoreGrantOptionsFrom(items, nitems, item->grantee, priv);
+	result = hasGrantOption(items, nitems, item->grantor, priv);
+
+	for (int i = 0; i < nitems; i++)
+		items[i].ignored = false;
+
+	return result;
+}
+
+/*
+ * Put ACL items into an order in which they can be granted.
+ *
+ * Roles other than the owner can only grant a privilege once they have been
+ * given the grant option for it.  The ACL usually lists the items in such an
+ * order, since the backend adds new ones at the end.  But an item can depend
+ * on a later one if its grantor first got the grant option from somebody who
+ * has since revoked it, or if a privilege was added to an item that already
+ * existed.
+ *
+ * Therefore, make repeated passes over the items, each time taking the
+ * privileges that can be granted by then.  This splits an item if only some
+ * of its privileges can be.
+ *
+ * If we can't place all of them that way, return the items in their original
+ * order.  One reason is a circle of roles that have a grant option only from
+ * each other, which can't be restored by GRANTs in any order.  Another is a
+ * grant option that we don't see here, e.g. because a column's grantor has it
+ * for the whole table.
+ *
+ * Note that this scribbles on the items.
+ */
+static void
+orderGrantItems(char **aclitems, int nitems, const char *owner,
+				SimpleStringList *result)
+{
+	struct GrantItem *items = pg_malloc0_array(struct GrantItem, nitems);
+	SimpleStringList original = {NULL, NULL};
+	SimpleStringList ordered = {NULL, NULL};
+	PQExpBuffer buf = createPQExpBuffer();
+	PQExpBuffer privs = createPQExpBuffer();
+	bool		progress;
+	bool		stuck;
+
+	for (int i = 0; i < nitems; i++)
+	{
+		/* An item has the form "grantee=privileges/grantor". */
+		char	   *eqpos = dequoteAclUserName(buf, aclitems[i]);
+		char	   *slpos = strchr(eqpos, '/');
+
+		simple_string_list_append(&original, aclitems[i]);
+		if (slpos == NULL)
+			continue;			/* leave it to parseAclItem() to complain */
+
+		*eqpos = *slpos = '\0';
+		items[i].grantee = aclitems[i];
+		items[i].privs = eqpos + 1;
+		items[i].grantor = slpos + 1;
+		dequoteAclUserName(buf, items[i].grantor);
+		items[i].isowner = (owner && strcmp(buf->data, owner) == 0);
+	}
+
+	do
+	{
+		progress = stuck = false;
+
+		for (int i = 0; i < nitems; i++)
+		{
+			if (items[i].privs == NULL)
+			{
+				stuck = true;
+				continue;
+			}
+
+			resetPQExpBuffer(privs);
+			for (char *p = items[i].privs; *p; p++)
+			{
+				bool		wgo = (p[1] == '*');
+
+				if (*p == '*' || *p == ' ')
+					continue;
+
+				if (!canGrant(items, nitems, &items[i], *p, wgo))
+				{
+					stuck = true;
+					continue;
+				}
+
+				appendPQExpBufferChar(privs, *p);
+				if (wgo)
+				{
+					appendPQExpBufferChar(privs, '*');
+					items[i].goptions[(unsigned char) *p] = true;
+				}
+				*p = ' ';		/* done with this privilege */
+			}
+
+			if (privs->len > 0)
+			{
+				printfPQExpBuffer(buf, "%s=%s/%s", items[i].grantee,
+								  privs->data, items[i].grantor);
+				simple_string_list_append(&ordered, buf->data);
+				progress = true;
+			}
+		}
+	} while (progress && stuck);
+
+	*result = stuck ? original : ordered;
+	simple_string_list_destroy(stuck ? &ordered : &original);
+	destroyPQExpBuffer(buf);
+	destroyPQExpBuffer(privs);
+	pg_free(items);
 }
 
 /*
