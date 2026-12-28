@@ -5845,11 +5845,13 @@ NUM_processor_from_char(const FormatNode *node, NUMDesc *Num,
 					break;		/* switch() case: */
 
 				case NUM_COMMA:
-					if (!Np->num_in)
-					{
-						if (IS_FILLMODE(Np->Num))
-							continue;
-					}
+					/*
+					 * In fill mode, preserve the old behavior if the group
+					 * separator is also the decimal point.
+					 */
+					if (IS_FILLMODE(Np->Num) && IS_DECIMAL(Np->Num) &&
+						strcmp(Np->decimal, ",") == 0)
+						continue;
 					if (*Np->input_p != ',')
 						continue;
 					break;
@@ -5857,11 +5859,10 @@ NUM_processor_from_char(const FormatNode *node, NUMDesc *Num,
 				case NUM_G:
 					pattern = Np->L_thousands_sep;
 					pattern_len = strlen(pattern);
-					if (!Np->num_in)
-					{
-						if (IS_FILLMODE(Np->Num))
-							continue;
-					}
+					/* As for NUM_COMMA, avoid ambiguous separators. */
+					if (IS_FILLMODE(Np->Num) && IS_DECIMAL(Np->Num) &&
+						strcmp(Np->decimal, pattern) == 0)
+						continue;
 
 					/*
 					 * Because L_thousands_sep typically contains data

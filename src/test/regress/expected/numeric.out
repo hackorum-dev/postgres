@@ -2392,6 +2392,25 @@ SELECT to_number('123456','999G999');
     123456
 (1 row)
 
+-- Group separators must still be read in fill mode.
+SELECT to_number('1,234.5', 'FM9,999.9');
+ to_number 
+-----------
+    1234.5
+(1 row)
+
+SELECT to_number('-1,234,567', 'FM9G999G999');
+ to_number 
+-----------
+  -1234567
+(1 row)
+
+SELECT to_number('1234', 'FM9,999');
+ to_number 
+-----------
+      1234
+(1 row)
+
 SELECT to_number('$1234.56','L9,999.99');
  to_number 
 -----------

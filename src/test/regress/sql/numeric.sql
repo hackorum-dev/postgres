@@ -1096,6 +1096,10 @@ SELECT to_number(' . 0 1-', ' 9 9 . 9 9 S');
 SELECT to_number('34,50','999,99');
 SELECT to_number('123,000','999G');
 SELECT to_number('123456','999G999');
+-- Group separators must still be read in fill mode.
+SELECT to_number('1,234.5', 'FM9,999.9');
+SELECT to_number('-1,234,567', 'FM9G999G999');
+SELECT to_number('1234', 'FM9,999');
 SELECT to_number('$1234.56','L9,999.99');
 SELECT to_number('$1234.56','L99,999.99');
 SELECT to_number('$1,234.56','L99,999.99');

@@ -462,6 +462,13 @@ CREATE COLLATION ctest_det (locale = 'en_US.utf8', deterministic = true);
 CREATE COLLATION ctest_nondet (locale = 'en_US.utf8', deterministic = false);
 
 
+-- Numeric formatting with both locale-aware and literal separators.
+SET lc_numeric = 'de_DE.utf8';
+SELECT to_number('1.234,56', 'FM9G999D99');
+SELECT to_number('1.23', 'FM9G999.99');
+SELECT to_number('1,23', 'FM9,999D99');
+RESET lc_numeric;
+
 -- cleanup
 SET client_min_messages TO warning;
 DROP SCHEMA collate_tests CASCADE;

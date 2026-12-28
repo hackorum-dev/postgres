@@ -1191,6 +1191,27 @@ SELECT * FROM collate_test2 ORDER BY b COLLATE UCS_BASIC;
 CREATE COLLATION ctest_det (locale = 'en_US.utf8', deterministic = true);
 CREATE COLLATION ctest_nondet (locale = 'en_US.utf8', deterministic = false);
 ERROR:  nondeterministic collations not supported with this provider
+-- Numeric formatting with both locale-aware and literal separators.
+SET lc_numeric = 'de_DE.utf8';
+SELECT to_number('1.234,56', 'FM9G999D99');
+ to_number 
+-----------
+   1234.56
+(1 row)
+
+SELECT to_number('1.23', 'FM9G999.99');
+ to_number 
+-----------
+      1.23
+(1 row)
+
+SELECT to_number('1,23', 'FM9,999D99');
+ to_number 
+-----------
+      1.23
+(1 row)
+
+RESET lc_numeric;
 -- cleanup
 SET client_min_messages TO warning;
 DROP SCHEMA collate_tests CASCADE;
