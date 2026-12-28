@@ -4996,25 +4996,37 @@ l3:
 
 				/*
 				 * Make sure it's still an appropriate lock, else start over.
-				 * Also, if it wasn't updated before we released the lock, but
-				 * is updated now, we start over too; the reason is that we
-				 * now need to follow the update chain to lock the new
-				 * versions.
+				 * HEAP_KEYS_UPDATED conflicts with our lock even if the tuple
+				 * is only locked: that is a FOR UPDATE lock, or the temporary
+				 * lock heap_update() takes before it changes the key.  The
+				 * bit can also be left over from an aborted updater in a
+				 * multixact; starting over is harmless then.
+				 *
+				 * Also, if the tuple is updated now, we start over if it
+				 * wasn't updated before we released the lock, or if the
+				 * update is no longer the one we saw, because that updater
+				 * aborted and another transaction has updated the tuple
+				 * since.  Either way, we now need to follow the update chain
+				 * to lock the new versions.
 				 */
-				if (!HeapTupleHeaderIsOnlyLocked(tuple->t_data) &&
-					((tuple->t_data->t_infomask2 & HEAP_KEYS_UPDATED) ||
-					 !updated))
+				if ((tuple->t_data->t_infomask2 & HEAP_KEYS_UPDATED) ||
+					(!HeapTupleHeaderIsOnlyLocked(tuple->t_data) &&
+					 (!updated ||
+					  !TransactionIdEquals(HeapTupleHeaderGetUpdateXid(tuple->t_data),
+										   (infomask & HEAP_XMAX_IS_MULTI) ?
+										   MultiXactIdGetUpdateXid(xwait, infomask) :
+										   xwait))))
 					goto l3;
 
 				/* Things look okay, so we can skip sleeping */
 				require_sleep = false;
 
 				/*
-				 * Note we allow Xmax to change here; other updaters/lockers
-				 * could have modified it before we grabbed the buffer lock.
-				 * However, this is not a problem, because with the recheck we
-				 * just did we ensure that they still don't conflict with the
-				 * lock we want.
+				 * Note we allow Xmax to change here; other lockers could have
+				 * modified it before we grabbed the buffer lock.  However,
+				 * this is not a problem, because with the recheck we just did
+				 * we ensure that they still don't conflict with the lock we
+				 * want.
 				 */
 			}
 		}

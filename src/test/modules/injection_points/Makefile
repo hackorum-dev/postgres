@@ -38,6 +38,7 @@ ISOLATION = basic \
 	    syscache-update-pruned \
 	    $(WAIT_CLEANUP_TST) \
 	    heap_lock_update \
+	    heap_lock_keyshare \
 	    on_conflict_probe_window \
 	    multixact-aborted-updater
 

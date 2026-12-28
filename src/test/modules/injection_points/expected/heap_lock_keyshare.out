@@ -1,0 +1,106 @@
+Parsed test spec with 4 sessions
+
+starting permutation: s1begin s1update s2lock s1abort s3begin s3lock wake settle s3delete s3commit
+step s1begin: BEGIN;
+step s1update: UPDATE t SET val = 'aborted' WHERE id = 1;
+step s2lock: SELECT * FROM t WHERE id = 1 FOR KEY SHARE; <waiting ...>
+step s1abort: ABORT;
+step s3begin: BEGIN;
+step s3lock: SELECT * FROM t WHERE id = 1 FOR UPDATE;
+id|val    
+--+-------
+ 1|initial
+(1 row)
+
+step wake: 
+	SELECT FROM injection_points_detach('heap_lock_updated_tuple');
+	SELECT FROM injection_points_wakeup('heap_lock_updated_tuple');
+
+step settle: 
+	DO $$
+	BEGIN
+		LOOP
+			PERFORM pg_stat_clear_snapshot();
+			EXIT WHEN EXISTS (
+				SELECT FROM pg_stat_activity
+				WHERE application_name = 'isolation/heap_lock_keyshare/s2' AND
+					(state = 'idle' OR wait_event_type = 'Lock'));
+			PERFORM pg_sleep(0.01);
+		END LOOP;
+	END;
+	$$;
+
+step s3delete: DELETE FROM t WHERE id = 1;
+step s3commit: COMMIT;
+step s2lock: <... completed>
+id|val
+--+---
+(0 rows)
+
+
+starting permutation: s1begin s1update s2lock s1abort s4begin s4reindex s3begin s3key wake settle s4commit s3commit
+step s1begin: BEGIN;
+step s1update: UPDATE t SET val = 'aborted' WHERE id = 1;
+step s2lock: SELECT * FROM t WHERE id = 1 FOR KEY SHARE; <waiting ...>
+step s1abort: ABORT;
+step s4begin: BEGIN;
+step s4reindex: 
+	DO $$
+	BEGIN
+		EXECUTE 'REINDEX TABLE ' ||
+			(SELECT reltoastrelid::regclass FROM pg_class WHERE oid = 't'::regclass);
+	END;
+	$$;
+
+step s3begin: BEGIN;
+step s3key: UPDATE t SET id = 2, val = repeat('x', 10000) WHERE id = 1; <waiting ...>
+step wake: 
+	SELECT FROM injection_points_detach('heap_lock_updated_tuple');
+	SELECT FROM injection_points_wakeup('heap_lock_updated_tuple');
+
+step settle: 
+	DO $$
+	BEGIN
+		LOOP
+			PERFORM pg_stat_clear_snapshot();
+			EXIT WHEN EXISTS (
+				SELECT FROM pg_stat_activity
+				WHERE application_name = 'isolation/heap_lock_keyshare/s2' AND
+					(state = 'idle' OR wait_event_type = 'Lock'));
+			PERFORM pg_sleep(0.01);
+		END LOOP;
+	END;
+	$$;
+
+step s4commit: COMMIT;
+step s3key: <... completed>
+step s3commit: COMMIT;
+step s2lock: <... completed>
+id|val
+--+---
+(0 rows)
+
+
+starting permutation: s1begin s1update s2begin s2lock s1abort s3begin s3update wake s2wait s3commit s3delete s2commit
+step s1begin: BEGIN;
+step s1update: UPDATE t SET val = 'aborted' WHERE id = 1;
+step s2begin: BEGIN;
+step s2lock: SELECT * FROM t WHERE id = 1 FOR KEY SHARE; <waiting ...>
+step s1abort: ABORT;
+step s3begin: BEGIN;
+step s3update: UPDATE t SET val = 'updated' WHERE id = 1;
+step wake: 
+	SELECT FROM injection_points_detach('heap_lock_updated_tuple');
+	SELECT FROM injection_points_wakeup('heap_lock_updated_tuple');
+
+step s2lock: <... completed>
+id|val    
+--+-------
+ 1|initial
+(1 row)
+
+step s2wait: SELECT;
+step s3commit: COMMIT;
+step s3delete: DELETE FROM t WHERE id = 1; <waiting ...>
+step s2commit: COMMIT;
+step s3delete: <... completed>
