@@ -813,6 +813,38 @@ UPDATE gtest26 SET a = 1 WHERE a = 0;
 DROP TRIGGER gtest11 ON gtest26;
 TRUNCATE gtest26;
 
+-- An UPDATE of a column that "b" doesn't depend on must not fire the triggers,
+-- also if there is a BEFORE ROW trigger.  "b" is still computed from the row
+-- that the BEFORE trigger returns.
+CREATE TABLE gtest26a (
+  a int,
+  b int GENERATED ALWAYS AS (a * 2) VIRTUAL,
+  c int
+);
+INSERT INTO gtest26a (a, c) VALUES (1, 1);
+CREATE FUNCTION gtest_trigger_func5() RETURNS trigger
+  LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.a = NEW.a + 10;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER gtest11a BEFORE UPDATE ON gtest26a
+  FOR EACH ROW
+  EXECUTE PROCEDURE gtest_trigger_func5();
+CREATE TRIGGER gtest11b AFTER UPDATE OF b ON gtest26a
+  FOR EACH ROW
+  EXECUTE PROCEDURE gtest_trigger_func3();
+CREATE TRIGGER gtest11c AFTER UPDATE OF b ON gtest26a
+  FOR EACH STATEMENT
+  EXECUTE PROCEDURE gtest_trigger_func();
+UPDATE gtest26a SET c = 2;  -- fires neither
+UPDATE gtest26a SET a = 2;  -- fires both
+SELECT * FROM gtest26a;
+DROP TABLE gtest26a;
+DROP FUNCTION gtest_trigger_func5;
+
 -- check that modifications of generated columns in triggers do
 -- not get propagated
 CREATE FUNCTION gtest_trigger_func4() RETURNS trigger

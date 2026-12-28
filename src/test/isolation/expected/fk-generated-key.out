@@ -1,0 +1,12 @@
+Parsed test spec with 2 sessions
+
+starting permutation: updnote ins com
+step updnote: UPDATE pk SET note = 'x';
+step ins: INSERT INTO fk VALUES (10);
+step com: COMMIT;
+
+starting permutation: upda ins com
+step upda: UPDATE pk SET a = a;
+step ins: INSERT INTO fk VALUES (10); <waiting ...>
+step com: COMMIT;
+step ins: <... completed>

@@ -454,6 +454,7 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 	ExprState **ri_GeneratedExprs;
 	int			ri_NumGeneratedNeeded;
 	Bitmapset  *updatedCols;
+	bool		compute_all;
 	MemoryContext oldContext;
 
 	/* Nothing to do if no generated columns */
@@ -464,13 +465,16 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 	 * In an UPDATE, we can skip computing any generated columns that do not
 	 * depend on any UPDATE target column.  But if there is a BEFORE ROW
 	 * UPDATE trigger, we cannot skip because the trigger might change more
-	 * columns.
+	 * columns.  Even then, only columns that depend on an UPDATE target
+	 * column go into ri_extraUpdatedCols: that set decides which
+	 * column-specific triggers fire, and changes made by BEFORE triggers
+	 * don't count there.
 	 */
-	if (cmdtype == CMD_UPDATE &&
-		!(rel->trigdesc && rel->trigdesc->trig_update_before_row))
+	if (cmdtype == CMD_UPDATE)
 		updatedCols = ExecGetUpdatedCols(resultRelInfo, estate);
 	else
 		updatedCols = NULL;
+	compute_all = (rel->trigdesc && rel->trigdesc->trig_update_before_row);
 
 	/*
 	 * Make sure these data structures are built in the per-query memory
@@ -488,6 +492,7 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 		if (attgenerated)
 		{
 			Expr	   *expr;
+			bool		depends = true;
 
 			/* Fetch the GENERATED AS expression tree */
 			expr = (Expr *) build_column_default(rel, i + 1);
@@ -505,7 +510,8 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 
 				pull_varattnos((Node *) expr, 1, &attrs_used);
 
-				if (!bms_overlap(updatedCols, attrs_used))
+				depends = bms_overlap(updatedCols, attrs_used);
+				if (!depends && !compute_all)
 					continue;	/* need not update this column */
 			}
 
@@ -517,7 +523,7 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 			}
 
 			/* If UPDATE, mark column in resultRelInfo->ri_extraUpdatedCols */
-			if (cmdtype == CMD_UPDATE)
+			if (cmdtype == CMD_UPDATE && depends)
 				resultRelInfo->ri_extraUpdatedCols =
 					bms_add_member(resultRelInfo->ri_extraUpdatedCols,
 								   i + 1 - FirstLowInvalidHeapAttributeNumber);

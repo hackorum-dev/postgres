@@ -508,7 +508,7 @@ typedef struct ResultRelInfo
 	 */
 	AttrNumber	ri_RowIdAttNo;
 
-	/* For UPDATE, attnums of generated columns to be computed */
+	/* For UPDATE, attnums of generated columns that depend on target columns */
 	Bitmapset  *ri_extraUpdatedCols;
 	/* true if the above has been computed */
 	bool		ri_extraUpdatedCols_valid;
