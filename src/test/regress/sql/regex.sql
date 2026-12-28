@@ -153,3 +153,7 @@ select regexp_match('foo', '(?:.|){99}');
 select 'xyz' ~ 'x(\w)(?=\1)';  -- no backrefs in LACONs
 select 'xyz' ~ 'x(\w)(?=(\1))';
 select 'a' ~ '\x7fffffff';  -- invalid chr code
+select 'a' ~ '\x100000061';  -- too large; must not wrap around to 'a'
+
+-- Number too large for a backref; must not wrap around to \1
+select 'aa' ~ '(a)\4294967297' as f;

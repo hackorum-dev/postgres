@@ -641,3 +641,12 @@ select 'xyz' ~ 'x(\w)(?=(\1))';
 ERROR:  invalid regular expression: invalid backreference number
 select 'a' ~ '\x7fffffff';  -- invalid chr code
 ERROR:  invalid regular expression: invalid escape \ sequence
+select 'a' ~ '\x100000061';  -- too large; must not wrap around to 'a'
+ERROR:  invalid regular expression: invalid escape \ sequence
+-- Number too large for a backref; must not wrap around to \1
+select 'aa' ~ '(a)\4294967297' as f;
+ f 
+---
+ f
+(1 row)
+
