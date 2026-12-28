@@ -1386,10 +1386,11 @@ convert_ANY_sublink_to_join(PlannerInfo *root, SubLink *sublink,
 		return NULL;
 
 	/*
-	 * If the sub-select contains any Vars of the parent query, we treat it as
-	 * LATERAL.  (Vars from higher levels don't matter here.)
+	 * If the sub-select contains any Vars or PlaceHolderVars of the parent
+	 * query, we treat it as LATERAL.  (Vars from higher levels don't matter
+	 * here.)
 	 */
-	sub_ref_outer_relids = pull_varnos_of_level(NULL, (Node *) subselect, 1);
+	sub_ref_outer_relids = pull_varnos_of_level(root, (Node *) subselect, 1);
 	use_lateral = !bms_is_empty(sub_ref_outer_relids);
 
 	/*
