@@ -3399,6 +3399,9 @@ show_hash_info(HashState *hashstate, ExplainState *es)
 {
 	HashInstrumentation hinstrument = {0};
 
+	if (!es->analyze)
+		return;
+
 	/*
 	 * Collect stats from the local process, even when it's a parallel query.
 	 * In a parallel query, the leader process may or may not have run the
