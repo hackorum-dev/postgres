@@ -845,6 +845,13 @@ select x is document as c1,
 from (values(false,null::xml)) v(f,x);
 select pg_get_viewdef('tt261v', true);
 
+-- A subquery's grouping expression can reference an outer grouping column.
+create temp view v_group_outer as
+select o.a, array(select i.b + o.a from (values (1)) i(b) group by i.b + o.a)
+from (values (1)) o(a) group by o.a;
+select pg_get_viewdef('v_group_outer', true);
+drop view v_group_outer;
+
 -- test restriction on non-system view expansion.
 create table tt27v_tbl (a int);
 create view tt27v as select a from tt27v_tbl;

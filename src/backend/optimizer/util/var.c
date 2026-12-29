@@ -1218,7 +1218,7 @@ flatten_group_exprs_mutator(Node *node,
 		newnode = query_tree_mutator((Query *) node,
 									 flatten_group_exprs_mutator,
 									 context,
-									 QTW_IGNORE_GROUPEXPRS);
+									 0);
 		newnode->hasSubLinks |= context->inserted_sublink;
 		context->inserted_sublink = save_inserted_sublink;
 		context->sublevels_up--;
