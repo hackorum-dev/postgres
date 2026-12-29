@@ -233,7 +233,6 @@ static bool coerce_fn_result_column(TargetEntry *src_tle,
 									bool tlist_is_modifiable,
 									List **upper_tlist,
 									bool *upper_tlist_nontrivial);
-static List *get_sql_fn_result_tlist(List *queryTreeList);
 static void sqlfunction_startup(DestReceiver *self, int operation, TupleDesc typeinfo);
 static bool sqlfunction_receive(TupleTableSlot *slot, DestReceiver *self);
 static void sqlfunction_shutdown(DestReceiver *self);
@@ -816,15 +815,15 @@ init_execution_state(SQLFunctionCachePtr fcache)
 		 * statement.  By this point, we should have thrown an error if there
 		 * is not one.
 		 */
-		resulttlist = get_sql_fn_result_tlist(plansource->query_list);
+		Assert(lasttages);
+		resulttlist = lasttages->stmt->planTree->targetlist;
+		Assert(resulttlist != NIL);
 
 		/*
 		 * If the result is composite, *and* we are returning the whole tuple
 		 * result, we need to insert nulls for any dropped columns.  In the
 		 * single-column-result case, there might be dropped columns within
-		 * the composite column value, but it's not our problem here.  There
-		 * should be no resjunk entries in resulttlist, so in the second case
-		 * the JunkFilter is certainly a no-op.
+		 * the composite column value, but it's not our problem here.
 		 */
 		if (fcache->func->rettupdesc && fcache->func->returnsTuple)
 			fcache->junkFilter = ExecInitJunkFilterConversion(resulttlist,
@@ -832,17 +831,6 @@ init_execution_state(SQLFunctionCachePtr fcache)
 															  slot);
 		else
 			fcache->junkFilter = ExecInitJunkFilter(resulttlist, slot);
-
-		/*
-		 * The resulttlist tree belongs to the plancache and might disappear
-		 * underneath us due to plancache invalidation.  While we could
-		 * forestall that by copying it, that'd just be a waste of cycles,
-		 * because the junkfilter doesn't need it anymore.  (It'd only be used
-		 * by ExecFindJunkAttribute(), which we don't use here.)  To ensure
-		 * there's not a dangling pointer laying about, clear the junkFilter's
-		 * pointer.
-		 */
-		fcache->junkFilter->jf_targetList = NIL;
 
 		/* Make sure output rowtype is properly blessed */
 		if (fcache->func->returnsTuple)
@@ -2577,37 +2565,6 @@ coerce_fn_result_column(TargetEntry *src_tle,
 							  src_tle->resname, false);
 	*upper_tlist = lappend(*upper_tlist, new_tle);
 	return true;
-}
-
-/*
- * Extract the targetlist of the last canSetTag query in the given list
- * of parsed-and-rewritten Queries.  Returns NIL if there is none.
- */
-static List *
-get_sql_fn_result_tlist(List *queryTreeList)
-{
-	Query	   *parse = NULL;
-	ListCell   *lc;
-
-	foreach(lc, queryTreeList)
-	{
-		Query	   *q = lfirst_node(Query, lc);
-
-		if (q->canSetTag)
-			parse = q;
-	}
-	if (parse &&
-		parse->commandType == CMD_SELECT)
-		return parse->targetList;
-	else if (parse &&
-			 (parse->commandType == CMD_INSERT ||
-			  parse->commandType == CMD_UPDATE ||
-			  parse->commandType == CMD_DELETE ||
-			  parse->commandType == CMD_MERGE) &&
-			 parse->returningList)
-		return parse->returningList;
-	else
-		return NIL;
 }
 
 
