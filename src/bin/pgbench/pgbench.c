@@ -5146,6 +5146,18 @@ initPopulateTable(PGconn *con, const char *table, int64 base,
 	if (chars != 0 && eol != '\n')
 		fprintf(stderr, "%*c\r", chars, ' ');	/* Clear the current line */
 
+	/*
+	 * Tell the server to abort the COPY if we were cancelled.  The cancel
+	 * request might fail or arrive too late to do that, in which case we'd
+	 * commit a partially filled table.
+	 */
+	if (CancelRequested)
+	{
+		PQputCopyEnd(con, "canceled by user");
+		res = PQgetResult(con);
+		pg_fatal("could not fill table \"%s\": %s", table, PQerrorMessage(con));
+	}
+
 	if (PQputline(con, "\\.\n"))
 		pg_fatal("very last PQputline failed");
 	if (PQendcopy(con))
