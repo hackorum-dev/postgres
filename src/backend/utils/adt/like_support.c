@@ -1026,7 +1026,9 @@ like_fixed_prefix(Const *patt_const, Const **prefix_const)
 		{
 			pos++;
 			if (pos >= pattlen)
-				break;
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_ESCAPE_SEQUENCE),
+						 errmsg("LIKE pattern must not end with escape character")));
 		}
 
 		match[match_pos++] = patt[pos];
@@ -1109,7 +1111,9 @@ like_fixed_prefix_ci(Const *patt_const, Oid collation, Const **prefix_const)
 		{
 			wpos++;
 			if (wpos >= wpattlen)
-				break;
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_ESCAPE_SEQUENCE),
+						 errmsg("LIKE pattern must not end with escape character")));
 		}
 
 		/*

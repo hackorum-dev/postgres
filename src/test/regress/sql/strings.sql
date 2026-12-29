@@ -500,6 +500,13 @@ SELECT 'be_r' NOT LIKE 'b_e__r' ESCAPE '_' AS "false";
 SELECT 'be_r' LIKE '__e__r' ESCAPE '_' AS "false";
 SELECT 'be_r' NOT LIKE '__e__r' ESCAPE '_' AS "true";
 
+-- A dangling escape must be rejected by prefix analysis, not just execution (bug #20102).
+CREATE TEMP TABLE like_esc_tab (f1 text COLLATE "C");
+SELECT * FROM like_esc_tab WHERE f1 LIKE 'a\'; -- error
+-- A trailing escaped escape (a literal backslash) is still accepted.
+SELECT * FROM like_esc_tab WHERE f1 LIKE 'a\\'; -- ok, empty
+DROP TABLE like_esc_tab;
+
 
 --
 -- test ILIKE (case-insensitive LIKE)
