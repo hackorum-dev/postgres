@@ -369,12 +369,19 @@ overAbove4D(RectBox *rect_box, RangeBox *query)
 	return overHigher2D(&rect_box->range_box_y, &query->right);
 }
 
-/* Lower bound for the distance between point and rect_box */
+/*
+ * Lower bound for the distance between point and rect_box
+ *
+ * As in point_box_distance(), a NaN in the point leaves only 0 as a bound.
+ */
 static double
 pointToRectBoxDistance(Point *point, RectBox *rect_box)
 {
 	double		dx;
 	double		dy;
+
+	if (isnan(point->x) || isnan(point->y))
+		return 0.0;
 
 	if (point->x < rect_box->range_box_x.left.low)
 		dx = rect_box->range_box_x.left.low - point->x;
@@ -845,6 +852,28 @@ spg_box_quad_leaf_consistent(PG_FUNCTION_ARGS)
 
 		/* Recheck is necessary when computing distance to polygon */
 		out->recheckDistances = distfnoid == F_DIST_POLYP;
+
+		/*
+		 * Without a recheck the leaf key is the indexed box, so its distance
+		 * must be exact.  With a NaN in the box or the point, the distance
+		 * above is 0, which is only a lower bound, so ask the operator.
+		 */
+		if (!out->recheckDistances)
+		{
+			BOX		   *leafbox = DatumGetBoxP(leaf);
+
+			for (i = 0; i < in->norderbys; i++)
+			{
+				Point	   *pt = DatumGetPointP(in->orderbys[i].sk_argument);
+
+				if (isnan(pt->x) || isnan(pt->y) ||
+					isnan(leafbox->low.x) || isnan(leafbox->low.y) ||
+					isnan(leafbox->high.x) || isnan(leafbox->high.y))
+					out->distances[i] =
+						DatumGetFloat8(DirectFunctionCall2(dist_bp, leaf,
+														   PointPGetDatum(pt)));
+			}
+		}
 	}
 
 	PG_RETURN_BOOL(flag);

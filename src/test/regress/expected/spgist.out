@@ -141,3 +141,75 @@ select count(*) from spgist_quad_round_tbl
 
 drop table spgist_quad_round_tbl;
 reset enable_seqscan;
+-- KNN with a NaN in a key or in the query point
+create table spgist_nan_knn_tbl (b box, p polygon);
+insert into spgist_nan_knn_tbl
+  select b, polygon(b)
+  from (select box(point(i, j), point(i + 1, j + 1)) as b
+        from generate_series(0, 29) i, generate_series(0, 29) j) s;
+insert into spgist_nan_knn_tbl values ('(1,NaN),(0,0)', null);
+create index spgist_nan_knn_tbl_b on spgist_nan_knn_tbl using spgist (b);
+create index spgist_nan_knn_tbl_p on spgist_nan_knn_tbl using spgist (p);
+create table spgist_nan_poly_tbl (p polygon);
+insert into spgist_nan_poly_tbl values ('((NaN,NaN))');
+create index spgist_nan_poly_tbl_p on spgist_nan_poly_tbl using spgist (p);
+set enable_seqscan = off;
+set enable_bitmapscan = off;
+-- a box with a NaN is a leaf key, so its distance comes from the operator
+select b <-> point '(0.5,0.5)' from spgist_nan_knn_tbl
+  order by b <-> point '(0.5,0.5)' limit 5;
+      ?column?      
+--------------------
+                  0
+                0.5
+                0.5
+                0.5
+ 0.7071067811865476
+(5 rows)
+
+-- a NaN query point gives no bound for the polygons, neither in the leaves nor
+-- above them, so all with d1 = 0 have to be found before the first is returned
+select p <-> point '(5,NaN)' as d1, p <-> point '(25,25)' as d2
+  from spgist_nan_knn_tbl
+  order by p <-> point '(5,NaN)', p <-> point '(25,25)' limit 3;
+ d1 | d2 
+----+----
+  0 |  0
+  0 |  0
+  0 |  0
+(3 rows)
+
+-- the bounding box of this polygon is all NaN, which is no lower bound
+select q, (select p <-> q from spgist_nan_poly_tbl order by p <-> q)
+  from (values (point '(10,10)'), ('(0.5,0.5)'), ('(1e308,1e308)'),
+               ('(Infinity,0)'), ('(-Infinity,-Infinity)'),
+               ('(Infinity,Infinity)')) v(q);
+           q           | ?column? 
+-----------------------+----------
+ (10,10)               |        0
+ (0.5,0.5)             |        0
+ (1e+308,1e+308)       |        0
+ (Infinity,0)          |        0
+ (-Infinity,-Infinity) |        0
+ (Infinity,Infinity)   |        0
+(6 rows)
+
+-- a box leaf needs the exact distance to a NaN query point: NaN sorts last
+create table spgist_nan_point_tbl (b box);
+insert into spgist_nan_point_tbl
+  values ('(Infinity,1),(Infinity,0)'), ('(1,1),(0,0)'), ('(2,2),(0,0)');
+create index spgist_nan_point_tbl_b on spgist_nan_point_tbl using spgist (b);
+select b, b <-> point '(Infinity,NaN)' as d from spgist_nan_point_tbl
+  order by b <-> point '(Infinity,NaN)';
+             b             |    d     
+---------------------------+----------
+ (1,1),(0,0)               | Infinity
+ (2,2),(0,0)               | Infinity
+ (Infinity,1),(Infinity,0) |      NaN
+(3 rows)
+
+reset enable_seqscan;
+reset enable_bitmapscan;
+drop table spgist_nan_knn_tbl;
+drop table spgist_nan_poly_tbl;
+drop table spgist_nan_point_tbl;
