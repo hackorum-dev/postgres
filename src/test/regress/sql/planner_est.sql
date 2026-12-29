@@ -150,6 +150,16 @@ SELECT explain_mask_costs($$
 SELECT * FROM tenk1 WHERE unique1 <> ALL (ARRAY[1, 2, 98, (SELECT 99), NULL]);$$,
 false, true, false, true);
 
+-- Nulls must be subtracted only once, not for each array element: 1000 rows,
+-- 900 of them null, and 50 of the others match.
+CREATE TEMP TABLE mostly_null AS
+  SELECT CASE WHEN i % 10 = 0 THEN i / 10 % 10 END AS a
+  FROM generate_series(1, 1000) i;
+ANALYZE mostly_null;
+SELECT explain_mask_costs($$
+SELECT * FROM mostly_null WHERE a <> ALL (ARRAY[1, 2, 3, 4, 5]);$$,
+false, true, false, true);
+
 -- Verify that scalarineqsel() works on "char" columns
 CREATE TEMP TABLE char_table_1 AS
   SELECT i::"char" AS c FROM generate_series(64,96) i;

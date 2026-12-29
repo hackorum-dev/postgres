@@ -1918,6 +1918,7 @@ scalararraysel(PlannerInfo *root,
 	FmgrInfo	oprselproc;
 	Selectivity s1;
 	Selectivity s1disjoint;
+	double		notnullfrac = 1.0;
 
 	/* First, deconstruct the expression */
 	Assert(list_length(clause->args) == 2);
@@ -1990,6 +1991,29 @@ scalararraysel(PlannerInfo *root,
 		isEquality = true;
 	else if (oprsel == F_NEQSEL || oprsel == F_NEQJOINSEL)
 		isInequality = true;
+
+	/*
+	 * If the operator is strict, a null leftop can't satisfy an ALL clause,
+	 * so the selectivity we get for each array element excludes the nulls
+	 * already.  Combining these as they are would count the nulls once per
+	 * element.  Instead, combine the probabilities for a non-null leftop, and
+	 * apply the fraction of non-null values once at the end.
+	 */
+	if (!useOr && !is_join_clause && op_strict(operator))
+	{
+		VariableStatData vardata;
+
+		examine_variable(root, leftop, varRelid, &vardata);
+		if (HeapTupleIsValid(vardata.statsTuple))
+		{
+			Form_pg_statistic stats;
+
+			stats = (Form_pg_statistic) GETSTRUCT(vardata.statsTuple);
+			if (stats->stanullfrac < 1.0)
+				notnullfrac = 1.0 - stats->stanullfrac;
+		}
+		ReleaseVariableStats(vardata);
+	}
 
 	/*
 	 * We consider three cases:
@@ -2088,6 +2112,7 @@ scalararraysel(PlannerInfo *root,
 			}
 			else
 			{
+				s2 = Min(s2 / notnullfrac, 1.0);
 				s1 = s1 * s2;
 				if (isInequality)
 					s1disjoint += s2 - 1.0;
@@ -2163,6 +2188,7 @@ scalararraysel(PlannerInfo *root,
 			}
 			else
 			{
+				s2 = Min(s2 / notnullfrac, 1.0);
 				s1 = s1 * s2;
 				if (isInequality)
 					s1disjoint += s2 - 1.0;
@@ -2206,6 +2232,8 @@ scalararraysel(PlannerInfo *root,
 												  ObjectIdGetDatum(operator),
 												  PointerGetDatum(args),
 												  Int32GetDatum(varRelid)));
+		if (!useOr)
+			s2 = Min(s2 / notnullfrac, 1.0);
 		s1 = useOr ? 0.0 : 1.0;
 
 		/*
@@ -2221,6 +2249,9 @@ scalararraysel(PlannerInfo *root,
 				s1 = s1 * s2;
 		}
 	}
+
+	/* account for null leftop values, see above */
+	s1 *= notnullfrac;
 
 	/* result should be in range, but make sure... */
 	CLAMP_PROBABILITY(s1);
