@@ -407,7 +407,7 @@ WalReceiverMain(const void *startup_data, size_t startup_data_len)
 						(errcode(ERRCODE_CONNECTION_FAILURE),
 						 errmsg("terminating walreceiver due to timeout while waiting for upstream to catch up")));
 
-			CHECK_FOR_INTERRUPTS();
+			ProcessWalRcvInterrupts();
 			continue;
 		}
 		else
