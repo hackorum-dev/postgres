@@ -113,6 +113,11 @@ extern SortItem *build_sorted_items(StatsBuildData *data, int *nitems,
 									MultiSortSupport mss,
 									int numattrs, AttrNumber *attnums);
 
+extern int **build_value_ranks(StatsBuildData *data, bool skip_toowide,
+							   int *nranks);
+extern int	refine_groups(int numrows, const int *groups, int ngroups,
+						  const int *ranks, int nranks, int *newgroups);
+
 extern bool examine_opclause_args(List *args, Node **exprp,
 								  Const **cstp, bool *expronleftp);
 

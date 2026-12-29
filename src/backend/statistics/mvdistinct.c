@@ -27,14 +27,19 @@
 
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_statistic_ext_data.h"
+#include "miscadmin.h"
+#include "port/pg_bitutils.h"
 #include "statistics/extended_stats_internal.h"
 #include "utils/memutils.h"
 #include "utils/syscache.h"
-#include "utils/typcache.h"
 #include "varatt.h"
 
-static double ndistinct_for_combination(double totalrows, StatsBuildData *data,
-										int k, int *combination);
+static double ndistinct_for_groups(double totalrows, int numrows,
+								   const int *groups, int ngroups);
+static void compute_ndistinct(double totalrows, StatsBuildData *data,
+							  int **ranks, const int *nranks, uint32 columns,
+							  const int *groups, int ngroups,
+							  double *ndistinct);
 static double estimate_ndistinct(double totalrows, int numrows, int d, int f1);
 static int	n_choose_k(int n, int k);
 static int	num_combinations(int n);
@@ -90,7 +95,11 @@ statext_ndistinct_build(double totalrows, StatsBuildData *data)
 	uint32		itemcnt;
 	int			numattrs = data->nattnums;
 	int			numcombs = num_combinations(numattrs);
+	double	   *ndistinct;
+	int		  **ranks;
+	int			nranks[STATS_MAX_DIMENSIONS];
 	MemoryContext cxt;
+	MemoryContext oldcxt;
 
 	result = palloc(offsetof(MVNDistinct, items) +
 					numcombs * sizeof(MVNDistinctItem));
@@ -98,9 +107,22 @@ statext_ndistinct_build(double totalrows, StatsBuildData *data)
 	result->type = STATS_NDISTINCT_TYPE_BASIC;
 	result->nitems = numcombs;
 
+	/* estimates for all combinations, see compute_ndistinct */
+	ndistinct = palloc0_array(double, 1 << numattrs);
+
+	/* tracks memory allocated while computing the estimates */
 	cxt = AllocSetContextCreate(CurrentMemoryContext,
-								"ndistinct_for_combination cxt",
+								"compute_ndistinct cxt",
 								ALLOCSET_DEFAULT_SIZES);
+	oldcxt = MemoryContextSwitchTo(cxt);
+
+	ranks = build_value_ranks(data, false, nranks);
+	for (int i = 0; i < numattrs; i++)
+		compute_ndistinct(totalrows, data, ranks, nranks, 1U << i, ranks[i],
+						  nranks[i], ndistinct);
+
+	MemoryContextSwitchTo(oldcxt);
+	MemoryContextDelete(cxt);
 
 	itemcnt = 0;
 	for (k = 2; k <= numattrs; k++)
@@ -115,7 +137,7 @@ statext_ndistinct_build(double totalrows, StatsBuildData *data)
 		{
 			MVNDistinctItem *item = &result->items[itemcnt];
 			int			j;
-			MemoryContext oldcxt;
+			uint32		columns = 0;
 
 			item->attributes = palloc_array(AttrNumber, k);
 			item->nattributes = k;
@@ -126,14 +148,11 @@ statext_ndistinct_build(double totalrows, StatsBuildData *data)
 				item->attributes[j] = data->attnums[combination[j]];
 
 				Assert(AttributeNumberIsValid(item->attributes[j]));
+
+				columns |= 1U << combination[j];
 			}
 
-			/* release memory used by ndistinct calculation */
-			oldcxt = MemoryContextSwitchTo(cxt);
-			item->ndistinct =
-				ndistinct_for_combination(totalrows, data, k, combination);
-			MemoryContextSwitchTo(oldcxt);
-			MemoryContextReset(cxt);
+			item->ndistinct = ndistinct[columns];
 
 			itemcnt++;
 			Assert(itemcnt <= result->nitems);
@@ -142,7 +161,7 @@ statext_ndistinct_build(double totalrows, StatsBuildData *data)
 		generator_free(generator);
 	}
 
-	MemoryContextDelete(cxt);
+	pfree(ndistinct);
 
 	/* must consume exactly the whole output array */
 	Assert(itemcnt == result->nitems);
@@ -412,109 +431,76 @@ statext_ndistinct_validate(const MVNDistinct *ndistinct,
 }
 
 /*
- * ndistinct_for_combination
+ * ndistinct_for_groups
  *		Estimates number of distinct values in a combination of columns.
  *
- * This uses the same ndistinct estimator as compute_scalar_stats() in
- * ANALYZE, i.e.,
+ * groups[] assigns the sample rows to groups with equal values in all these
+ * columns.  This uses the same ndistinct estimator as compute_scalar_stats()
+ * in ANALYZE, i.e.,
  *		n*d / (n - f1 + f1*n/N)
  *
  * except that instead of values in a single column we are dealing with
  * combination of multiple columns.
  */
 static double
-ndistinct_for_combination(double totalrows, StatsBuildData *data,
-						  int k, int *combination)
+ndistinct_for_groups(double totalrows, int numrows,
+					 const int *groups, int ngroups)
 {
-	int			i,
-				j;
-	int			f1,
-				cnt,
-				d;
-	bool	   *isnull;
-	Datum	   *values;
-	SortItem   *items;
-	MultiSortSupport mss;
-	int			numrows = data->numrows;
+	int			f1 = 0;
+	int		   *group_size = palloc0_array(int, ngroups);
 
-	mss = multi_sort_init(k);
+	for (int row = 0; row < numrows; row++)
+		group_size[groups[row]]++;
 
-	/*
-	 * In order to determine the number of distinct elements, create separate
-	 * values[]/isnull[] arrays with all the data we have, then sort them
-	 * using the specified column combination as dimensions.  We could try to
-	 * sort in place, but it'd probably be more complex and bug-prone.
-	 */
-	items = palloc_array(SortItem, numrows);
-	values = palloc0_array(Datum, numrows * k);
-	isnull = palloc0_array(bool, numrows * k);
-
-	for (i = 0; i < numrows; i++)
+	/* count the groups with just a single row */
+	for (int group = 0; group < ngroups; group++)
 	{
-		items[i].values = &values[i * k];
-		items[i].isnull = &isnull[i * k];
+		if (group_size[group] == 1)
+			f1++;
 	}
 
-	/*
-	 * For each dimension, set up sort-support and fill in the values from the
-	 * sample data.
-	 *
-	 * We use the column data types' default sort operators and collations;
-	 * perhaps at some point it'd be worth using column-specific collations?
-	 */
-	for (i = 0; i < k; i++)
+	pfree(group_size);
+
+	return estimate_ndistinct(totalrows, numrows, ngroups, f1);
+}
+
+/*
+ * compute the ndistinct estimates of all combinations that add at least one
+ * column after the last one of the given combination
+ *
+ * columns is a bitmask of the columns in the combination, and groups[] assigns
+ * the rows to groups with equal values in these columns.  The estimates are
+ * stored in ndistinct[], indexed by the bitmask.
+ */
+static void
+compute_ndistinct(double totalrows, StatsBuildData *data, int **ranks,
+				  const int *nranks, uint32 columns, const int *groups, int ngroups,
+				  double *ndistinct)
+{
+	int			last = pg_leftmost_one_pos32(columns);
+	int		   *newgroups;
+
+	if (last == data->nattnums - 1)
+		return;
+
+	newgroups = palloc_array(int, data->numrows);
+
+	for (int i = last + 1; i < data->nattnums; i++)
 	{
-		Oid			typid;
-		TypeCacheEntry *type;
-		Oid			collid = InvalidOid;
-		VacAttrStats *colstat = data->stats[combination[i]];
+		uint32		newcolumns = columns | (1U << i);
+		int			nnewgroups;
 
-		typid = colstat->attrtypid;
-		collid = colstat->attrcollid;
+		CHECK_FOR_INTERRUPTS();
 
-		type = lookup_type_cache(typid, TYPECACHE_LT_OPR);
-		if (type->lt_opr == InvalidOid) /* shouldn't happen */
-			elog(ERROR, "cache lookup failed for ordering operator for type %u",
-				 typid);
-
-		/* prepare the sort function for this dimension */
-		multi_sort_add_dimension(mss, i, type->lt_opr, collid);
-
-		/* accumulate all the data for this dimension into the arrays */
-		for (j = 0; j < numrows; j++)
-		{
-			items[j].values[i] = data->values[combination[i]][j];
-			items[j].isnull[i] = data->nulls[combination[i]][j];
-		}
+		nnewgroups = refine_groups(data->numrows, groups, ngroups, ranks[i],
+								   nranks[i], newgroups);
+		ndistinct[newcolumns] = ndistinct_for_groups(totalrows, data->numrows,
+													 newgroups, nnewgroups);
+		compute_ndistinct(totalrows, data, ranks, nranks, newcolumns,
+						  newgroups, nnewgroups, ndistinct);
 	}
 
-	/* We can sort the array now ... */
-	qsort_interruptible(items, numrows, sizeof(SortItem),
-						multi_sort_compare, mss);
-
-	/* ... and count the number of distinct combinations */
-
-	f1 = 0;
-	cnt = 1;
-	d = 1;
-	for (i = 1; i < numrows; i++)
-	{
-		if (multi_sort_compare(&items[i], &items[i - 1], mss) != 0)
-		{
-			if (cnt == 1)
-				f1 += 1;
-
-			d++;
-			cnt = 0;
-		}
-
-		cnt += 1;
-	}
-
-	if (cnt == 1)
-		f1 += 1;
-
-	return estimate_ndistinct(totalrows, numrows, d, f1);
+	pfree(newgroups);
 }
 
 /* The Duj1 estimator (already used in analyze.c). */

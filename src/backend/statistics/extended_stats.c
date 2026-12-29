@@ -25,6 +25,7 @@
 #include "catalog/pg_statistic_ext_data.h"
 #include "commands/defrem.h"
 #include "commands/progress.h"
+#include "common/hashfn.h"
 #include "executor/executor.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
@@ -46,6 +47,7 @@
 #include "utils/rel.h"
 #include "utils/selfuncs.h"
 #include "utils/syscache.h"
+#include "utils/typcache.h"
 
 /*
  * To avoid consuming too much memory during analysis and/or too much space
@@ -1038,6 +1040,210 @@ build_attnums_array(Bitmapset *attrs, int nexprs, int *numattrs)
 	}
 
 	return attnums;
+}
+
+/*
+ * Hash table assigning group numbers to (group, rank) pairs, see
+ * refine_groups().
+ */
+typedef struct GroupHashEntry
+{
+	uint64		key;
+	int			group;
+	char		status;
+} GroupHashEntry;
+
+#define SH_PREFIX grouphash
+#define SH_ELEMENT_TYPE GroupHashEntry
+#define SH_KEY_TYPE uint64
+#define SH_KEY key
+#define SH_HASH_KEY(tb, key) ((uint32) murmurhash64(key))
+#define SH_EQUAL(tb, a, b) ((a) == (b))
+#define SH_SCOPE static inline
+#define SH_DECLARE
+#define SH_DEFINE
+#include "lib/simplehash.h"
+
+/*
+ * build_value_ranks
+ *		replace the values of each column by small integers
+ *
+ * Functional dependencies and ndistinct coefficients only depend on which
+ * sample values are equal.  So instead of calling the data type's comparator
+ * for each combination of columns, sort each column just once and number its
+ * distinct values, NULL being one of them.  Two rows have the same number if
+ * and only if the comparator considers their values equal.
+ *
+ * With skip_toowide, varlena values wider than WIDTH_THRESHOLD are not looked
+ * at, and get -1.
+ *
+ * Returns an array of numrows ranks for each column, and stores the number of
+ * distinct ranks into nranks[].
+ */
+int		  **
+build_value_ranks(StatsBuildData *data, bool skip_toowide, int *nranks)
+{
+	int		  **result = palloc_array(int *, data->nattnums);
+	MemoryContext cxt;
+
+	/* holds the values we had to detoast, among other things */
+	cxt = AllocSetContextCreate(CurrentMemoryContext,
+								"build_value_ranks cxt",
+								ALLOCSET_DEFAULT_SIZES);
+
+	for (int i = 0; i < data->nattnums; i++)
+	{
+		VacAttrStats *colstat = data->stats[i];
+		int		   *ranks = palloc_array(int, data->numrows);
+		bool		isvarlena = (get_typlen(colstat->attrtypid) == -1);
+		int			nitems = 0;
+		int			nulls_rank = -1;
+		int			rank = 0;
+		ScalarItem *items;
+		SortSupportData ssup;
+		TypeCacheEntry *type;
+		MemoryContext oldcxt;
+
+		oldcxt = MemoryContextSwitchTo(cxt);
+
+		type = lookup_type_cache(colstat->attrtypid, TYPECACHE_LT_OPR);
+		if (type->lt_opr == InvalidOid) /* shouldn't happen */
+			elog(ERROR, "cache lookup failed for ordering operator for type %u",
+				 colstat->attrtypid);
+
+		/*
+		 * We use the column data types' default sort operators and
+		 * collations; perhaps at some point it'd be worth using
+		 * column-specific collations?
+		 */
+		memset(&ssup, 0, sizeof(ssup));
+		ssup.ssup_cxt = CurrentMemoryContext;
+		ssup.ssup_collation = colstat->attrcollid;
+		ssup.ssup_nulls_first = false;
+		PrepareSortSupportFromOrderingOp(type->lt_opr, &ssup);
+
+		items = palloc_array(ScalarItem, data->numrows);
+
+		for (int row = 0; row < data->numrows; row++)
+		{
+			Datum		value = data->values[i][row];
+
+			if (data->nulls[i][row])
+			{
+				if (nulls_rank < 0)
+					nulls_rank = rank++;
+				ranks[row] = nulls_rank;
+				continue;
+			}
+
+			if (isvarlena)
+			{
+				if (toast_raw_datum_size(value) <= WIDTH_THRESHOLD)
+				{
+					/* detoast and align just once, not in each comparison */
+					value = PointerGetDatum(PG_DETOAST_DATUM(value));
+				}
+				else if (skip_toowide)
+				{
+					ranks[row] = -1;
+					continue;
+				}
+			}
+
+			items[nitems].value = value;
+			items[nitems].tupno = row;
+			nitems++;
+		}
+
+		qsort_interruptible(items, nitems, sizeof(ScalarItem),
+							compare_scalars_simple, &ssup);
+
+		for (int j = 0; j < nitems; j++)
+		{
+			if (j == 0 ||
+				compare_datums_simple(items[j - 1].value, items[j].value,
+									  &ssup) != 0)
+				rank++;
+			ranks[items[j].tupno] = rank - 1;
+		}
+
+		MemoryContextSwitchTo(oldcxt);
+		MemoryContextReset(cxt);
+
+		result[i] = ranks;
+		nranks[i] = rank;
+	}
+
+	MemoryContextDelete(cxt);
+
+	return result;
+}
+
+/*
+ * refine_groups
+ *		split groups of rows by the value of one more column
+ *
+ * groups[] assigns each row to one of ngroups groups, or is negative if the row
+ * is to be ignored.  Rows stay together in newgroups[] if they also have the
+ * same rank (out of nranks) in the additional column.  Returns the number of
+ * new groups, which are numbered in order of appearance.
+ */
+int
+refine_groups(int numrows, const int *groups, int ngroups,
+			  const int *ranks, int nranks, int *newgroups)
+{
+	uint64		npairs = (uint64) ngroups * nranks;
+	int			nnewgroups = 0;
+	int		   *map = NULL;
+	grouphash_hash *hash = NULL;
+
+	/*
+	 * If there can't be many more (group, rank) pairs than rows, use them as
+	 * index into an array.  Otherwise we need a hash table.
+	 */
+	if (npairs <= (uint64) numrows * 2)
+	{
+		map = palloc_array(int, npairs);
+		memset(map, -1, npairs * sizeof(int));
+	}
+	else
+		hash = grouphash_create(CurrentMemoryContext, numrows, NULL);
+
+	for (int row = 0; row < numrows; row++)
+	{
+		int		   *newgroup;
+
+		if (groups[row] < 0 || ranks[row] < 0)
+		{
+			newgroups[row] = -1;
+			continue;
+		}
+
+		if (map)
+			newgroup = &map[(uint64) groups[row] * nranks + ranks[row]];
+		else
+		{
+			uint64		key = ((uint64) groups[row] << 32) | (uint32) ranks[row];
+			GroupHashEntry *entry;
+			bool		found;
+
+			entry = grouphash_insert(hash, key, &found);
+			if (!found)
+				entry->group = -1;
+			newgroup = &entry->group;
+		}
+
+		if (*newgroup < 0)
+			*newgroup = nnewgroups++;
+		newgroups[row] = *newgroup;
+	}
+
+	if (map)
+		pfree(map);
+	else
+		grouphash_destroy(hash);
+
+	return nnewgroups;
 }
 
 /*

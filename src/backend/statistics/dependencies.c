@@ -16,17 +16,18 @@
 #include "access/htup_details.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_statistic_ext_data.h"
+#include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/clauses.h"
 #include "optimizer/optimizer.h"
 #include "parser/parsetree.h"
+#include "port/pg_bitutils.h"
 #include "statistics/extended_stats_internal.h"
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/selfuncs.h"
 #include "utils/syscache.h"
-#include "utils/typcache.h"
 
 /* size of the struct header fields (magic, type, ndeps) */
 #define SizeOfHeader		(3 * sizeof(uint32))
@@ -64,7 +65,11 @@ static void generate_dependencies(DependencyGenerator state);
 static DependencyGenerator DependencyGenerator_init(int n, int k);
 static void DependencyGenerator_free(DependencyGenerator state);
 static AttrNumber *DependencyGenerator_next(DependencyGenerator state);
-static double dependency_degree(StatsBuildData *data, int k, AttrNumber *dependency);
+static double dependency_degree(int numrows, const int *groups, int ngroups,
+								const int *ranks);
+static void compute_degrees(StatsBuildData *data, int **ranks,
+							const int *nranks, uint32 columns,
+							const int *groups, int ngroups, double *degrees);
 static bool dependency_is_fully_matched(MVDependency *dependency,
 										Bitmapset *attnums);
 static bool dependency_is_compatible_clause(Node *clause, Index relid,
@@ -208,119 +213,91 @@ DependencyGenerator_next(DependencyGenerator state)
 /*
  * validates functional dependency on the data
  *
- * An actual work horse of detecting functional dependencies. Given a variation
- * of k attributes, it checks that the first (k-1) are sufficient to determine
- * the last one.
+ * An actual work horse of detecting functional dependencies.  groups[] assigns
+ * the sample rows to groups with equal values in the determining columns, and
+ * ranks[] are the values of the dependent column, see build_value_ranks().
+ *
+ * If all the rows of a group have the same value in the dependent column, we
+ * count the group as 'supporting' the functional dependency.  Otherwise we
+ * count it as contradicting.  Rows with a too wide value are ignored.
  */
 static double
-dependency_degree(StatsBuildData *data, int k, AttrNumber *dependency)
+dependency_degree(int numrows, const int *groups, int ngroups,
+				  const int *ranks)
 {
-	int			i,
-				nitems;
-	MultiSortSupport mss;
-	SortItem   *items;
-	AttrNumber *attnums_dep;
-
-	/* counters valid within a group */
-	int			group_size = 0;
-	int			n_violations = 0;
-
 	/* total number of rows supporting (consistent with) the dependency */
 	int			n_supporting_rows = 0;
+	int		   *group_size = palloc0_array(int, ngroups);
+	int		   *group_rank = palloc_array(int, ngroups);
 
-	/* Make sure we have at least two input attributes. */
-	Assert(k >= 2);
-
-	/* sort info for all attributes columns */
-	mss = multi_sort_init(k);
-
-	/*
-	 * Translate the array of indexes to regular attnums for the dependency
-	 * (we will need this to identify the columns in StatsBuildData).
-	 */
-	attnums_dep = palloc_array(AttrNumber, k);
-	for (i = 0; i < k; i++)
-		attnums_dep[i] = data->attnums[dependency[i]];
-
-	/*
-	 * Verify the dependency (a,b,...)->z, using a rather simple algorithm:
-	 *
-	 * (a) sort the data lexicographically
-	 *
-	 * (b) split the data into groups by first (k-1) columns
-	 *
-	 * (c) for each group count different values in the last column
-	 *
-	 * We use the column data types' default sort operators and collations;
-	 * perhaps at some point it'd be worth using column-specific collations?
-	 */
-
-	/* prepare the sort function for the dimensions */
-	for (i = 0; i < k; i++)
+	for (int row = 0; row < numrows; row++)
 	{
-		VacAttrStats *colstat = data->stats[dependency[i]];
-		TypeCacheEntry *type;
+		int			group = groups[row];
 
-		type = lookup_type_cache(colstat->attrtypid, TYPECACHE_LT_OPR);
-		if (type->lt_opr == InvalidOid) /* shouldn't happen */
-			elog(ERROR, "cache lookup failed for ordering operator for type %u",
-				 colstat->attrtypid);
-
-		/* prepare the sort function for this dimension */
-		multi_sort_add_dimension(mss, i, type->lt_opr, colstat->attrcollid);
-	}
-
-	/*
-	 * build an array of SortItem(s) sorted using the multi-sort support
-	 *
-	 * XXX This relies on all stats entries pointing to the same tuple
-	 * descriptor.  For now that assumption holds, but it might change in the
-	 * future for example if we support statistics on multiple tables.
-	 */
-	items = build_sorted_items(data, &nitems, mss, k, attnums_dep);
-
-	/*
-	 * Walk through the sorted array, split it into rows according to the
-	 * first (k-1) columns. If there's a single value in the last column, we
-	 * count the group as 'supporting' the functional dependency. Otherwise we
-	 * count it as contradicting.
-	 */
-
-	/* start with the first row forming a group */
-	group_size = 1;
-
-	/* loop 1 beyond the end of the array so that we count the final group */
-	for (i = 1; i <= nitems; i++)
-	{
-		/*
-		 * Check if the group ended, which may be either because we processed
-		 * all the items (i==nitems), or because the i-th item is not equal to
-		 * the preceding one.
-		 */
-		if (i == nitems ||
-			multi_sort_compare_dims(0, k - 2, &items[i - 1], &items[i], mss) != 0)
-		{
-			/*
-			 * If no violations were found in the group then track the rows of
-			 * the group as supporting the functional dependency.
-			 */
-			if (n_violations == 0)
-				n_supporting_rows += group_size;
-
-			/* Reset counters for the new group */
-			n_violations = 0;
-			group_size = 1;
+		if (group < 0 || ranks[row] < 0)
 			continue;
-		}
-		/* first columns match, but the last one does not (so contradicting) */
-		else if (multi_sort_compare_dim(k - 1, &items[i - 1], &items[i], mss) != 0)
-			n_violations++;
 
-		group_size++;
+		if (group_size[group] == 0)
+			group_rank[group] = ranks[row];
+		else if (group_rank[group] != ranks[row])
+			group_rank[group] = -1; /* contradicting, matches no rank */
+
+		group_size[group]++;
 	}
+
+	for (int group = 0; group < ngroups; group++)
+	{
+		if (group_size[group] > 0 && group_rank[group] >= 0)
+			n_supporting_rows += group_size[group];
+	}
+
+	pfree(group_size);
+	pfree(group_rank);
 
 	/* Compute the 'degree of validity' as (supporting/total). */
-	return (n_supporting_rows * 1.0 / data->numrows);
+	return (n_supporting_rows * 1.0 / numrows);
+}
+
+/*
+ * compute the degrees of all dependencies determined by a set of columns, and
+ * by all its supersets that only add columns after the last one
+ *
+ * columns is a bitmask of the determining columns, and groups[] assigns the
+ * rows to groups with equal values in these columns.  The degree of the
+ * dependency (columns)->z is stored in degrees[columns * nattnums + z].
+ */
+static void
+compute_degrees(StatsBuildData *data, int **ranks, const int *nranks,
+				uint32 columns, const int *groups, int ngroups, double *degrees)
+{
+	int		   *newgroups;
+
+	CHECK_FOR_INTERRUPTS();
+
+	for (int i = 0; i < data->nattnums; i++)
+	{
+		if ((columns & (1U << i)) == 0)
+			degrees[columns * data->nattnums + i] =
+				dependency_degree(data->numrows, groups, ngroups, ranks[i]);
+	}
+
+	/* a dependency needs at least one column that is not determining */
+	if (pg_popcount32(columns) >= data->nattnums - 1)
+		return;
+
+	newgroups = palloc_array(int, data->numrows);
+
+	for (int i = pg_leftmost_one_pos32(columns) + 1; i < data->nattnums; i++)
+	{
+		int			nnewgroups;
+
+		nnewgroups = refine_groups(data->numrows, groups, ngroups, ranks[i],
+								   nranks[i], newgroups);
+		compute_degrees(data, ranks, nranks, columns | (1U << i), newgroups,
+						nnewgroups, degrees);
+	}
+
+	pfree(newgroups);
 }
 
 /*
@@ -347,14 +324,30 @@ statext_dependencies_build(StatsBuildData *data)
 
 	/* result */
 	MVDependencies *dependencies = NULL;
+	double	   *degrees;
+	int		  **ranks;
+	int			nranks[STATS_MAX_DIMENSIONS];
 	MemoryContext cxt;
+	MemoryContext oldcxt;
 
 	Assert(data->nattnums >= 2);
 
-	/* tracks memory allocated by dependency_degree calls */
+	/* degrees of all dependencies, see compute_degrees */
+	degrees = palloc0_array(double, (1 << data->nattnums) * data->nattnums);
+
+	/* tracks memory allocated while computing the degrees */
 	cxt = AllocSetContextCreate(CurrentMemoryContext,
 								"dependency_degree cxt",
 								ALLOCSET_DEFAULT_SIZES);
+	oldcxt = MemoryContextSwitchTo(cxt);
+
+	ranks = build_value_ranks(data, true, nranks);
+	for (i = 0; i < data->nattnums; i++)
+		compute_degrees(data, ranks, nranks, 1U << i, ranks[i], nranks[i],
+						degrees);
+
+	MemoryContextSwitchTo(oldcxt);
+	MemoryContextDelete(cxt);
 
 	/*
 	 * We'll try build functional dependencies starting from the smallest ones
@@ -374,16 +367,12 @@ statext_dependencies_build(StatsBuildData *data)
 		{
 			double		degree;
 			MVDependency *d;
-			MemoryContext oldcxt;
+			uint32		columns = 0;
 
-			/* release memory used by dependency degree calculation */
-			oldcxt = MemoryContextSwitchTo(cxt);
-
-			/* compute how valid the dependency seems */
-			degree = dependency_degree(data, k, dependency);
-
-			MemoryContextSwitchTo(oldcxt);
-			MemoryContextReset(cxt);
+			/* look up how valid the dependency seems */
+			for (i = 0; i < k - 1; i++)
+				columns |= 1U << dependency[i];
+			degree = degrees[columns * data->nattnums + dependency[k - 1]];
 
 			/*
 			 * if the dependency seems entirely invalid, don't store it
@@ -425,7 +414,7 @@ statext_dependencies_build(StatsBuildData *data)
 		DependencyGenerator_free(DependencyGenerator);
 	}
 
-	MemoryContextDelete(cxt);
+	pfree(degrees);
 
 	return dependencies;
 }
