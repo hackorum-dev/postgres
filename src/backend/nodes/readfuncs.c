@@ -56,115 +56,115 @@
 
 /* Read an integer field (anything written as ":fldname %d") */
 #define READ_INT_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	local_node->fldname = atoi(token)
 
 /* Read an unsigned integer field (anything written as ":fldname %u") */
 #define READ_UINT_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	local_node->fldname = atoui(token)
 
 /* Read a signed integer field (anything written using INT64_FORMAT) */
 #define READ_INT64_FIELD(fldname) \
-	token = pg_strtok(ctx, &length); /* skip :fldname */ \
-	token = pg_strtok(ctx, &length); /* get field value */ \
+	token = read_required_token(ctx, &length); /* skip :fldname */ \
+	token = read_required_token(ctx, &length); /* get field value */ \
 	local_node->fldname = strtoi64(token, NULL, 10)
 
 /* Read an unsigned integer field (anything written using UINT64_FORMAT) */
 #define READ_UINT64_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	local_node->fldname = strtou64(token, NULL, 10)
 
 /* Read a long integer field (anything written as ":fldname %ld") */
 #define READ_LONG_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	local_node->fldname = atol(token)
 
 /* Read an OID field (don't hard-wire assumption that OID is same as uint) */
 #define READ_OID_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	local_node->fldname = atooid(token)
 
 /* Read a char field (ie, one ascii character) */
 #define READ_CHAR_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	/* avoid overhead of calling debackslash() for one char */ \
 	local_node->fldname = (length == 0) ? '\0' : (token[0] == '\\' ? token[1] : token[0])
 
 /* Read an enumerated-type field that was written as an integer code */
 #define READ_ENUM_FIELD(fldname, enumtype) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	local_node->fldname = (enumtype) atoi(token)
 
 /* Read a float field */
 #define READ_FLOAT_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	local_node->fldname = atof(token)
 
 /* Read a boolean field */
 #define READ_BOOL_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	local_node->fldname = strtobool(token)
 
 /* Read a character-string field */
 #define READ_STRING_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	local_node->fldname = nullable_string(token, length)
 
 /* Read a parse location field (and possibly throw away the value) */
 #ifdef DEBUG_NODE_TESTS_ENABLED
 #define READ_LOCATION_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	local_node->fldname = ctx->restore_location_fields ? atoi(token) : -1
 #else
 #define READ_LOCATION_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
-	token = pg_strtok(ctx, &length);		/* get field value */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* get field value */ \
 	(void) token;				/* in case not used elsewhere */ \
 	local_node->fldname = -1	/* set field to "unknown" */
 #endif
 
 /* Read a Node field */
 #define READ_NODE_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
 	(void) token;				/* in case not used elsewhere */ \
 	local_node->fldname = nodeRead(ctx, NULL, 0)
 
 /* Read a bitmapset field */
 #define READ_BITMAPSET_FIELD(fldname) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
 	(void) token;				/* in case not used elsewhere */ \
 	local_node->fldname = _readBitmapset(ctx)
 
 /* Read an attribute number array */
 #define READ_ATTRNUMBER_ARRAY(fldname, len) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
 	local_node->fldname = readAttrNumberCols(ctx, len)
 
 /* Read an oid array */
 #define READ_OID_ARRAY(fldname, len) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
 	local_node->fldname = readOidCols(ctx, len)
 
 /* Read an int array */
 #define READ_INT_ARRAY(fldname, len) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
 	local_node->fldname = readIntCols(ctx, len)
 
 /* Read a bool array */
 #define READ_BOOL_ARRAY(fldname, len) \
-	token = pg_strtok(ctx, &length);		/* skip :fldname */ \
+	token = read_required_token(ctx, &length);		/* skip :fldname */ \
 	local_node->fldname = readBoolCols(ctx, len)
 
 /* Routine exit */
@@ -193,6 +193,17 @@ nullable_string(const char *token, int length)
 		return pstrdup("");
 	/* otherwise, we must remove protective backslashes added by outToken */
 	return debackslash(token, length);
+}
+
+static const char *
+read_required_token(ReadNodeContext *ctx, int *length)
+{
+	const char *token = pg_strtok(ctx, length);
+
+	if (token == NULL)
+		elog(ERROR, "unexpected end of node string");
+
+	return token;
 }
 
 
@@ -272,9 +283,9 @@ _readConst(ReadNodeContext *ctx)
 	READ_BOOL_FIELD(constisnull);
 	READ_LOCATION_FIELD(location);
 
-	token = pg_strtok(ctx, &length);	/* skip :constvalue */
+	token = read_required_token(ctx, &length);	/* skip :constvalue */
 	if (local_node->constisnull)
-		token = pg_strtok(ctx, &length);	/* skip "<>" */
+		token = read_required_token(ctx, &length);	/* skip "<>" */
 	else
 		local_node->constvalue = readDatum(ctx, local_node->constbyval);
 
@@ -287,8 +298,8 @@ _readBoolExpr(ReadNodeContext *ctx)
 	READ_LOCALS(BoolExpr);
 
 	/* do-it-yourself enum representation */
-	token = pg_strtok(ctx, &length);	/* skip :boolop */
-	token = pg_strtok(ctx, &length);	/* get field value */
+	token = read_required_token(ctx, &length);	/* skip :boolop */
+	token = read_required_token(ctx, &length);	/* get field value */
 	if (length == 3 && strncmp(token, "and", 3) == 0)
 		local_node->boolop = AND_EXPR;
 	else if (length == 2 && strncmp(token, "or", 2) == 0)
@@ -312,12 +323,15 @@ _readA_Const(ReadNodeContext *ctx)
 	READ_LOCALS(A_Const);
 
 	/* We expect either NULL or :val here */
-	token = pg_strtok(ctx, &length);
+	token = read_required_token(ctx, &length);
 	if (length == 4 && strncmp(token, "NULL", 4) == 0)
 		local_node->isnull = true;
 	else
 	{
 		union ValUnion *tmp = nodeRead(ctx, NULL, 0);
+
+		if (tmp == NULL)
+			elog(ERROR, "A_Const value is missing");
 
 		/* To forestall valgrind complaints, copy only the valid data */
 		switch (nodeTag(tmp))
@@ -449,7 +463,7 @@ _readA_Expr(ReadNodeContext *ctx)
 {
 	READ_LOCALS(A_Expr);
 
-	token = pg_strtok(ctx, &length);
+	token = read_required_token(ctx, &length);
 
 	if (length == 3 && strncmp(token, "ANY", 3) == 0)
 	{
@@ -542,8 +556,8 @@ _readExtensibleNode(ReadNodeContext *ctx)
 
 	READ_TEMP_LOCALS();
 
-	token = pg_strtok(ctx, &length);	/* skip :extnodename */
-	token = pg_strtok(ctx, &length);	/* get extnodename */
+	token = read_required_token(ctx, &length);	/* skip :extnodename */
+	token = read_required_token(ctx, &length);	/* get extnodename */
 
 	extnodename = nullable_string(token, length);
 	if (!extnodename)
@@ -575,7 +589,7 @@ parseNodeString(ReadNodeContext *ctx)
 	/* Guard against stack overflow due to overly complex expressions */
 	check_stack_depth();
 
-	token = pg_strtok(ctx, &length);
+	token = read_required_token(ctx, &length);
 
 #define MATCH(tokname, namelen) \
 	(length == namelen && memcmp(token, tokname, namelen) == 0)
@@ -606,7 +620,7 @@ readDatum(ReadNodeContext *ctx, bool typbyval)
 	/*
 	 * read the actual length of the value
 	 */
-	token = pg_strtok(ctx, &tokenLength);
+	token = read_required_token(ctx, &tokenLength);
 	length = atoui(token);
 
 	token = pg_strtok(ctx, &tokenLength);	/* read the '[' */
@@ -622,7 +636,7 @@ readDatum(ReadNodeContext *ctx, bool typbyval)
 		s = (char *) (&res);
 		for (Size i = 0; i < (Size) sizeof(Datum); i++)
 		{
-			token = pg_strtok(ctx, &tokenLength);
+			token = read_required_token(ctx, &tokenLength);
 			s[i] = (char) atoi(token);
 		}
 	}
@@ -633,7 +647,7 @@ readDatum(ReadNodeContext *ctx, bool typbyval)
 		s = (char *) palloc(length);
 		for (Size i = 0; i < length; i++)
 		{
-			token = pg_strtok(ctx, &tokenLength);
+			token = read_required_token(ctx, &tokenLength);
 			s[i] = (char) atoi(token);
 		}
 		res = PointerGetDatum(s);

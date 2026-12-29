@@ -1192,9 +1192,11 @@ _read${n}(ReadNodeContext *ctx)
 		/* Lookup CustomScanMethods by CustomName */
 		char	   *custom_name;
 		const CustomScanMethods *methods;
-		token = pg_strtok(ctx, &length); /* skip methods: */
-		token = pg_strtok(ctx, &length); /* CustomName */
+		token = read_required_token(ctx, &length); /* skip methods: */
+		token = read_required_token(ctx, &length); /* CustomName */
 		custom_name = nullable_string(token, length);
+		if (custom_name == NULL)
+			elog(ERROR, "custom scan methods name has to be supplied");
 		methods = GetCustomScanMethods(custom_name, false);
 		local_node->methods = methods;
 	}
