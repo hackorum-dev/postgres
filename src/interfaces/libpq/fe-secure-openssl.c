@@ -849,23 +849,14 @@ initialize_SSL(PGconn *conn)
 	}
 
 	/*
-	 * Delegate the client cert password prompt to the libpq wrapper callback
-	 * if any is defined.
-	 *
-	 * If the application hasn't installed its own and the sslpassword
-	 * parameter is non-null, we install ours now to make sure we supply
-	 * PGconn->sslpassword to OpenSSL instead of letting it prompt on stdin.
+	 * Delegate the client cert password prompt to the libpq wrapper callback.
 	 *
 	 * This will replace OpenSSL's default PEM_def_callback (which prompts on
 	 * stdin), but we're only setting it for this SSL context so it's
 	 * harmless.
 	 */
-	if (PQsslKeyPassHook
-		|| (conn->sslpassword && strlen(conn->sslpassword) > 0))
-	{
-		SSL_CTX_set_default_passwd_cb(SSL_context, PQssl_passwd_cb);
-		SSL_CTX_set_default_passwd_cb_userdata(SSL_context, conn);
-	}
+	SSL_CTX_set_default_passwd_cb(SSL_context, PQssl_passwd_cb);
+	SSL_CTX_set_default_passwd_cb_userdata(SSL_context, conn);
 
 #ifdef HAVE_SSL_CTX_SET_CERT_CB
 	/* Set up a certificate selection callback. */
@@ -1991,17 +1982,38 @@ PQsetSSLKeyPassHook_OpenSSL(PQsslKeyPassHook_OpenSSL_type hook)
 /*
  * Supply a password to decrypt a client certificate.
  *
+ * If the application hasn't installed its own hook and sslpassword isn't set
+ * either, let OpenSSL prompt for it.  The answer is stored in sslpassword,
+ * because otherwise a cancel request for this connection would prompt again.
+ *
  * This must match OpenSSL type pem_password_cb.
  */
 static int
 PQssl_passwd_cb(char *buf, int size, int rwflag, void *userdata)
 {
 	PGconn	   *conn = userdata;
+	int			len;
 
 	if (PQsslKeyPassHook)
 		return PQsslKeyPassHook(buf, size, conn);
-	else
+
+	if (conn->sslpassword && strlen(conn->sslpassword) > 0)
 		return PQdefaultSSLKeyPassHook_OpenSSL(buf, size, conn);
+
+	len = PEM_def_callback(buf, size, rwflag, NULL);
+	if (len > 0)
+	{
+		free(conn->sslpassword);
+		conn->sslpassword = malloc(len + 1);
+		/* If we're out of memory, a cancel request simply prompts again */
+		if (conn->sslpassword)
+		{
+			memcpy(conn->sslpassword, buf, len);
+			conn->sslpassword[len] = '\0';
+		}
+	}
+
+	return len;
 }
 
 /*
