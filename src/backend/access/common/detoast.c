@@ -643,7 +643,7 @@ toast_datum_size(Datum value)
 		VARATT_EXTERNAL_GET_POINTER(toast_pointer, attr);
 
 		/* nested indirect Datums aren't allowed */
-		Assert(!VARATT_IS_EXTERNAL_INDIRECT(attr));
+		Assert(!VARATT_IS_EXTERNAL_INDIRECT(toast_pointer.pointer));
 
 		return toast_datum_size(PointerGetDatum(toast_pointer.pointer));
 	}
