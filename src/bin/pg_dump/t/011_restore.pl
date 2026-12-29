@@ -63,6 +63,15 @@ CREATE TABLE view_base_table (key int PRIMARY KEY, data varchar(20));
 CREATE VIEW key_dependent_view AS
 	SELECT * FROM view_base_table GROUP BY key;
 
+-- fk_parent's foreign key must be restored before that of its partition, whose
+-- enforceability differs, even though its name sorts later.
+CREATE TABLE fk_ref (a int PRIMARY KEY);
+CREATE TABLE fk_parent (a int) PARTITION BY LIST (a);
+CREATE TABLE fk_child PARTITION OF fk_parent FOR VALUES IN (1);
+ALTER TABLE fk_parent ADD CONSTRAINT fk2 FOREIGN KEY (a) REFERENCES fk_ref;
+ALTER TABLE fk_child ADD CONSTRAINT fk1 FOREIGN KEY (a) REFERENCES fk_ref
+	NOT ENFORCED;
+
 -- Exercise pg_init_privs treatment of pg_language outside an extension.  The
 -- ALTER would be silly in a non-test database.
 ALTER EXTENSION plpgsql DROP LANGUAGE plpgsql;

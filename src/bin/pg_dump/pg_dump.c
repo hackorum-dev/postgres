@@ -20429,6 +20429,41 @@ getDependencies(Archive *fout)
 						 "classid = 'pg_amproc'::regclass AND objid = p.oid "
 						 "AND NOT (refclassid = 'pg_opfamily'::regclass AND amprocfamily = refobjid)\n");
 
+	/*
+	 * The server refuses to add a foreign key to a partitioned table if a
+	 * partition already has one with the same columns but different
+	 * enforceability; see tryAttachPartitionForeignKey().  Adding the
+	 * partition's own key second is fine, so make it depend on the parent's.
+	 *
+	 * Only the topmost key of each hierarchy is dumped, so follow conparentid
+	 * from the partition's inherited key up to that one.  Parents on the same
+	 * table don't count; those are for partitions of the referenced table.
+	 * Also stop at a partition that has its own key with the same columns and
+	 * enforceability as the parent's: the server might merge the two without
+	 * looking any further, so such a dump might restore as it is, and
+	 * changing the order could break it.
+	 */
+	if (fout->remoteVersion >= 180000)
+		appendPQExpBufferStr(query, "UNION ALL\n"
+							 "(WITH RECURSIVE fk AS ("
+							 "SELECT own.oid AS own, inh.* "
+							 "FROM pg_constraint own JOIN pg_constraint inh "
+							 "USING (conrelid, confrelid, conkey, confkey, conpfeqop) "
+							 "WHERE own.contype = 'f' AND own.conparentid = 0 "
+							 "AND inh.conparentid <> 0 "
+							 "AND own.conenforced <> inh.conenforced "
+							 "UNION ALL "
+							 "SELECT own, p.* "
+							 "FROM fk JOIN pg_constraint p "
+							 "ON p.oid = fk.conparentid AND p.conrelid <> fk.conrelid "
+							 "WHERE NOT EXISTS (SELECT 1 FROM pg_constraint d "
+							 "WHERE d.conparentid = 0 AND d.conrelid = fk.conrelid "
+							 "AND d.confrelid = fk.confrelid AND d.conkey = fk.conkey "
+							 "AND d.confkey = fk.confkey AND d.conenforced = fk.conenforced)) "
+							 "SELECT 'pg_constraint'::regclass, own, "
+							 "'pg_constraint'::regclass, oid, 'n' "
+							 "FROM fk WHERE conparentid = 0)\n");
+
 	/* Sort the output for efficiency below */
 	appendPQExpBufferStr(query, "ORDER BY 1,2");
 
