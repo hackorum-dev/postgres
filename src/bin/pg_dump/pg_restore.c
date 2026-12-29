@@ -585,6 +585,77 @@ usage(const char *progname)
 }
 
 /*
+ * normalize_function_signature - adjust whitespace in a function signature
+ *
+ * Normalize whitespace in the argument list to match TOC entries.
+ * Preserve the function name and any double-quoted type names.
+ */
+static void
+normalize_function_signature(char **objname)
+{
+	StringInfoData result;
+	const char *pattern = *objname;
+	const char *args = NULL;
+	const char *p;
+	char		prev;
+	bool		inquotes = false;
+	bool		pending_space = false;
+
+	/* The function name in a TOC tag can itself contain parentheses. */
+	for (p = pattern; *p; p++)
+	{
+		if (*p == '"')
+			inquotes = !inquotes;
+		else if (!inquotes && *p == '(')
+			args = p;
+	}
+
+	if (args == NULL)
+		return;
+
+	/* In a TOC tag, spaces before '(' belong to the function name. */
+	initStringInfo(&result);
+	appendBinaryStringInfo(&result, pattern, args - pattern + 1);
+
+	/* Keep one space between words and after each argument separator. */
+	for (p = args + 1; *p; p++)
+	{
+		/* Defer writing a space until we see the next nonspace character. */
+		if (!inquotes && isspace((unsigned char) *p))
+		{
+			pending_space = true;
+			continue;
+		}
+
+		if (pending_space)
+		{
+			prev = result.data[result.len - 1];
+
+			/*
+			 * Omit spaces before commas and closing parentheses, after
+			 * opening parentheses, and on either side of a dot.
+			 */
+			if (strchr(",.)", *p) == NULL && strchr("(.", prev) == NULL)
+				appendStringInfoChar(&result, ' ');
+
+			pending_space = false;
+		}
+
+		appendStringInfoChar(&result, *p);
+
+		if (*p == '"')
+			inquotes = !inquotes;
+
+		/* Add a space after an unquoted comma even if none was given. */
+		if (!inquotes && *p == ',')
+			pending_space = true;
+	}
+
+	free(*objname);
+	*objname = result.data;
+}
+
+/*
  * read_restore_filters - retrieve object identifier patterns from file
  *
  * Parse the specified filter file for include and exclude patterns, and add
@@ -623,6 +694,7 @@ read_restore_filters(const char *filename, RestoreOptions *opts)
 				case FILTER_OBJECT_TYPE_FUNCTION:
 					opts->selTypes = 1;
 					opts->selFunction = 1;
+					normalize_function_signature(&objname);
 					simple_string_list_append(&opts->functionNames, objname);
 					break;
 				case FILTER_OBJECT_TYPE_INDEX:
