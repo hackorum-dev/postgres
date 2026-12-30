@@ -449,6 +449,33 @@ extern bool heap_hot_search_buffer(ItemPointer tid, Relation relation,
 								   Buffer buffer, Snapshot snapshot, HeapTuple heapTuple,
 								   bool *all_dead, bool first_call);
 
+/* in heap/heapam.c */
+pg_noreturn extern void heap_page_too_many_line_pointers(Relation rel,
+														 BlockNumber blkno,
+														 OffsetNumber maxoff);
+
+/*
+ * HeapPageGetMaxOffsetNumber
+ *		PageGetMaxOffsetNumber() for a heap page, checked against
+ *		MaxHeapTuplesPerPage.
+ *
+ * Heap code sizes its per-page work arrays by MaxHeapTuplesPerPage and fills
+ * them by walking the line pointer array, but the page header checks do not
+ * bound the length of that array.  Code that fills such an array takes its
+ * bound from here, so that a corrupted page is reported instead of making it
+ * write past the array.  rel is NULL if the caller does not know the page's
+ * relation and block.
+ */
+static inline OffsetNumber
+HeapPageGetMaxOffsetNumber(Relation rel, BlockNumber blkno, Page page)
+{
+	OffsetNumber maxoff = PageGetMaxOffsetNumber(page);
+
+	if (unlikely(maxoff > MaxHeapTuplesPerPage))
+		heap_page_too_many_line_pointers(rel, blkno, maxoff);
+	return maxoff;
+}
+
 /* in heap/pruneheap.c */
 extern void heap_page_prune_opt(Relation relation, Buffer buffer,
 								Buffer *vmbuffer, bool rel_read_only);

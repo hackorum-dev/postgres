@@ -2200,7 +2200,7 @@ lazy_scan_noprune(LVRelState *vacrel,
 	recently_dead_tuples = 0;
 	missed_dead_tuples = 0;
 
-	maxoff = PageGetMaxOffsetNumber(page);
+	maxoff = HeapPageGetMaxOffsetNumber(vacrel->rel, blkno, page);
 	for (offnum = FirstOffsetNumber;
 		 offnum <= maxoff;
 		 offnum = OffsetNumberNext(offnum))

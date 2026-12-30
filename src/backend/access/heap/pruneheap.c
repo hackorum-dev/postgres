@@ -563,7 +563,8 @@ prune_freeze_plan(PruneState *prstate, OffsetNumber *off_loc)
 {
 	Page		page = prstate->page;
 	BlockNumber blockno = prstate->block;
-	OffsetNumber maxoff = PageGetMaxOffsetNumber(prstate->page);
+	OffsetNumber maxoff = HeapPageGetMaxOffsetNumber(prstate->relation,
+													 blockno, page);
 	OffsetNumber offnum;
 	HeapTupleData tup;
 
@@ -2399,7 +2400,7 @@ heap_get_root_tuples(Page page, OffsetNumber *root_offsets)
 	MemSet(root_offsets, InvalidOffsetNumber,
 		   MaxHeapTuplesPerPage * sizeof(OffsetNumber));
 
-	maxoff = PageGetMaxOffsetNumber(page);
+	maxoff = HeapPageGetMaxOffsetNumber(NULL, InvalidBlockNumber, page);
 	for (offnum = FirstOffsetNumber; offnum <= maxoff; offnum = OffsetNumberNext(offnum))
 	{
 		ItemId		lp = PageGetItemId(page, offnum);

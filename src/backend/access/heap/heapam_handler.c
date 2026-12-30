@@ -2605,7 +2605,8 @@ BitmapHeapScanNextBlock(TableScanDesc scan,
 		 * But we can ignore HOT chains, since we'll check each tuple anyway.
 		 */
 		Page		page = BufferGetPage(buffer);
-		OffsetNumber maxoff = PageGetMaxOffsetNumber(page);
+		OffsetNumber maxoff = HeapPageGetMaxOffsetNumber(scan->rs_rd, block,
+														 page);
 		OffsetNumber offnum;
 
 		for (offnum = FirstOffsetNumber; offnum <= maxoff; offnum = OffsetNumberNext(offnum))
