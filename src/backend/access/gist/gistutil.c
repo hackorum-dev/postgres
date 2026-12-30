@@ -810,6 +810,13 @@ gistcheckpage(Relation rel, Buffer buf)
 						RelationGetRelationName(rel),
 						BufferGetBlockNumber(buf)),
 				 errhint("Please REINDEX it.")));
+
+	/*
+	 * And that the line pointers fit our work arrays.  A deleted page has
+	 * none.
+	 */
+	if (!GistPageIsDeleted(page))
+		(void) IndexPageGetMaxOffsetNumber(rel, buf, page);
 }
 
 

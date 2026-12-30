@@ -524,7 +524,8 @@ ginVacuumEntryPage(GinVacuumState *gvs, Buffer buffer, BlockNumber *roots, uint3
 	Page		origpage = BufferGetPage(buffer),
 				tmppage;
 	OffsetNumber i,
-				maxoff = PageGetMaxOffsetNumber(origpage);
+				maxoff = IndexPageGetMaxOffsetNumber(gvs->index, buffer,
+													 origpage);
 
 	tmppage = origpage;
 

@@ -138,7 +138,7 @@ vacuumLeafPage(spgBulkDeleteState *bds, Relation index, Buffer buffer,
 	bool		deletable[MaxIndexTuplesPerPage + 1];
 	int			nDeletable;
 	OffsetNumber i,
-				max = PageGetMaxOffsetNumber(page);
+				max = IndexPageGetMaxOffsetNumber(index, buffer, page);
 
 	memset(predecessor, 0, sizeof(predecessor));
 	memset(deletable, 0, sizeof(deletable));
@@ -412,7 +412,7 @@ vacuumLeafRoot(spgBulkDeleteState *bds, Relation index, Buffer buffer)
 	spgxlogVacuumRoot xlrec;
 	OffsetNumber toDelete[MaxIndexTuplesPerPage];
 	OffsetNumber i,
-				max = PageGetMaxOffsetNumber(page);
+				max = IndexPageGetMaxOffsetNumber(index, buffer, page);
 
 	xlrec.nDelete = 0;
 
@@ -496,7 +496,7 @@ vacuumRedirectAndPlaceholder(Relation index, Relation heaprel, Buffer buffer)
 	Page		page = BufferGetPage(buffer);
 	SpGistPageOpaque opaque = SpGistPageGetOpaque(page);
 	OffsetNumber i,
-				max = PageGetMaxOffsetNumber(page),
+				max = IndexPageGetMaxOffsetNumber(index, buffer, page),
 				firstPlaceholder = InvalidOffsetNumber;
 	bool		hasNonPlaceholder = false;
 	bool		hasUpdate = false;

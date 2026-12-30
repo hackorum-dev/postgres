@@ -532,6 +532,9 @@ entryBeginPlaceToPage(GinBtree btree, Buffer buf, GinBtreeStack *stack,
 	GinBtreeEntryInsertData *insertData = insertPayload;
 	OffsetNumber off = stack->off;
 
+	/* With too many line pointers, entrySplitPage() could overrun tupstore */
+	(void) IndexPageGetMaxOffsetNumber(btree->index, buf, BufferGetPage(buf));
+
 	/* If it doesn't fit, deal with split case */
 	if (!entryIsEnoughSpace(btree, buf, off, insertData))
 	{

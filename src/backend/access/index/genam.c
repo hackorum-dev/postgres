@@ -61,6 +61,27 @@
  * ----------------------------------------------------------------
  */
 
+/*
+ * index_page_too_many_line_pointers
+ *		Report an index page with more line pointers than
+ *		MaxIndexTuplesPerPage.
+ *
+ * Out of line so that IndexPageGetMaxOffsetNumber() stays small.
+ */
+void
+index_page_too_many_line_pointers(Relation indexRelation, Buffer buf,
+								  OffsetNumber maxoff)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_INDEX_CORRUPTED),
+			 errmsg("index \"%s\" contains corrupted page at block %u",
+					RelationGetRelationName(indexRelation),
+					BufferGetBlockNumber(buf)),
+			 errdetail("The page has %u line pointers, more than the maximum of %d.",
+					   maxoff, MaxIndexTuplesPerPage),
+			 errhint("Please REINDEX it.")));
+}
+
 /* ----------------
  *	RelationGetIndexScan -- Create and fill an IndexScanDesc.
  *

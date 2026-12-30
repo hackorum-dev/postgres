@@ -220,6 +220,10 @@ _hash_checkpage(Relation rel, Buffer buf, int flags)
 							RelationGetRelationName(rel)),
 					 errhint("Please REINDEX it.")));
 	}
+
+	/* Bucket and overflow pages hold index tuples; check they fit */
+	if (HashPageGetOpaque(page)->hasho_flag & (LH_BUCKET_PAGE | LH_OVERFLOW_PAGE))
+		(void) IndexPageGetMaxOffsetNumber(rel, buf, page);
 }
 
 bytea *

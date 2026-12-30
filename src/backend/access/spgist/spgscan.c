@@ -863,7 +863,8 @@ redirect:
 			if (SpGistPageIsLeaf(page))
 			{
 				/* Page is a leaf - that is, all its tuples are heap items */
-				OffsetNumber max = PageGetMaxOffsetNumber(page);
+				OffsetNumber max = IndexPageGetMaxOffsetNumber(index, buffer,
+															   page);
 
 				if (SpGistBlockIsRoot(blkno))
 				{

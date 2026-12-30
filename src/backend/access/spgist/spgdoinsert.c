@@ -2105,6 +2105,10 @@ spgdoinsert(Relation index, SpGistState *state,
 			int			nToSplit,
 						sizeToSplit;
 
+			/* Its line pointers must fit in work arrays used below */
+			(void) IndexPageGetMaxOffsetNumber(index, current.buffer,
+											   current.page);
+
 			leafTuple = spgFormLeafTuple(state, heapPtr, leafDatums, isnulls);
 			if (leafTuple->size + sizeof(ItemIdData) <=
 				SpGistPageGetFreeSpace(current.page, 1))

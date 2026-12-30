@@ -782,6 +782,7 @@ void
 _bt_checkpage(Relation rel, Buffer buf)
 {
 	Page		page = BufferGetPage(buf);
+	BTPageOpaque opaque;
 
 	/*
 	 * ReadBuffer verifies that every newly-read page passes
@@ -807,6 +808,16 @@ _bt_checkpage(Relation rel, Buffer buf)
 						RelationGetRelationName(rel),
 						BufferGetBlockNumber(buf)),
 				 errhint("Please REINDEX it.")));
+
+	/*
+	 * And that the line pointers fit our work arrays.  The metapage and
+	 * deleted pages have none.  Don't trust BTP_META alone, as code that
+	 * expects a leaf page does not test for it.
+	 */
+	opaque = BTPageGetOpaque(page);
+	if (!P_ISDELETED(opaque) &&
+		(!P_ISMETA(opaque) || BufferGetBlockNumber(buf) != BTREE_METAPAGE))
+		(void) IndexPageGetMaxOffsetNumber(rel, buf, page);
 }
 
 /*

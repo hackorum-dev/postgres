@@ -15,6 +15,7 @@
 #define GENAM_H
 
 #include "access/htup.h"
+#include "access/itup.h"
 #include "access/sdir.h"
 #include "access/skey.h"
 #include "executor/instrument_node.h"
@@ -208,6 +209,36 @@ extern bytea *index_opclass_options(Relation indrel, AttrNumber attnum,
 /*
  * index access method support routines (in genam.c)
  */
+pg_noreturn extern void index_page_too_many_line_pointers(Relation indexRelation,
+														  Buffer buf,
+														  OffsetNumber maxoff);
+
+/*
+ * IndexPageGetMaxOffsetNumber
+ *		PageGetMaxOffsetNumber() for a page of index tuples, checked against
+ *		MaxIndexTuplesPerPage.
+ *
+ * Index AMs size per-page work arrays by MaxIndexTuplesPerPage and fill them
+ * by walking a page's line pointer array, but the page header checks do not
+ * bound the length of that array.  Code that fills such an array takes its
+ * bound from here, or relies on a page check that calls this, so that a
+ * corrupted page is reported instead of making it write past the array.
+ *
+ * 'page' is the page in 'buf'.  Not for pages that use pd_lower for something
+ * else, like metapages and deleted pages.
+ */
+static inline OffsetNumber
+IndexPageGetMaxOffsetNumber(Relation indexRelation, Buffer buf,
+							const PageData *page)
+{
+	OffsetNumber maxoff = PageGetMaxOffsetNumber(page);
+
+	if (unlikely(maxoff > MaxIndexTuplesPerPage))
+		index_page_too_many_line_pointers(indexRelation, buf, maxoff);
+
+	return maxoff;
+}
+
 extern IndexScanDesc RelationGetIndexScan(Relation indexRelation,
 										  int nkeys, int norderbys);
 extern void IndexScanEnd(IndexScanDesc scan);

@@ -1475,7 +1475,8 @@ scanGetCandidate(IndexScanDesc scan, pendingPosition *pos)
 	{
 		page = BufferGetPage(pos->pendingBuffer);
 
-		maxoff = PageGetMaxOffsetNumber(page);
+		maxoff = IndexPageGetMaxOffsetNumber(scan->indexRelation,
+											 pos->pendingBuffer, page);
 		if (pos->firstOffset > maxoff)
 		{
 			BlockNumber blkno = GinPageGetOpaque(page)->rightlink;
