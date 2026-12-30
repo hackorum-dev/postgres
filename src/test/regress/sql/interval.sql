@@ -803,6 +803,12 @@ SELECT '-infinity'::interval::time;
 SELECT to_char('infinity'::interval, 'YYYY');
 SELECT to_char('-infinity'::interval, 'YYYY');
 
+-- HH and HH12 for negative intervals
+SELECT i, to_char(i, 'HH'), to_char(i, 'HH12'), to_char(i, 'FMHH12')
+  FROM (VALUES (interval '-36 hours'), ('-24 hours'), ('-13 hours'),
+               ('-12 hours'), ('-11 hours'), ('-1 hour'), ('0 hours'),
+               ('12 hours')) v(i);
+
 -- "ago" can only appear once at the end of an interval.
 SELECT INTERVAL '42 days 2 seconds ago ago';
 SELECT INTERVAL '2 minutes ago 5 days';

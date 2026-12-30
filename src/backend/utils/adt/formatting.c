@@ -2645,7 +2645,8 @@ DCH_to_char(const FormatNode *node, bool is_interval, Oid collid,
 				 * display time as shown on a 12-hour clock, even for
 				 * intervals
 				 */
-				DCH_EMITF("%0*lld", IS_SUFFIX_FM(n->suffix) ? 0 : (tm->tm_hour >= 0) ? 2 : 3,
+				DCH_EMITF("%0*lld", IS_SUFFIX_FM(n->suffix) ? 0 :
+						  (tm->tm_hour % (HOURS_PER_DAY / 2) >= 0) ? 2 : 3,
 						  tm->tm_hour % (HOURS_PER_DAY / 2) == 0 ?
 						  (long long) (HOURS_PER_DAY / 2) :
 						  (long long) (tm->tm_hour % (HOURS_PER_DAY / 2)));
