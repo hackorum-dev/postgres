@@ -116,7 +116,23 @@ typedef struct
 {
 	RangeBox	range_box_x;
 	RangeBox	range_box_y;
+	bool		may_have_nan;	/* can there be boxes with a NaN? */
 } RectBox;
+
+/*
+ * The quadrant for boxes with a NaN
+ *
+ * Comparisons can't place such a box, so getQuadrant() puts all of them here,
+ * together with the boxes that surround the centroid.  At every level of the
+ * tree it's the same quadrant, so they can only be on one path down from the
+ * root, and searches always follow that path.  The limits in a RectBox are
+ * about the other boxes.
+ *
+ * It has to be this quadrant because it sets no limit that
+ * pointToRectBoxDistance() uses.  The distance to a polygon with a NaN vertex
+ * can be zero from anywhere, so its bound has to be zero, too.
+ */
+#define NAN_QUADRANT	0x5
 
 /*
  * Calculate the quadrant
@@ -130,6 +146,10 @@ static uint8
 getQuadrant(BOX *centroid, BOX *inBox)
 {
 	uint8		quadrant = 0;
+
+	if (isnan(inBox->low.x) || isnan(inBox->high.x) ||
+		isnan(inBox->low.y) || isnan(inBox->high.y))
+		return NAN_QUADRANT;
 
 	if (inBox->low.x > centroid->low.x)
 		quadrant |= 0x8;
@@ -191,6 +211,8 @@ initRectBox(void)
 	rect_box->range_box_y.right.low = -infinity;
 	rect_box->range_box_y.right.high = infinity;
 
+	rect_box->may_have_nan = true;
+
 	return rect_box;
 }
 
@@ -208,22 +230,37 @@ nextRectBox(RectBox *rect_box, RangeBox *centroid, uint8 quadrant)
 
 	memcpy(next_rect_box, rect_box, sizeof(RectBox));
 
-	if (quadrant & 0x8)
+	if (quadrant != NAN_QUADRANT)
+		next_rect_box->may_have_nan = false;
+
+	/*
+	 * If many boxes have a NaN, the centroid can have it too.  Then that
+	 * coordinate separates nothing, and it can't limit the other boxes.
+	 */
+	if (isnan(centroid->left.low))
+		 /* no limit */ ;
+	else if (quadrant & 0x8)
 		next_rect_box->range_box_x.left.low = centroid->left.low;
 	else
 		next_rect_box->range_box_x.left.high = centroid->left.low;
 
-	if (quadrant & 0x4)
+	if (isnan(centroid->left.high))
+		 /* no limit */ ;
+	else if (quadrant & 0x4)
 		next_rect_box->range_box_x.right.low = centroid->left.high;
 	else
 		next_rect_box->range_box_x.right.high = centroid->left.high;
 
-	if (quadrant & 0x2)
+	if (isnan(centroid->right.low))
+		 /* no limit */ ;
+	else if (quadrant & 0x2)
 		next_rect_box->range_box_y.left.low = centroid->right.low;
 	else
 		next_rect_box->range_box_y.left.high = centroid->right.low;
 
-	if (quadrant & 0x1)
+	if (isnan(centroid->right.high))
+		 /* no limit */ ;
+	else if (quadrant & 0x1)
 		next_rect_box->range_box_y.right.low = centroid->right.high;
 	else
 		next_rect_box->range_box_y.right.high = centroid->right.high;
@@ -643,7 +680,8 @@ spg_box_quad_inner_consistent(PG_FUNCTION_ARGS)
 		RectBox    *next_rect_box = nextRectBox(rect_box, centroid, quadrant);
 		bool		flag = true;
 
-		for (i = 0; i < in->nkeys; i++)
+		/* The limits say nothing about boxes with a NaN */
+		for (i = 0; i < in->nkeys && !next_rect_box->may_have_nan; i++)
 		{
 			StrategyNumber strategy = in->scankeys[i].sk_strategy;
 
