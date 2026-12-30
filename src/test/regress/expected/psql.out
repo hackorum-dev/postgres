@@ -5057,6 +5057,19 @@ last error message: division by zero
 last error code: 22012
 reset debug_parallel_query;
 \unset FETCH_COUNT
+-- test exit status reporting for backquoted commands
+\set QUIET off
+\set result `exit 1`
+shell command returned status 1
+\echo :SHELL_ERROR :SHELL_EXIT_CODE
+true 1
+\set result `exit 0`
+\echo :SHELL_ERROR :SHELL_EXIT_CODE
+false 0
+\set QUIET on
+\set result `exit 1`
+\echo :SHELL_ERROR :SHELL_EXIT_CODE
+true 1
 create schema testpart;
 create role regress_partitioning_role;
 alter schema testpart owner to regress_partitioning_role;

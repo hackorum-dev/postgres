@@ -1272,6 +1272,16 @@ reset debug_parallel_query;
 
 \unset FETCH_COUNT
 
+-- test exit status reporting for backquoted commands
+\set QUIET off
+\set result `exit 1`
+\echo :SHELL_ERROR :SHELL_EXIT_CODE
+\set result `exit 0`
+\echo :SHELL_ERROR :SHELL_EXIT_CODE
+\set QUIET on
+\set result `exit 1`
+\echo :SHELL_ERROR :SHELL_EXIT_CODE
+
 create schema testpart;
 create role regress_partitioning_role;
 
