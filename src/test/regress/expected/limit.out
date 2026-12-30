@@ -710,3 +710,172 @@ View definition:
  LIMIT ALL;
 
 -- leave these views
+--
+-- Textually identical volatile output expressions are separate evaluations,
+-- even when one of them is a sort key and the others are postponed past the
+-- Sort.
+--
+create temp sequence tlvseq;
+explain (verbose, costs off)
+select nextval('tlvseq') as x, nextval('tlvseq') as y
+  from generate_series(1, 3) order by x;
+                              QUERY PLAN                              
+----------------------------------------------------------------------
+ Result
+   Output: (nextval('tlvseq'::regclass)), nextval('tlvseq'::regclass)
+   ->  Sort
+         Output: (nextval('tlvseq'::regclass))
+         Sort Key: (nextval('tlvseq'::regclass))
+         ->  Function Scan on pg_catalog.generate_series
+               Output: nextval('tlvseq'::regclass)
+               Function Call: generate_series(1, 3)
+(8 rows)
+
+select nextval('tlvseq') as x, nextval('tlvseq') as y
+  from generate_series(1, 3) order by x;
+ x | y 
+---+---
+ 1 | 4
+ 2 | 5
+ 3 | 6
+(3 rows)
+
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select nextval('tlvseq') as x, nextval('tlvseq') * 10 as y
+  from generate_series(1, 3) order by x;
+ x | y  
+---+----
+ 1 | 40
+ 2 | 50
+ 3 | 60
+(3 rows)
+
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select nextval('tlvseq') as x, nextval('tlvseq') as y,
+       row_number() over (order by nextval('tlvseq'))
+  from generate_series(1, 2);
+ x | y | row_number 
+---+---+------------
+ 1 | 3 |          1
+ 2 | 4 |          2
+(2 rows)
+
+-- with a set-returning function beside them; y needs i above the Sort
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select generate_series(1, 2) as g, nextval('tlvseq') + i as x,
+       nextval('tlvseq') + i as y
+  from generate_series(1, 1) i order by x;
+ g | x | y 
+---+---+---
+ 1 | 2 | 3
+ 2 | 2 | 4
+(2 rows)
+
+-- y is a sort item, but not the one that the WindowAgg's input was sorted by,
+-- so it has to be evaluated once per output row of the SRF
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select generate_series(1, 2) as g, nextval('tlvseq') + i as x,
+       nextval('tlvseq') + i as y,
+       row_number() over (order by nextval('tlvseq') + i)
+  from generate_series(1, 2) i order by g, y;
+ g | x | y | row_number 
+---+---+---+------------
+ 1 | 2 | 4 |          1
+ 1 | 4 | 8 |          2
+ 2 | 2 | 5 |          1
+ 2 | 4 | 9 |          2
+(4 rows)
+
+-- The argument of a window function is not an output column.  If it matches
+-- the window's sort key, it is the value the rows were sorted by.
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select sum(nextval('tlvseq')) over (order by nextval('tlvseq')
+                                    rows between 1 preceding and current row)
+  from generate_series(1, 4);
+ sum 
+-----
+   1
+   3
+   5
+   7
+(4 rows)
+
+-- GROUP BY keeps referring to the grouped value
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select nextval('tlvseq') as x, nextval('tlvseq') * 10 as y
+  from generate_series(1, 3) group by x order by x;
+ x | y  
+---+----
+ 1 | 10
+ 2 | 20
+ 3 | 30
+(3 rows)
+
+-- An SRF inside another column's expression can only come from the ProjectSet
+select generate_series(1, 2 + (random() * 0)::int) as x,
+       generate_series(1, 2 + (random() * 0)::int) + 10 as y
+  from generate_series(1, 2) order by x;
+ x | y  
+---+----
+ 1 | 11
+ 1 | 11
+ 2 | 12
+ 2 | 12
+(4 rows)
+
+-- GROUPING() can only be evaluated by the Agg
+select grouping(random() + i) as g1, grouping(random() + i) as g2
+  from generate_series(1, 2) i group by rollup(random() + i) order by g1;
+ g1 | g2 
+----+----
+  0 |  0
+  0 |  0
+  1 |  1
+(3 rows)
+
+-- Equal window functions are still computed just once below a Sort, even if
+-- they have a volatile argument
+select setval('tlvseq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+select sum(nextval('tlvseq')) over () as x, sum(nextval('tlvseq')) over () as y
+  from generate_series(1, 2) order by x;
+ x | y 
+---+---
+ 3 | 3
+ 3 | 3
+(2 rows)
+

@@ -79,6 +79,9 @@ typedef struct
 	int			newvarno;
 	int			rtoffset;
 	double		num_exec;
+	bool		is_output_expr; /* keep volatile output columns separate? */
+	VolatileFunctionStatus itlist_volatile; /* is any subplan_itlist item
+											 * volatile?  (set if needed) */
 } fix_upper_expr_context;
 
 typedef struct
@@ -193,6 +196,12 @@ static List *fix_join_expr(PlannerInfo *root,
 						   double num_exec);
 static Node *fix_join_expr_mutator(Node *node,
 								   fix_join_expr_context *context);
+static Var *search_indexed_tlist_for_position(Expr *node,
+											  int position,
+											  indexed_tlist *itlist,
+											  int newvarno);
+static Var *search_indexed_tlist_for_output_expr(Node *node,
+												 fix_upper_expr_context *context);
 static Node *fix_upper_expr(PlannerInfo *root,
 							Node *node,
 							indexed_tlist *subplan_itlist,
@@ -2595,12 +2604,20 @@ set_join_references(PlannerInfo *root, Join *join, int rtoffset)
  * been pushed into the subplan tlist unflattened.  If these values are also
  * needed in the output then we want to reference the subplan tlist element
  * rather than recomputing the expression.
+ *
+ * Volatile expressions need more care, because equal() ones are separate
+ * evaluations if they belong to different output columns.  So we match a
+ * column first to the one that the subplan already computed for it: that has
+ * the same sort/group label or, if there is none, the same position, as when a
+ * Gather passes up what its workers computed.  Failing that, we refuse to take
+ * a volatile expression from another column's sort item.
  */
 static void
 set_upper_references(PlannerInfo *root, Plan *plan, int rtoffset)
 {
 	Plan	   *subplan = plan->lefttree;
 	indexed_tlist *subplan_itlist;
+	fix_upper_expr_context context;
 	List	   *output_targetlist;
 	ListCell   *l;
 
@@ -2628,6 +2645,14 @@ set_upper_references(PlannerInfo *root, Plan *plan, int rtoffset)
 								  NULL);
 	}
 
+	context.root = root;
+	context.subplan_itlist = subplan_itlist;
+	context.newvarno = OUTER_VAR;
+	context.rtoffset = rtoffset;
+	context.num_exec = NUM_EXEC_TLIST(plan);
+	context.is_output_expr = true;
+	context.itlist_volatile = VOLATILITY_UNKNOWN;
+
 	output_targetlist = NIL;
 	foreach(l, plan->targetlist)
 	{
@@ -2636,27 +2661,19 @@ set_upper_references(PlannerInfo *root, Plan *plan, int rtoffset)
 
 		/* If it's a sort/group item, first try to match by sortref */
 		if (tle->ressortgroupref != 0)
-		{
 			newexpr = (Node *)
 				search_indexed_tlist_for_sortgroupref(tle->expr,
 													  tle->ressortgroupref,
 													  subplan_itlist,
 													  OUTER_VAR);
-			if (!newexpr)
-				newexpr = fix_upper_expr(root,
-										 (Node *) tle->expr,
-										 subplan_itlist,
-										 OUTER_VAR,
-										 rtoffset,
-										 NUM_EXEC_TLIST(plan));
-		}
 		else
-			newexpr = fix_upper_expr(root,
-									 (Node *) tle->expr,
-									 subplan_itlist,
-									 OUTER_VAR,
-									 rtoffset,
-									 NUM_EXEC_TLIST(plan));
+			newexpr = (Node *)
+				search_indexed_tlist_for_position(tle->expr,
+												  foreach_current_index(l),
+												  subplan_itlist,
+												  OUTER_VAR);
+		if (!newexpr)
+			newexpr = fix_upper_expr_mutator((Node *) tle->expr, &context);
 		tle = flatCopyTargetEntry(tle);
 		tle->expr = (Expr *) newexpr;
 		output_targetlist = lappend(output_targetlist, tle);
@@ -3354,6 +3371,84 @@ fix_join_expr_mutator(Node *node, fix_join_expr_context *context)
 }
 
 /*
+ * search_indexed_tlist_for_position --- find a non-Var by its list position
+ *
+ * If the itlist's entry at list index "position" is an unlabeled non-Var that
+ * is equal() to the node, return a Var constructed to reference it.
+ * Otherwise return NULL.
+ */
+static Var *
+search_indexed_tlist_for_position(Expr *node, int position,
+								  indexed_tlist *itlist, int newvarno)
+{
+	TargetEntry *tle;
+	Var		   *newvar;
+
+	/* Vars, PHVs and Consts have rules of their own */
+	if (!itlist->has_non_vars || position >= list_length(itlist->tlist) ||
+		IsA(node, Var) || IsA(node, PlaceHolderVar) || IsA(node, Const))
+		return NULL;
+
+	tle = list_nth_node(TargetEntry, itlist->tlist, position);
+	if (tle->ressortgroupref != 0 || !equal(node, tle->expr))
+		return NULL;
+
+	newvar = makeVarFromTargetEntry(newvarno, tle);
+	newvar->varnosyn = 0;		/* wasn't ever a plain Var */
+	newvar->varattnosyn = 0;
+	return newvar;
+}
+
+/*
+ * search_indexed_tlist_for_output_expr --- find a non-Var for an output column
+ *
+ * This is search_indexed_tlist_for_non_var() for the targetlist of an upper
+ * plan node, except that it doesn't take a volatile expression from a
+ * sort/group item that is computed below for some other output column; see
+ * is_separate_volatile_expr().  An entry skipped for that reason doesn't end
+ * the search, since the lower tlist can also have the evaluation we want.
+ */
+static Var *
+search_indexed_tlist_for_output_expr(Node *node,
+									 fix_upper_expr_context *context)
+{
+	bool		is_twin = false;
+
+	/* As in search_indexed_tlist_for_non_var(), leave Consts alone */
+	if (IsA(node, Const))
+		return NULL;
+
+	foreach_node(TargetEntry, tle, context->subplan_itlist->tlist)
+	{
+		Var		   *newvar;
+
+		if (!equal(node, tle->expr))
+			continue;
+
+		if (is_sortitem_only(context->root, tle->ressortgroupref))
+		{
+			/* Most queries have no volatile sort items, so find out just once */
+			if (context->itlist_volatile == VOLATILITY_UNKNOWN)
+				context->itlist_volatile =
+					contain_volatile_functions((Node *) context->subplan_itlist->tlist) ?
+					VOLATILITY_VOLATILE : VOLATILITY_NOVOLATILE;
+
+			/* is_twin saves checking "node" again for the next entry */
+			if (context->itlist_volatile == VOLATILITY_VOLATILE && !is_twin)
+				is_twin = is_separate_volatile_expr(context->root, node);
+			if (is_twin)
+				continue;
+		}
+
+		newvar = makeVarFromTargetEntry(context->newvarno, tle);
+		newvar->varnosyn = 0;	/* wasn't ever a plain Var */
+		newvar->varattnosyn = 0;
+		return newvar;
+	}
+	return NULL;				/* no match */
+}
+
+/*
  * fix_upper_expr
  *		Modifies an expression tree so that all Var nodes reference outputs
  *		of a subplan.  Also looks for Aggref nodes that should be replaced
@@ -3402,6 +3497,8 @@ fix_upper_expr(PlannerInfo *root,
 	context.newvarno = newvarno;
 	context.rtoffset = rtoffset;
 	context.num_exec = num_exec;
+	context.is_output_expr = false;
+	context.itlist_volatile = VOLATILITY_UNKNOWN;
 	return fix_upper_expr_mutator(node, &context);
 }
 
@@ -3446,9 +3543,12 @@ fix_upper_expr_mutator(Node *node, fix_upper_expr_context *context)
 	/* Try matching more complex expressions too, if tlist has any */
 	if (context->subplan_itlist->has_non_vars)
 	{
-		newvar = search_indexed_tlist_for_non_var((Expr *) node,
-												  context->subplan_itlist,
-												  context->newvarno);
+		if (context->is_output_expr)
+			newvar = search_indexed_tlist_for_output_expr(node, context);
+		else
+			newvar = search_indexed_tlist_for_non_var((Expr *) node,
+													  context->subplan_itlist,
+													  context->newvarno);
 		if (newvar)
 			return (Node *) newvar;
 	}
@@ -3474,6 +3574,18 @@ fix_upper_expr_mutator(Node *node, fix_upper_expr_context *context)
 															  (AlternativeSubPlan *) node,
 															  context->num_exec),
 									  context);
+	if (IsA(node, WindowFunc) && context->is_output_expr)
+	{
+		/*
+		 * The arguments of a window function are not output columns.  One
+		 * that is equal() to a PARTITION BY or ORDER BY item keeps using the
+		 * value the rows were sorted by.
+		 */
+		context->is_output_expr = false;
+		node = fix_upper_expr_mutator(node, context);
+		context->is_output_expr = true;
+		return node;
+	}
 	fix_expr_common(context->root, node);
 	return expression_tree_mutator(node, fix_upper_expr_mutator, context);
 }

@@ -48,8 +48,7 @@ typedef struct
 {
 	PlannerInfo *root;
 	bool		is_grouping_target; /* true if processing grouping target */
-	/* This is a List of bare expressions: */
-	List	   *input_target_exprs; /* exprs available from input */
+	PathTarget *input_target;	/* exprs available from input, or NULL */
 	/* These are Lists of Lists of split_pathtarget_items: */
 	List	   *level_srfs;		/* SRF exprs to evaluate at each level */
 	List	   *level_input_vars;	/* input vars needed at each level */
@@ -735,6 +734,43 @@ add_column_to_pathtarget(PathTarget *target, Expr *expr, Index sortgroupref)
 }
 
 /*
+ * is_sortitem_only
+ *		Is a lower target entry labeled 'sortgroupref' computed there only to
+ *		be sorted on, so that equal() volatile expressions are not it?
+ *
+ * That is so for the items of ORDER BY, DISTINCT and window clauses, but not
+ * for unlabeled entries or GROUP BY items.  An expression above the grouping
+ * step that is equal() to a GROUP BY item has always been taken as the grouped
+ * value, and we keep that behavior.
+ */
+bool
+is_sortitem_only(PlannerInfo *root, Index sortgroupref)
+{
+	return sortgroupref != 0 &&
+		get_sortgroupref_clause_noerr(sortgroupref,
+									  root->parse->groupClause) == NULL;
+}
+
+/*
+ * is_separate_volatile_expr
+ *		Does 'expr' have to be evaluated separately from an equal() sort item?
+ *
+ * Textually identical volatile expressions in different output columns are
+ * separate evaluations.  Aggref, GroupingFunc, WindowFunc and set-returning
+ * expressions are excluded: once computed below, they can't be evaluated
+ * again in the nodes above, so like Vars they can only be taken from there.
+ */
+bool
+is_separate_volatile_expr(PlannerInfo *root, Node *expr)
+{
+	return !IsA(expr, Aggref) &&
+		!IsA(expr, GroupingFunc) &&
+		!IsA(expr, WindowFunc) &&
+		contain_volatile_functions(expr) &&
+		!(root->parse->hasTargetSRFs && expression_returns_set(expr));
+}
+
+/*
  * add_new_column_to_pathtarget
  *		Append a target column to the PathTarget, but only if it's not
  *		equal() to any pre-existing target expression.
@@ -972,7 +1008,7 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 	 */
 	context.root = root;
 	context.is_grouping_target = is_grouping_target;
-	context.input_target_exprs = input_target ? input_target->exprs : NIL;
+	context.input_target = input_target;
 
 	/*
 	 * Initialize with empty level-zero lists, and no levels after that.
@@ -1134,6 +1170,41 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 }
 
 /*
+ * available_in_input_target
+ *		Can 'node' be taken from the split's input_target?
+ *
+ * This must agree with what set_upper_references() will do: a sort/group item
+ * is matched by its label, and any other match must not be to a sort item that
+ * 'node' has to be evaluated separately from.
+ */
+static bool
+available_in_input_target(split_pathtarget_context *context, Node *node)
+{
+	PathTarget *input_target = context->input_target;
+	int			i = 0;
+
+	if (input_target == NULL)
+		return false;
+
+	foreach_ptr(Node, expr, input_target->exprs)
+	{
+		Index		sgref = get_pathtarget_sortgroupref(input_target, i);
+
+		i++;
+		if (!equal(node, expr))
+			continue;
+
+		/* input_target caches whether it has volatile functions; ask it first */
+		if (sgref == context->current_sgref ||
+			!is_sortitem_only(context->root, sgref) ||
+			!contain_volatile_functions((Node *) input_target) ||
+			!is_separate_volatile_expr(context->root, node))
+			return true;
+	}
+	return false;
+}
+
+/*
  * Recursively examine expressions for split_pathtarget_at_srfs.
  *
  * Note we make no effort here to prevent duplicate entries in the output
@@ -1171,7 +1242,7 @@ split_pathtarget_walker(Node *node, split_pathtarget_context *context)
 	 * substructure.  (Note in particular that this preserves the identity of
 	 * any expressions that appear as sortgrouprefs in input_target.)
 	 */
-	if (list_member(context->input_target_exprs, sanitized_node))
+	if (available_in_input_target(context, sanitized_node))
 	{
 		split_pathtarget_item *item = palloc_object(split_pathtarget_item);
 

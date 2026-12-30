@@ -449,6 +449,39 @@ reset enable_bitmapscan;
 reset enable_indexonlyscan;
 reset enable_seqscan;
 drop table gist_prune_tbl;
+-- An indexed expression is taken from the index even if it follows a column
+-- that the index can't return
+create table gist_expr_tbl (p polygon, x float8, y float8);
+insert into gist_expr_tbl
+  select polygon(box(point(i, i), point(i + 1, i + 1))), i, i
+  from generate_series(1, 100) i;
+create index gist_expr_tbl_idx on gist_expr_tbl
+  using gist (p, point(x, y)) include (x, y);
+vacuum analyze gist_expr_tbl;
+set enable_seqscan = off;
+set enable_bitmapscan = off;
+set enable_indexonlyscan = on;
+explain (verbose, costs off)
+select point(x, y) from gist_expr_tbl where point(x, y) <@ box '(3,3),(1,1)';
+                                   QUERY PLAN                                    
+---------------------------------------------------------------------------------
+ Index Only Scan using gist_expr_tbl_idx on public.gist_expr_tbl
+   Output: (point(x, y))
+   Index Cond: ((point(gist_expr_tbl.x, gist_expr_tbl.y)) <@ '(3,3),(1,1)'::box)
+(3 rows)
+
+select point(x, y) from gist_expr_tbl where point(x, y) <@ box '(3,3),(1,1)';
+ point 
+-------
+ (1,1)
+ (2,2)
+ (3,3)
+(3 rows)
+
+reset enable_seqscan;
+reset enable_bitmapscan;
+reset enable_indexonlyscan;
+drop table gist_expr_tbl;
 -- Force an index build using buffering.
 create index gist_tbl_box_index_forcing_buffering on gist_tbl using gist (p)
   with (buffering=on, fillfactor=50);

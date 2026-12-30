@@ -44,6 +44,8 @@ extern void add_column_to_pathtarget(PathTarget *target,
 									 Expr *expr, Index sortgroupref);
 extern void add_new_column_to_pathtarget(PathTarget *target, Expr *expr);
 extern void add_new_columns_to_pathtarget(PathTarget *target, List *exprs);
+extern bool is_sortitem_only(PlannerInfo *root, Index sortgroupref);
+extern bool is_separate_volatile_expr(PlannerInfo *root, Node *expr);
 extern void apply_pathtarget_labeling_to_tlist(List *tlist, PathTarget *target);
 extern void split_pathtarget_at_srfs(PlannerInfo *root,
 									 PathTarget *target, PathTarget *input_target,

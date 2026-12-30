@@ -582,6 +582,28 @@ DELETE FROM parallel_hang WHERE 380 <= i AND i <= 420;
 
 ROLLBACK;
 
+-- Gather and Gather Merge pass up each volatile output column that the workers
+-- computed, even if several of them are equal()
+begin;
+set local parallel_setup_cost = 0;
+set local parallel_tuple_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain (costs off)
+select stringu1, gen_random_uuid() as x, gen_random_uuid() as y from tenk1;
+select count(*), count(*) filter (where x = y) as xy
+  from (select stringu1, gen_random_uuid() as x, gen_random_uuid() as y
+          from tenk1 offset 0) ss;
+explain (costs off)
+select gen_random_uuid() as x, gen_random_uuid() as y, gen_random_uuid() as z
+  from tenk1 order by x;
+select count(*), count(*) filter (where x = y) as xy,
+       count(*) filter (where y = z) as yz
+  from (select gen_random_uuid() as x, gen_random_uuid() as y,
+               gen_random_uuid() as z
+          from tenk1 order by x offset 0) ss;
+rollback;
+
 -- Check parallel worker stats
 select pg_stat_force_next_flush();
 select parallel_workers_to_launch > :'parallel_workers_to_launch_before'  AS wrk_to_launch,

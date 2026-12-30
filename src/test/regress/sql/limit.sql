@@ -202,3 +202,68 @@ CREATE VIEW limit_thousand_v_5 AS SELECT thousand FROM onek WHERE thousand < 995
 		ORDER BY thousand FETCH FIRST NULL ROWS ONLY;
 \d+ limit_thousand_v_5
 -- leave these views
+
+--
+-- Textually identical volatile output expressions are separate evaluations,
+-- even when one of them is a sort key and the others are postponed past the
+-- Sort.
+--
+
+create temp sequence tlvseq;
+
+explain (verbose, costs off)
+select nextval('tlvseq') as x, nextval('tlvseq') as y
+  from generate_series(1, 3) order by x;
+
+select nextval('tlvseq') as x, nextval('tlvseq') as y
+  from generate_series(1, 3) order by x;
+
+select setval('tlvseq', 1, false);
+select nextval('tlvseq') as x, nextval('tlvseq') * 10 as y
+  from generate_series(1, 3) order by x;
+
+select setval('tlvseq', 1, false);
+select nextval('tlvseq') as x, nextval('tlvseq') as y,
+       row_number() over (order by nextval('tlvseq'))
+  from generate_series(1, 2);
+
+-- with a set-returning function beside them; y needs i above the Sort
+select setval('tlvseq', 1, false);
+select generate_series(1, 2) as g, nextval('tlvseq') + i as x,
+       nextval('tlvseq') + i as y
+  from generate_series(1, 1) i order by x;
+
+-- y is a sort item, but not the one that the WindowAgg's input was sorted by,
+-- so it has to be evaluated once per output row of the SRF
+select setval('tlvseq', 1, false);
+select generate_series(1, 2) as g, nextval('tlvseq') + i as x,
+       nextval('tlvseq') + i as y,
+       row_number() over (order by nextval('tlvseq') + i)
+  from generate_series(1, 2) i order by g, y;
+
+-- The argument of a window function is not an output column.  If it matches
+-- the window's sort key, it is the value the rows were sorted by.
+select setval('tlvseq', 1, false);
+select sum(nextval('tlvseq')) over (order by nextval('tlvseq')
+                                    rows between 1 preceding and current row)
+  from generate_series(1, 4);
+
+-- GROUP BY keeps referring to the grouped value
+select setval('tlvseq', 1, false);
+select nextval('tlvseq') as x, nextval('tlvseq') * 10 as y
+  from generate_series(1, 3) group by x order by x;
+
+-- An SRF inside another column's expression can only come from the ProjectSet
+select generate_series(1, 2 + (random() * 0)::int) as x,
+       generate_series(1, 2 + (random() * 0)::int) + 10 as y
+  from generate_series(1, 2) order by x;
+
+-- GROUPING() can only be evaluated by the Agg
+select grouping(random() + i) as g1, grouping(random() + i) as g2
+  from generate_series(1, 2) i group by rollup(random() + i) order by g1;
+
+-- Equal window functions are still computed just once below a Sort, even if
+-- they have a volatile argument
+select setval('tlvseq', 1, false);
+select sum(nextval('tlvseq')) over () as x, sum(nextval('tlvseq')) over () as y
+  from generate_series(1, 2) order by x;
