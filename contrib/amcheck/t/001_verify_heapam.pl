@@ -60,6 +60,19 @@ detects_no_corruption(
 	"all-frozen corrupted table skipping all-frozen");
 
 #
+# Check a table whose page has more line pointers than fit on a heap page
+#
+$node->safe_psql(
+	'postgres', q(
+	CREATE TABLE test_lp (a integer) WITH (autovacuum_enabled = false);
+	INSERT INTO test_lp VALUES (1)));
+add_line_pointers('test_lp');
+detects_corruption(
+	"verify_heapam('test_lp')",
+	"page with too many line pointers",
+	qr/number of line pointers \d+ exceeds maximum \d+/);
+
+#
 # Check a sequence with no corruption.  The current implementation of sequences
 # doesn't require its own test setup, since sequences are really just heap
 # tables under-the-hood.  To guard against future implementation changes made
@@ -187,6 +200,36 @@ sub corrupt_first_page
 			0xAAA15550, 0xAAA0D550, 0x00010000,
 			0x00008000, 0x0000800F, 0x001e8000)
 	) or BAIL_OUT("syswrite failed: $!");
+	close($fh)
+	  or BAIL_OUT("close failed: $!");
+
+	$node->start;
+}
+
+# Stops the test node, pads the line pointer array of the first page of the
+# named relation to one more than MaxHeapTuplesPerPage with copies of its first
+# line pointer, and restarts the node.
+sub add_line_pointers
+{
+	my ($relname) = @_;
+	my $relpath = relation_filepath($relname);
+	my $blcksz = $node->safe_psql('postgres', 'SHOW block_size');
+	my $nlp = int(($blcksz - 24) / (24 + 4)) + 1;
+
+	$node->stop;
+
+	my ($fh, $page);
+	open($fh, '+<', $relpath)
+	  or BAIL_OUT("open failed: $!");
+	binmode $fh;
+	sysread($fh, $page, $blcksz) == $blcksz
+	  or BAIL_OUT("sysread failed: $!");
+	substr($page, 24 + 4 * $_, 4) = substr($page, 24, 4) for 1 .. $nlp - 1;
+	substr($page, 12, 2) = pack('S', 24 + 4 * $nlp);
+	sysseek($fh, 0, 0)
+	  or BAIL_OUT("sysseek failed: $!");
+	syswrite($fh, $page) == $blcksz
+	  or BAIL_OUT("syswrite failed: $!");
 	close($fh)
 	  or BAIL_OUT("close failed: $!");
 
