@@ -121,3 +121,40 @@ select count(*) from spgist_quad_round_tbl
   where p ~= point(0, -9.26513671875e-08);
 drop table spgist_quad_round_tbl;
 reset enable_seqscan;
+
+-- The polygon operators for directions have no tolerance, unlike those of
+-- boxes.  Polygons 1 and 2 end just below and above 110, and 3 and 4 start
+-- just above and below 200.
+create table spgist_poly_tbl (id int, p polygon);
+insert into spgist_poly_tbl
+  select 0, polygon(box(point(x, y), point(x + 1, y + 1)))
+  from generate_series(0, 39) x, generate_series(0, 39) y;
+insert into spgist_poly_tbl values
+  (1, '((100,100),(109.9999995,100),(109.9999995,109.9999995))'),
+  (2, '((100,100),(110.0000005,100),(110.0000005,110.0000005))'),
+  (3, '((200.0000005,200.0000005),(210,200.0000005),(210,210))'),
+  (4, '((199.9999995,199.9999995),(210,199.9999995),(210,210))');
+create index spgist_poly_tbl_p on spgist_poly_tbl using spgist (p);
+set enable_seqscan = off;
+select array(select id from spgist_poly_tbl where p << q1 and id > 0) as l,
+       array(select id from spgist_poly_tbl where p &< q2 and id > 0) as ol,
+       array(select id from spgist_poly_tbl where p <<| q1 and id > 0) as b,
+       array(select id from spgist_poly_tbl where p &<| q2 and id > 0) as ob,
+       array(select id from spgist_poly_tbl where p >> q2 and id > 0) as r,
+       array(select id from spgist_poly_tbl where p &> q1 and id > 0) as "or",
+       array(select id from spgist_poly_tbl where p |>> q2 and id > 0) as a,
+       array(select id from spgist_poly_tbl where p |&> q1 and id > 0) as oa
+  from (values (polygon '((110,110),(120,110),(120,120))',
+                polygon '((90,90),(110,90),(110,110))'),
+               ('((200,200),(300,200),(300,300))',
+                '((150,150),(200,150),(200,200))')) v(q1, q2);
+-- ~= has the tolerance for a vertex without a NaN, whatever the others have
+insert into spgist_poly_tbl values (5, '((0,0),(1,NaN),(2,2))');
+reindex index spgist_poly_tbl_p;
+create table spgist_poly_one_tbl as select * from spgist_poly_tbl where id = 5;
+create index spgist_poly_one_tbl_p on spgist_poly_one_tbl using spgist (p);
+select id from spgist_poly_one_tbl
+  where p ~= polygon '((0,0),(1,NaN),(2.0000005,2))';
+reset enable_seqscan;
+drop table spgist_poly_tbl;
+drop table spgist_poly_one_tbl;

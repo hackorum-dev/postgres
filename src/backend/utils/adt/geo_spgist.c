@@ -281,12 +281,17 @@ contained4D(RectBox *rect_box, RangeBox *query)
 		contained2D(&rect_box->range_box_y, &query->right);
 }
 
-/* Can any range from range_box to be lower than this argument? */
+/*
+ * Can any range from range_box to be lower than this argument?
+ *
+ * This and higher2D() don't use FPlt() and FPgt(), because the polygon
+ * operators compare without a tolerance.  The box operators accept less.
+ */
 static bool
 lower2D(RangeBox *range_box, Range *query)
 {
-	return FPlt(range_box->left.low, query->low) &&
-		FPlt(range_box->right.low, query->low);
+	return range_box->left.low < query->low &&
+		range_box->right.low < query->low;
 }
 
 /* Can any range from range_box not extend to the right side of the query? */
@@ -301,8 +306,8 @@ overLower2D(RangeBox *range_box, Range *query)
 static bool
 higher2D(RangeBox *range_box, Range *query)
 {
-	return FPgt(range_box->left.high, query->high) &&
-		FPgt(range_box->right.high, query->high);
+	return range_box->left.high > query->high &&
+		range_box->right.high > query->high;
 }
 
 /* Can any range from range_box not extend to the left side of the query? */
@@ -520,6 +525,56 @@ is_bounding_box_test_exact(StrategyNumber strategy)
 			return true;
 
 		default:
+			return false;
+	}
+}
+
+/*
+ * Can two polygons have the same value here, according to ~=?
+ *
+ * It compares the vertices one by one.  Those without a NaN can differ by the
+ * tolerance even if another one has a NaN, which box_same() doesn't allow.
+ */
+static bool
+same_polygon_limit(float8 a, float8 b)
+{
+	return isnan(a) ? isnan(b) : FPeq(a, b);
+}
+
+/*
+ * Test the bounding boxes of two polygons
+ *
+ * This has the operators that is_bounding_box_test_exact() accepts, and ~=.
+ * The former compare without a tolerance, unlike those of boxes.
+ */
+static bool
+polygon_bbox_test(StrategyNumber strategy, BOX *leaf, BOX *query)
+{
+	switch (strategy)
+	{
+		case RTLeftStrategyNumber:
+			return leaf->high.x < query->low.x;
+		case RTOverLeftStrategyNumber:
+			return leaf->high.x <= query->high.x;
+		case RTOverRightStrategyNumber:
+			return leaf->low.x >= query->low.x;
+		case RTRightStrategyNumber:
+			return leaf->low.x > query->high.x;
+		case RTOverBelowStrategyNumber:
+			return leaf->high.y <= query->high.y;
+		case RTBelowStrategyNumber:
+			return leaf->high.y < query->low.y;
+		case RTAboveStrategyNumber:
+			return leaf->low.y > query->high.y;
+		case RTOverAboveStrategyNumber:
+			return leaf->low.y >= query->low.y;
+		case RTSameStrategyNumber:
+			return same_polygon_limit(leaf->low.x, query->low.x) &&
+				same_polygon_limit(leaf->high.x, query->high.x) &&
+				same_polygon_limit(leaf->low.y, query->low.y) &&
+				same_polygon_limit(leaf->high.y, query->high.y);
+		default:
+			elog(ERROR, "unrecognized strategy: %d", strategy);
 			return false;
 	}
 }
@@ -764,6 +819,16 @@ spg_box_quad_leaf_consistent(PG_FUNCTION_ARGS)
 		BOX		   *box = spg_box_quad_get_scankey_bbox(&in->scankeys[i],
 														&out->recheck);
 		Datum		query = BoxPGetDatum(box);
+
+		if (in->scankeys[i].sk_subtype == POLYGONOID &&
+			(strategy == RTSameStrategyNumber ||
+			 is_bounding_box_test_exact(strategy)))
+		{
+			flag = polygon_bbox_test(strategy, DatumGetBoxP(leaf), box);
+			if (!flag)
+				break;
+			continue;
+		}
 
 		switch (strategy)
 		{
