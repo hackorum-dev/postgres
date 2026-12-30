@@ -22552,6 +22552,20 @@ ATExecDetachPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
 		 * removed in the meantime, so care is required.
 		 */
 		rel = try_relation_open(parentrelid, ShareUpdateExclusiveLock);
+
+		/*
+		 * A default partition could have been attached while we waited.
+		 * Look it up again under the parent lock, and lock it before the
+		 * partition being detached.  We have no active snapshot here, so
+		 * avoid rebuilding the partition descriptor.
+		 */
+		if (rel != NULL)
+		{
+			defaultPartOid = get_default_partition_oid(parentrelid);
+			if (OidIsValid(defaultPartOid))
+				LockRelationOid(defaultPartOid, AccessExclusiveLock);
+		}
+
 		partRel = try_relation_open(partrelid, AccessExclusiveLock);
 
 		/* If the relations aren't there, something bad happened; bail out */
@@ -22938,6 +22952,17 @@ ATExecDetachPartitionFinalize(Relation rel, RangeVar *name)
 	Relation	partRel;
 	ObjectAddress address;
 	Snapshot	snap = GetActiveSnapshot();
+	Oid			defaultPartOid;
+
+	/*
+	 * A default partition may have been added since the detach was
+	 * interrupted.  Lock it before the partition being detached, just
+	 * as in ATExecDetachPartition(), since its constraint will change.
+	 */
+	defaultPartOid =
+		get_default_oid_from_partdesc(RelationGetPartitionDesc(rel, true));
+	if (OidIsValid(defaultPartOid))
+		LockRelationOid(defaultPartOid, AccessExclusiveLock);
 
 	partRel = table_openrv(name, AccessExclusiveLock);
 
@@ -22951,7 +22976,7 @@ ATExecDetachPartitionFinalize(Relation rel, RangeVar *name)
 	 */
 	WaitForOlderSnapshots(snap->xmin, false);
 
-	DetachPartitionFinalize(rel, partRel, true, InvalidOid);
+	DetachPartitionFinalize(rel, partRel, true, defaultPartOid);
 
 	ObjectAddressSet(address, RelationRelationId, RelationGetRelid(partRel));
 

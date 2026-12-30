@@ -51,6 +51,12 @@ step s2detachfinal	{ ALTER TABLE d3_listp DETACH PARTITION d3_listp1 FINALIZE; }
 step s2drop			{ DROP TABLE d3_listp1; }
 step s2commit		{ COMMIT; }
 
+session s3
+step s3create		{ CREATE TABLE d3_def (a int); }
+step s3attach		{ ALTER TABLE d3_listp ATTACH PARTITION d3_def DEFAULT; }
+step s3prime		{ INSERT INTO d3_listp VALUES (3); }
+step s3insert		{ INSERT INTO d3_listp VALUES (1); }
+
 # Try various things while the partition is in "being detached" state, with
 # no session waiting.
 permutation s2snitch s1b s1s s2detach s1cancel(s2detach) s1c s1describe s1alter
@@ -94,3 +100,11 @@ permutation s2snitch s1b s1s s2detach s1cancel(s2detach) s1c s1b s1spart s2detac
 permutation s2snitch s1b s1s s2detach s1cancel(s2detach) s1c s2begin s2detachfinal s2commit
 permutation s2snitch s1b s1s s2detach s1cancel(s2detach) s1c s2begin s2detachfinal s1spart s2commit
 permutation s2snitch s1b s1s s2detach s1cancel(s2detach) s1c s2begin s2detachfinal s1insertpart s2commit
+
+# Cache the default partition constraint after interrupting the detach.
+# FINALIZE must invalidate it so that s3 can route key 1 to the default.
+permutation s2snitch s1b s1s s2detach s1cancel(s2detach) s1c s3create s3attach s3prime s2detachfinal s3insert
+
+# A default partition can also be attached while the second transaction
+# waits for s1.  Use s2begin to wait for the detach to finish.
+permutation s3create s1b s1s s2detach s3attach s3prime s1c s2begin s2commit s3insert
