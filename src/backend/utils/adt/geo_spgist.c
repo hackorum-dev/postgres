@@ -200,6 +200,11 @@ initRectBox(void)
  * All centroids are bounded by RectBox, but SP-GiST only keeps
  * boxes.  When we are traversing the tree, we must calculate RectBox,
  * using centroid and quadrant.
+ *
+ * If many boxes have a NaN, the centroid can have one, too.  getQuadrant()
+ * then clears the bit for every box, so the upper limit must exclude none.
+ * One from further up would still hold, but Infinity keeps the distance bound
+ * low where the NaNs are, which is better for polygons.
  */
 static RectBox *
 nextRectBox(RectBox *rect_box, RangeBox *centroid, uint8 quadrant)
@@ -211,24 +216,41 @@ nextRectBox(RectBox *rect_box, RangeBox *centroid, uint8 quadrant)
 	if (quadrant & 0x8)
 		next_rect_box->range_box_x.left.low = centroid->left.low;
 	else
-		next_rect_box->range_box_x.left.high = centroid->left.low;
+		next_rect_box->range_box_x.left.high =
+			isnan(centroid->left.low) ? get_float8_infinity() : centroid->left.low;
 
 	if (quadrant & 0x4)
 		next_rect_box->range_box_x.right.low = centroid->left.high;
 	else
-		next_rect_box->range_box_x.right.high = centroid->left.high;
+		next_rect_box->range_box_x.right.high =
+			isnan(centroid->left.high) ? get_float8_infinity() : centroid->left.high;
 
 	if (quadrant & 0x2)
 		next_rect_box->range_box_y.left.low = centroid->right.low;
 	else
-		next_rect_box->range_box_y.left.high = centroid->right.low;
+		next_rect_box->range_box_y.left.high =
+			isnan(centroid->right.low) ? get_float8_infinity() : centroid->right.low;
 
 	if (quadrant & 0x1)
 		next_rect_box->range_box_y.right.low = centroid->right.high;
 	else
-		next_rect_box->range_box_y.right.high = centroid->right.high;
+		next_rect_box->range_box_y.right.high =
+			isnan(centroid->right.high) ? get_float8_infinity() : centroid->right.high;
 
 	return next_rect_box;
+}
+
+/*
+ * Can there be a NaN in this coordinate of a box below the inner node?
+ *
+ * getQuadrant() never sets the bit for a coordinate that is NaN, so such a box
+ * is only found where nothing has raised the lower limit.  The upper limit
+ * says nothing about it.  The limits of its other coordinates are right.
+ */
+static bool
+mayHaveNaN(Range *range)
+{
+	return range->low == -get_float8_infinity();
 }
 
 /* Can any range from range_box overlap with this argument? */
@@ -374,24 +396,51 @@ overAbove4D(RectBox *rect_box, RangeBox *query)
 	return overHigher2D(&rect_box->range_box_y, &query->right);
 }
 
-/* Lower bound for the distance between point and rect_box */
+/*
+ * Upper limit for the finite corners of the boxes
+ *
+ * That is the limit of the high coordinate, unless it can be NaN.  Then only
+ * the low coordinate has a limit, and it can be above the other one.
+ */
+static double
+upperLimit(RangeBox *range_box)
+{
+	if (mayHaveNaN(&range_box->right))
+		return Max(range_box->left.high, range_box->right.high);
+
+	return range_box->right.high;
+}
+
+/*
+ * Lower bound for the distance between point and rect_box
+ *
+ * As in point_box_distance(), a NaN in the point leaves only 0 as a bound.
+ *
+ * For boxes the bound also holds for those with a NaN.  The distance to such a
+ * polygon can be zero from anywhere, so for polygons it doesn't.
+ */
 static double
 pointToRectBoxDistance(Point *point, RectBox *rect_box)
 {
 	double		dx;
 	double		dy;
+	double		high_x = upperLimit(&rect_box->range_box_x);
+	double		high_y = upperLimit(&rect_box->range_box_y);
+
+	if (isnan(point->x) || isnan(point->y))
+		return 0.0;
 
 	if (point->x < rect_box->range_box_x.left.low)
 		dx = rect_box->range_box_x.left.low - point->x;
-	else if (point->x > rect_box->range_box_x.right.high)
-		dx = point->x - rect_box->range_box_x.right.high;
+	else if (point->x > high_x)
+		dx = point->x - high_x;
 	else
 		dx = 0;
 
 	if (point->y < rect_box->range_box_y.left.low)
 		dy = rect_box->range_box_y.left.low - point->y;
-	else if (point->y > rect_box->range_box_y.right.high)
-		dy = point->y - rect_box->range_box_y.right.high;
+	else if (point->y > high_y)
+		dy = point->y - high_y;
 	else
 		dy = 0;
 
@@ -904,12 +953,44 @@ spg_box_quad_leaf_consistent(PG_FUNCTION_ARGS)
 	if (flag && in->norderbys > 0)
 	{
 		Oid			distfnoid = in->orderbys[0].sk_func.fn_oid;
+		BOX		   *leafbox = DatumGetBoxP(leaf);
+		bool		leaf_has_nan = isnan(leafbox->low.x) ||
+			isnan(leafbox->high.x) || isnan(leafbox->low.y) ||
+			isnan(leafbox->high.y);
 
 		out->distances = spg_key_orderbys_distances(leaf, false,
 													in->orderbys, in->norderbys);
 
 		/* Recheck is necessary when computing distance to polygon */
 		out->recheckDistances = distfnoid == F_DIST_POLYP;
+
+		/* With a NaN in the box or the point, that is only a bound */
+		for (i = 0; i < in->norderbys; i++)
+		{
+			Point	   *pt = DatumGetPointP(in->orderbys[i].sk_argument);
+			bool		point_has_nan = isnan(pt->x) || isnan(pt->y);
+
+			if (!leaf_has_nan && !point_has_nan)
+				continue;
+
+			if (!out->recheckDistances)
+			{
+				/* Without a recheck it must be exact, so ask the operator */
+				out->distances[i] =
+					DatumGetFloat8(DirectFunctionCall2(dist_bp, leaf,
+													   PointPGetDatum(pt)));
+			}
+			else if (!point_has_nan &&
+					 (isnan(leafbox->low.x) || isnan(leafbox->low.y)))
+			{
+				/*
+				 * The distance to a polygon with a NaN can be zero from
+				 * anywhere, so farther rows may have been returned already.
+				 * Return this one last, so that the executor notices.
+				 */
+				out->distances[i] = get_float8_nan();
+			}
+		}
 	}
 
 	PG_RETURN_BOOL(flag);

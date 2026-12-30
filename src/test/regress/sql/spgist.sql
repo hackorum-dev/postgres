@@ -158,3 +158,60 @@ select id from spgist_poly_one_tbl
 reset enable_seqscan;
 drop table spgist_poly_tbl;
 drop table spgist_poly_one_tbl;
+
+-- KNN with a NaN in a key or in the query point
+create table spgist_nan_knn_tbl (b box, p polygon);
+insert into spgist_nan_knn_tbl
+  select b, polygon(b)
+  from (select box(point(i, j), point(i + 1, j + 1)) as b
+        from generate_series(0, 29) i, generate_series(0, 29) j) s;
+insert into spgist_nan_knn_tbl values ('(1,NaN),(0,0)', null);
+create index spgist_nan_knn_tbl_b on spgist_nan_knn_tbl using spgist (b);
+create index spgist_nan_knn_tbl_p on spgist_nan_knn_tbl using spgist (p);
+set enable_seqscan = off;
+set enable_bitmapscan = off;
+-- a box with a NaN is a leaf key, so its distance comes from the operator
+select b <-> point '(0.5,0.5)' from spgist_nan_knn_tbl
+  order by b <-> point '(0.5,0.5)' limit 5;
+-- a NaN query point gives no bound for the polygons, neither in the leaves nor
+-- above them, so all with d1 = 0 have to be found before the first is returned
+select p <-> point '(5,NaN)' as d1, p <-> point '(25,25)' as d2
+  from spgist_nan_knn_tbl
+  order by p <-> point '(5,NaN)', p <-> point '(25,25)' limit 3;
+-- a box leaf needs the exact distance to a NaN query point: NaN sorts last
+create table spgist_nan_point_tbl (b box);
+insert into spgist_nan_point_tbl
+  values ('(Infinity,1),(Infinity,0)'), ('(1,1),(0,0)'), ('(2,2),(0,0)');
+create index spgist_nan_point_tbl_b on spgist_nan_point_tbl using spgist (b);
+select b, b <-> point '(Infinity,NaN)' as d from spgist_nan_point_tbl
+  order by b <-> point '(Infinity,NaN)';
+-- Boxes with a NaN below inner nodes.  Two thirds of the rows have a NaN in
+-- the upper y, so the centroids have it too.
+create table spgist_nan_box_tbl (b box);
+insert into spgist_nan_box_tbl
+  select case i % 3
+           when 0 then box(point(x, y), point(x + 1, y + 1))
+           when 1 then box(point(x, y), point(x + 1, 'NaN'))
+           else box(point(x, y), point('NaN', 'NaN')) end
+  from generate_series(0, 5999) i,
+       lateral (select i / 3 % 45 as x, i / 3 % 44 as y) s;
+create index spgist_nan_box_tbl_b on spgist_nan_box_tbl using spgist (b);
+-- rows that the index returns after a farther row: none
+select q, count(*) filter (where d < prev) as out_of_order, count(*)
+  from (values ('(99,99)'), ('(22.5,22.5)'), ('(99,-50)'), ('(-50,99)')) v(q),
+  lateral (select d, lag(d) over (order by n) as prev
+           from (select row_number() over () as n, d
+                 from (select b <-> q::point as d from spgist_nan_box_tbl
+                       order by b <-> q::point) s1) s2) s3
+  group by q order by q collate "C";
+-- The distance to a polygon with a NaN can be zero although its inner node is
+-- far away.  The search finds it too late, which is not to go unnoticed.
+insert into spgist_nan_knn_tbl (p)
+  values ('((NaN,NaN))'), ('((28,28),(29,28),(29,NaN))');
+select p <-> point '(28.5,28.5)' from spgist_nan_knn_tbl
+  where p is not null order by p <-> point '(28.5,28.5)' offset 900;
+reset enable_seqscan;
+reset enable_bitmapscan;
+drop table spgist_nan_knn_tbl;
+drop table spgist_nan_point_tbl;
+drop table spgist_nan_box_tbl;
