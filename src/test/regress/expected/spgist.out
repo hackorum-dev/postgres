@@ -276,3 +276,86 @@ reset enable_bitmapscan;
 drop table spgist_nan_knn_tbl;
 drop table spgist_nan_point_tbl;
 drop table spgist_nan_box_tbl;
+-- Searches for boxes and polygons with a NaN, below inner nodes.  In the
+-- second table few rows have one, so the centroids don't.
+create table spgist_nan_tbl (b box, p polygon);
+insert into spgist_nan_tbl
+  select case i % 3
+           when 0 then box(point(x, y), point(x + 1, y + 1))
+           when 1 then box(point(x, y), point(x + 1, 'NaN'))
+           else box(point(x, y), point('NaN', 'NaN')) end,
+         case i % 3
+           when 0 then polygon(box(point(x, y), point(x + 1, y + 1)))
+           when 1 then format('((%s,%s),(%s,NaN),(%s,%s))',
+                              x, y, x + 1, x + 1, y + 1)::polygon
+           else format('((%s,%s),(NaN,NaN),(%s,%s))',
+                       x, y, x + 1, y + 1)::polygon end
+  from generate_series(0, 5999) i,
+       lateral (select i / 3 % 45 as x, i / 3 % 44 as y) s;
+create table spgist_few_nan_tbl (b box, p polygon);
+insert into spgist_few_nan_tbl
+  select b, p from spgist_nan_tbl where p::text !~ 'NaN';
+insert into spgist_few_nan_tbl
+  select box(point(x, x), point('NaN', 'NaN')),
+         format('((%s,%s),(NaN,NaN),(%s,%s))', x, x, x + 1, x + 1)::polygon
+  from generate_series(0, 44, 4) x;
+-- not |&> the query below, by less than the tolerance of the box operator
+insert into spgist_few_nan_tbl values
+  (null, '((0,29.9999995),(1,NaN),(2,31))');
+create index spgist_nan_tbl_b on spgist_nan_tbl using spgist (b);
+create index spgist_nan_tbl_p on spgist_nan_tbl using spgist (p);
+create index spgist_few_nan_tbl_b on spgist_few_nan_tbl using spgist (b);
+create index spgist_few_nan_tbl_p on spgist_few_nan_tbl using spgist (p);
+create function spgist_nan_counts(tbl regclass, col text, q text, nan text)
+returns table (op text, n bigint) language plpgsql as $$
+begin
+  foreach op in array array['<<', '&<', '&&', '&>', '>>', '@>', '<@',
+                            '<<|', '&<|', '|&>', '|>>', '~=', '~= NaN'] loop
+    execute format('select count(*) from %s where %I %s %L', tbl, col,
+                   split_part(op, ' ', 1),
+                   case op when '~= NaN' then nan else q end) into n;
+    return next;
+  end loop;
+end $$;
+-- the same rows as with a sequential scan
+set enable_indexscan = off;
+set enable_indexonlyscan = off;
+set enable_bitmapscan = off;
+create table spgist_nan_seq_tbl as
+  select t, c, s.* from (values ('spgist_nan_tbl'), ('spgist_few_nan_tbl')) t(t),
+    (values ('b', '(20,20),(30,30)', '(8,8),(NaN,NaN)'),
+            ('p', '((20,20),(20,30),(30,30),(30,20))',
+                  '((8,8),(NaN,NaN),(9,9))')) c(c, q, nan),
+    lateral spgist_nan_counts(t::regclass, c, q, nan) s;
+reset enable_indexscan;
+reset enable_indexonlyscan;
+reset enable_bitmapscan;
+set enable_seqscan = off;
+create table spgist_nan_idx_tbl as
+  select t, c, s.* from (values ('spgist_nan_tbl'), ('spgist_few_nan_tbl')) t(t),
+    (values ('b', '(20,20),(30,30)', '(8,8),(NaN,NaN)'),
+            ('p', '((20,20),(20,30),(30,30),(30,20))',
+                  '((8,8),(NaN,NaN),(9,9))')) c(c, q, nan),
+    lateral spgist_nan_counts(t::regclass, c, q, nan) s;
+reset enable_seqscan;
+select t, c, op, s.n as seqscan, i.n as index
+  from spgist_nan_seq_tbl s join spgist_nan_idx_tbl i using (t, c, op)
+  where s.n <> i.n order by t, c, op;
+ t | c | op | seqscan | index 
+---+---+----+---------+-------
+(0 rows)
+
+select t, c, count(*), sum(n) from spgist_nan_idx_tbl group by t, c order by t, c;
+         t          | c | count |  sum  
+--------------------+---+-------+-------
+ spgist_few_nan_tbl | b |    13 |  8088
+ spgist_few_nan_tbl | p |    13 |  8091
+ spgist_nan_tbl     | b |    13 | 17024
+ spgist_nan_tbl     | p |    13 | 17024
+(4 rows)
+
+drop table spgist_nan_tbl;
+drop table spgist_few_nan_tbl;
+drop table spgist_nan_seq_tbl;
+drop table spgist_nan_idx_tbl;
+drop function spgist_nan_counts;

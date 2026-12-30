@@ -324,20 +324,51 @@ overLower2D(RangeBox *range_box, Range *query)
 		FPle(range_box->right.low, query->high);
 }
 
-/* Can any range from range_box to be higher than this argument? */
+/*
+ * Can any range from range_box to be higher than this argument?
+ *
+ * That only depends on the low end of the range.  If its high end can be NaN,
+ * the limit for the high end excludes nothing.
+ */
 static bool
 higher2D(RangeBox *range_box, Range *query)
 {
 	return range_box->left.high > query->high &&
-		range_box->right.high > query->high;
+		(mayHaveNaN(&range_box->right) ||
+		 range_box->right.high > query->high);
 }
 
-/* Can any range from range_box not extend to the left side of the query? */
+/*
+ * Can any range from range_box not extend to the left side of the query?
+ *
+ * See higher2D() about NaN.
+ */
 static bool
 overHigher2D(RangeBox *range_box, Range *query)
 {
 	return FPge(range_box->left.high, query->low) &&
-		FPge(range_box->right.high, query->low);
+		(mayHaveNaN(&range_box->right) ||
+		 FPge(range_box->right.high, query->low));
+}
+
+/* Can this coordinate be the same as in the argument?  NaN is equal to NaN. */
+static bool
+same1D(Range *range, float8 query)
+{
+	if (isnan(query))
+		return mayHaveNaN(range);
+
+	return FPle(range->low, query) && FPge(range->high, query);
+}
+
+/* Can any rectangle from rect_box be the same as this argument? */
+static bool
+same4D(RectBox *rect_box, RangeBox *query)
+{
+	return same1D(&rect_box->range_box_x.left, query->left.low) &&
+		same1D(&rect_box->range_box_x.right, query->left.high) &&
+		same1D(&rect_box->range_box_y.left, query->right.low) &&
+		same1D(&rect_box->range_box_y.right, query->right.high);
 }
 
 /* Can any rectangle from rect_box be left of this argument? */
@@ -755,6 +786,9 @@ spg_box_quad_inner_consistent(PG_FUNCTION_ARGS)
 					break;
 
 				case RTSameStrategyNumber:
+					flag = same4D(next_rect_box, queries[i]);
+					break;
+
 				case RTContainedByStrategyNumber:
 					flag = contained4D(next_rect_box, queries[i]);
 					break;
