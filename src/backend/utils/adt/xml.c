@@ -4534,8 +4534,9 @@ xpath_internal(text *xpath_expr_text, xmltype *data, ArrayType *namespaces,
 				if (xmlXPathRegisterNs(xpathctx,
 									   (xmlChar *) ns_name,
 									   (xmlChar *) ns_uri) != 0)
-					ereport(ERROR,	/* is this an internal error??? */
-							(errmsg("could not register XML namespace with name \"%s\" and URI \"%s\"",
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_ARGUMENT_FOR_XQUERY),
+							 errmsg("could not register XML namespace with name \"%s\" and URI \"%s\"",
 									ns_name, ns_uri)));
 			}
 		}

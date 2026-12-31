@@ -932,6 +932,11 @@ SELECT xpath('//loc:piece', '<local:data xmlns:local="http://127.0.0.1" xmlns="h
  {"<local:piece xmlns:local=\"http://127.0.0.1\" xmlns=\"http://127.0.0.2\" id=\"1\"><internal>number one</internal><internal2/></local:piece>","<local:piece xmlns:local=\"http://127.0.0.1\" id=\"2\"/>"}
 (1 row)
 
+-- an empty namespace prefix cannot be registered; check it is not reported as XX000
+\set VERBOSITY sqlstate
+SELECT xpath('/a', '<a/>', ARRAY[ARRAY['', 'http://example.com']]);
+ERROR:  10608
+\set VERBOSITY default
 SELECT xpath('//b', '<a>one <b>two</b> three <b>etc</b></a>');
           xpath          
 -------------------------
