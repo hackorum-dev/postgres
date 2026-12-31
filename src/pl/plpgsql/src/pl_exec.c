@@ -8380,9 +8380,7 @@ exec_simple_check_plan(PLpgSQL_execstate *estate, PLpgSQL_expr *expr)
 
 	/*
 	 * Check the analyzed-and-rewritten form of the query to see if we will be
-	 * able to treat it as a simple expression.  Since this function is only
-	 * called immediately after creating the CachedPlanSource, we need not
-	 * worry about the query being stale.
+	 * able to treat it as a simple expression.
 	 */
 	if (!exec_is_simple_query(expr))
 		return;
@@ -8404,12 +8402,14 @@ exec_simple_check_plan(PLpgSQL_execstate *estate, PLpgSQL_expr *expr)
 	Assert(cplan != NULL);
 
 	/*
-	 * Verify that plancache.c thinks the plan is simple enough to use
-	 * CachedPlanIsSimplyValid.  Given the restrictions above, it's unlikely
-	 * that this could fail, but if it does, just treat plan as not simple. On
-	 * success, save a refcount on the plan in the simple-expression resowner.
+	 * Recheck exec_is_simple_query, since the query might have been analyzed
+	 * again.  Also verify that plancache.c thinks the plan is simple enough
+	 * to use CachedPlanIsSimplyValid.  It's unlikely that either could fail,
+	 * but if so, just treat plan as not simple.  On success, save a refcount
+	 * on the plan in the simple-expression resowner.
 	 */
-	if (CachedPlanAllowsSimpleValidityCheck(plansource, cplan,
+	if (exec_is_simple_query(expr) &&
+		CachedPlanAllowsSimpleValidityCheck(plansource, cplan,
 											estate->simple_eval_resowner))
 	{
 		/* Remember that we have the refcount */

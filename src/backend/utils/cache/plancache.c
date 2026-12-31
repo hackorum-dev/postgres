@@ -250,6 +250,7 @@ CreateCachedPlan(const RawStmt *raw_parse_tree,
 	plansource->is_saved = false;
 	plansource->is_valid = false;
 	plansource->generation = 0;
+	plansource->inval_count = SharedInvalidMessageCounter;
 	plansource->generic_cost = -1;
 	plansource->total_custom_cost = 0;
 	plansource->num_generic_plans = 0;
@@ -582,6 +583,15 @@ SaveCachedPlan(CachedPlanSource *plansource)
 	MemoryContextSetParent(plansource->context, CacheMemoryContext);
 
 	/*
+	 * The inval callbacks only look at saved plans.  If any messages were
+	 * processed since this one was created, we can't tell whether they
+	 * mattered, so make the first use re-do parse analysis.
+	 */
+	if (plansource->inval_count != SharedInvalidMessageCounter &&
+		StmtPlanRequiresRevalidation(plansource))
+		plansource->is_valid = false;
+
+	/*
 	 * Add the entry to the global list of cached plans.
 	 */
 	dlist_push_tail(&saved_plan_list, &plansource->node);
@@ -680,8 +690,9 @@ BuildingPlanRequiresSnapshot(CachedPlanSource *plansource)
  * RevalidateCachedQuery: ensure validity of analyzed-and-rewritten query tree.
  *
  * What we do here is re-acquire locks and redo parse analysis if necessary.
- * On return, the query_list is valid and we have sufficient locks to begin
- * planning.
+ * On return, the query_list is set and we have sufficient locks to begin
+ * planning.  But if is_valid is still false, invalidations arrived meanwhile
+ * and the query_list might be stale.
  *
  * If any parse analysis activity is required, the caller's memory context is
  * used for that work.
@@ -695,6 +706,7 @@ RevalidateCachedQuery(CachedPlanSource *plansource,
 					  QueryEnvironment *queryEnv)
 {
 	bool		snapshot_set;
+	uint64		inval_count;
 	List	   *tlist;			/* transient query-tree list */
 	List	   *qlist;			/* permanent query-tree list */
 	TupleDesc	resultDesc;
@@ -817,6 +829,7 @@ RevalidateCachedQuery(CachedPlanSource *plansource,
 	/*
 	 * Run parse analysis (if needed) and rule rewriting.
 	 */
+	inval_count = SharedInvalidMessageCounter;
 	if (plansource->raw_parse_tree != NULL)
 	{
 		/* Source is raw parse tree */
@@ -943,7 +956,12 @@ RevalidateCachedQuery(CachedPlanSource *plansource,
 	 * relative costs.
 	 */
 
-	plansource->is_valid = true;
+	/*
+	 * The inval callbacks skipped this entry while is_valid was false.  If
+	 * any messages arrived meanwhile, leave it that way.  BuildCachedPlan
+	 * will then try once more, now that we hold the locks.
+	 */
+	plansource->is_valid = (inval_count == SharedInvalidMessageCounter);
 
 	/* Return transient copy of querytrees for possible use in planning */
 	return tlist;
@@ -963,12 +981,12 @@ CheckCachedPlan(CachedPlanSource *plansource)
 {
 	CachedPlan *plan = plansource->gplan;
 
-	/* Assert that caller checked the querytree */
-	Assert(plansource->is_valid);
-
 	/* If there's no generic plan, just say "false" */
 	if (!plan)
 		return false;
+
+	/* Assert that caller checked the querytree */
+	Assert(plansource->is_valid);
 
 	Assert(plan->magic == CACHEDPLAN_MAGIC);
 	/* Generic plans are never one-shot */
@@ -1060,13 +1078,12 @@ BuildCachedPlan(CachedPlanSource *plansource, List *qlist,
 	 * rebuild it.
 	 *
 	 * NOTE: GetCachedPlan should have called RevalidateCachedQuery first, so
-	 * we ought to be holding sufficient locks to prevent any invalidation.
-	 * However, if we're building a custom plan after having built and
-	 * rejected a generic plan, it's possible to reach here with is_valid
-	 * false due to an invalidation while making the generic plan.  In theory
-	 * the invalidation must be a false positive, perhaps a consequence of an
-	 * sinval reset event or the debug_discard_caches code.  But for safety,
-	 * let's treat it as real and redo the RevalidateCachedQuery call.
+	 * we ought to be holding sufficient locks to prevent most invalidations.
+	 * However, it's possible to reach here with is_valid false if one arrived
+	 * during that call, or while making a generic plan that we then rejected.
+	 * It might be a false positive, but it's real if it's about something we
+	 * don't lock, such as a function.  So redo the RevalidateCachedQuery
+	 * call.
 	 */
 	if (!plansource->is_valid)
 		qlist = RevalidateCachedQuery(plansource, queryEnv);
@@ -1762,6 +1779,7 @@ CopyCachedPlan(CachedPlanSource *plansource)
 	newsource->is_complete = true;
 	newsource->is_saved = false;
 	newsource->is_valid = plansource->is_valid;
+	newsource->inval_count = plansource->inval_count;
 	newsource->generation = plansource->generation;
 
 	/* We may as well copy any acquired cost knowledge */

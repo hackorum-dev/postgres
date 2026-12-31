@@ -1,0 +1,69 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_prepare s1_exec s2_alter s2_lock s1_exec s2_replace s2_commit s1_exec
+step s1_prepare: PREPARE q AS SELECT says FROM pc_func(1), pc_tab;
+step s1_exec: EXECUTE q;
+says
+----
+old 
+(1 row)
+
+step s2_alter: ALTER FUNCTION pc_func(int) STABLE;
+step s2_lock: BEGIN; LOCK TABLE pc_tab;
+step s1_exec: EXECUTE q; <waiting ...>
+step s2_replace: 
+  DROP FUNCTION pc_func(int);
+  CREATE FUNCTION pc_func(int) RETURNS TABLE (says text)
+    LANGUAGE sql STABLE AS $$ SELECT 'new' $$;
+
+step s2_commit: COMMIT;
+step s1_exec: <... completed>
+says
+----
+new 
+(1 row)
+
+step s1_exec: EXECUTE q;
+says
+----
+new 
+(1 row)
+
+
+starting permutation: s2_lock s1_prepare s2_replace s2_commit s1_exec
+step s2_lock: BEGIN; LOCK TABLE pc_tab;
+step s1_prepare: PREPARE q AS SELECT says FROM pc_func(1), pc_tab; <waiting ...>
+step s2_replace: 
+  DROP FUNCTION pc_func(int);
+  CREATE FUNCTION pc_func(int) RETURNS TABLE (says text)
+    LANGUAGE sql STABLE AS $$ SELECT 'new' $$;
+
+step s2_commit: COMMIT;
+step s1_prepare: <... completed>
+step s1_exec: EXECUTE q;
+says
+----
+new 
+(1 row)
+
+
+starting permutation: s2_lock_oper s1_expr s2_make_srf s2_commit s1_expr
+step s2_lock_oper: BEGIN; LOCK TABLE pg_operator;
+step s1_expr: SELECT pc_expr(); <waiting ...>
+step s2_make_srf: 
+  DROP FUNCTION pc_num(int);
+  CREATE FUNCTION pc_num(int) RETURNS SETOF int LANGUAGE sql AS 'SELECT 2';
+
+step s2_commit: COMMIT;
+step s1_expr: <... completed>
+pc_expr
+-------
+     10
+(1 row)
+
+step s1_expr: SELECT pc_expr();
+pc_expr
+-------
+     10
+(1 row)
+

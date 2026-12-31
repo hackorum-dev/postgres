@@ -128,6 +128,7 @@ test: partition-key-update-3
 test: partition-key-update-4
 test: plpgsql-toast
 test: plpgsql-cast-inval
+test: plancache-inval-analysis
 test: cluster-conflict
 test: cluster-conflict-partition
 test: cluster-toast-value-reuse
