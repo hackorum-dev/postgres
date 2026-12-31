@@ -5013,6 +5013,29 @@ create table defpart_attach_test_2 (like defpart_attach_test_d);
 alter table defpart_attach_test attach partition defpart_attach_test_2 for values in (2);
 ERROR:  updated partition constraint for default partition "defpart_attach_test_d" would be violated by some row
 drop table defpart_attach_test;
+-- A default partition's descendants cache its constraint too.  Prime the
+-- leaf's cache before tightening or relaxing the constraint on its parent.
+create table def_root (a int, b int) partition by list (a);
+create table def_part partition of def_root default partition by list (b);
+create table def_leaf partition of def_part for values in (5);
+create table def_leaf2 partition of def_part for values in (6);
+insert into def_leaf values (3, 5);
+create table def_sibling partition of def_root for values in (1);
+insert into def_leaf values (1, 5);  -- fails
+ERROR:  new row for relation "def_leaf" violates partition constraint
+DETAIL:  Failing row contains (1, 5).
+insert into def_leaf2 values (3, 6);
+alter table def_root detach partition def_sibling;
+insert into def_leaf2 values (1, 6);  -- now allowed
+delete from def_leaf2 where a = 1;
+alter table def_root attach partition def_sibling for values in (1);
+insert into def_leaf values (1, 5);  -- fails
+ERROR:  new row for relation "def_leaf" violates partition constraint
+DETAIL:  Failing row contains (1, 5).
+insert into def_leaf2 values (3, 6);
+drop table def_sibling;
+insert into def_leaf2 values (1, 6);  -- now allowed
+drop table def_root;
 -- check combinations of temporary and permanent relations when attaching
 -- partitions.
 create table perm_part_parent (a int) partition by list (a);

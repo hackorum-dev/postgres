@@ -27,6 +27,8 @@
 #include "optimizer/optimizer.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/fmgroids.h"
+#include "utils/inval.h"
+#include "utils/lsyscache.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -307,6 +309,36 @@ has_partition_attrs(Relation rel, Bitmapset *attnums, bool *used_in_expr)
 	}
 
 	return false;
+}
+
+/*
+ * InvalidateDefaultPartitionConstraints
+ *		Invalidate the cached partition constraint of a default partition
+ *		and all its descendants.  The caller holds AccessExclusiveLock on
+ *		the default partition.
+ *
+ * Each descendant caches its ancestors' constraints in rd_partcheck.
+ * Include detach-pending descendants, which can still be accessed
+ * directly until the detach is complete.
+ */
+void
+InvalidateDefaultPartitionConstraints(Oid defaultPartOid)
+{
+	List	   *rels;
+	ListCell   *lc;
+
+	if (get_rel_relkind(defaultPartOid) != RELKIND_PARTITIONED_TABLE)
+	{
+		CacheInvalidateRelcacheByRelid(defaultPartOid);
+		return;
+	}
+
+	/* The list includes the default partition itself. */
+	rels = find_all_inheritors_extended(defaultPartOid, false,
+										AccessExclusiveLock, NULL);
+	foreach(lc, rels)
+		CacheInvalidateRelcacheByRelid(lfirst_oid(lc));
+	list_free(rels);
 }
 
 /*

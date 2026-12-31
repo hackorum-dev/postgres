@@ -64,6 +64,13 @@ step s3outer		{ CREATE TABLE d3_outer (a int) PARTITION BY LIST (a); }
 step s3attachp		{ ALTER TABLE d3_outer ATTACH PARTITION d3_listp FOR VALUES IN (1); }
 step s3detachp		{ ALTER TABLE d3_outer DETACH PARTITION d3_listp; }
 
+step s3other		{ CREATE TABLE d3_other PARTITION OF d3_outer FOR VALUES IN (3); }
+step s3default		{ CREATE TABLE d3_default PARTITION OF d3_outer DEFAULT; }
+step s3attachdef	{ ALTER TABLE d3_listp ATTACH PARTITION d3_outer DEFAULT; }
+step s3primedef		{ INSERT INTO d3_listp VALUES (4); }
+step s3asdefault	{ ALTER TABLE d3_outer ATTACH PARTITION d3_listp DEFAULT; }
+step s3sibling		{ CREATE TABLE d3_sib PARTITION OF d3_outer FOR VALUES IN (2); }
+
 # Try various things while the partition is in "being detached" state, with
 # no session waiting.
 permutation s2snitch s1b s1s s2detach s1cancel(s2detach) s1c s1describe s1alter
@@ -120,3 +127,9 @@ permutation s3create s1b s1s s2detach s3attach s3prime s1c s2begin s2commit s3in
 # must exclude key 2, and detaching its parent must allow it again.
 permutation s2snitch s1b s1s s2detach2 s1cancel(s2detach2) s1c s3outer s1prime s3attachp s1write
 permutation s3outer s3attachp s2snitch s1b s1s s2detach2 s1cancel(s2detach2) s1c s1prime s3detachp s1write
+
+# FINALIZE must relax the constraint cached by the default's leaf.
+permutation s2snitch s1b s1s s2detach s1cancel(s2detach) s1c s3outer s3other s3default s3attachdef s3primedef s2detachfinal s3insert
+
+# Adding a sibling must tighten the constraint even on a detach-pending leaf.
+permutation s3outer s3asdefault s2snitch s1b s1s s2detach2 s1cancel(s2detach2) s1c s1prime s3sibling s1write
