@@ -21866,9 +21866,13 @@ ATExecAttachPartition(List **wqueue, Relation rel, PartitionCmd *cmd,
 	 * definition is present in all the partitions, we need not scan the
 	 * table, nor its partitions.  But we cannot risk a deadlock by taking a
 	 * weaker lock now and the stronger one only when needed.
+	 *
+	 * Include detach-pending descendants.  They can still be accessed
+	 * directly and need their cached partition constraints invalidated too.
 	 */
-	attachrel_children = find_all_inheritors(RelationGetRelid(attachrel),
-											 AccessExclusiveLock, NULL);
+	attachrel_children =
+		find_all_inheritors_extended(RelationGetRelid(attachrel), false,
+									 AccessExclusiveLock, NULL);
 	if (list_member_oid(attachrel_children, RelationGetRelid(rel)))
 		ereport(ERROR,
 				(errcode(ERRCODE_DUPLICATE_TABLE),
@@ -22931,8 +22935,9 @@ DetachPartitionFinalize(Relation rel, Relation partRel, bool concurrent,
 	{
 		List	   *children;
 
-		children = find_all_inheritors(RelationGetRelid(partRel),
-									   AccessExclusiveLock, NULL);
+		/* Include detach-pending descendants, as in ATExecAttachPartition. */
+		children = find_all_inheritors_extended(RelationGetRelid(partRel),
+												false, AccessExclusiveLock, NULL);
 		foreach(cell, children)
 		{
 			CacheInvalidateRelcacheByRelid(lfirst_oid(cell));

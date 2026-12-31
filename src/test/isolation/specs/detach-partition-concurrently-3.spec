@@ -17,7 +17,7 @@ setup
 }
 
 teardown {
-    DROP TABLE IF EXISTS d3_listp, d3_listp1, d3_listp2, d3_pid;
+    DROP TABLE IF EXISTS d3_listp, d3_listp1, d3_listp2, d3_pid, d3_outer;
 }
 
 session s1
@@ -42,6 +42,9 @@ step s1list			{ SELECT relname FROM pg_catalog.pg_class
 step s1describe		{ SELECT 'd3_listp' AS root, * FROM pg_partition_tree('d3_listp')
 					  UNION ALL SELECT 'd3_listp1', * FROM pg_partition_tree('d3_listp1'); }
 
+step s1prime		{ SELECT pg_get_partition_constraintdef('d3_listp2'::regclass) IS NOT NULL; }
+step s1write		{ INSERT INTO d3_listp2 VALUES (2); }
+
 session s2
 step s2begin		{ BEGIN; }
 step s2snitch		{ INSERT INTO d3_pid SELECT pg_backend_pid(); }
@@ -56,6 +59,10 @@ step s3create		{ CREATE TABLE d3_def (a int); }
 step s3attach		{ ALTER TABLE d3_listp ATTACH PARTITION d3_def DEFAULT; }
 step s3prime		{ INSERT INTO d3_listp VALUES (3); }
 step s3insert		{ INSERT INTO d3_listp VALUES (1); }
+
+step s3outer		{ CREATE TABLE d3_outer (a int) PARTITION BY LIST (a); }
+step s3attachp		{ ALTER TABLE d3_outer ATTACH PARTITION d3_listp FOR VALUES IN (1); }
+step s3detachp		{ ALTER TABLE d3_outer DETACH PARTITION d3_listp; }
 
 # Try various things while the partition is in "being detached" state, with
 # no session waiting.
@@ -108,3 +115,8 @@ permutation s2snitch s1b s1s s2detach s1cancel(s2detach) s1c s3create s3attach s
 # A default partition can also be attached while the second transaction
 # waits for s1.  Use s2begin to wait for the detach to finish.
 permutation s3create s1b s1s s2detach s3attach s3prime s1c s2begin s2commit s3insert
+
+# Cache a detach-pending leaf's constraint in s1.  Attaching its parent
+# must exclude key 2, and detaching its parent must allow it again.
+permutation s2snitch s1b s1s s2detach2 s1cancel(s2detach2) s1c s3outer s1prime s3attachp s1write
+permutation s3outer s3attachp s2snitch s1b s1s s2detach2 s1cancel(s2detach2) s1c s1prime s3detachp s1write

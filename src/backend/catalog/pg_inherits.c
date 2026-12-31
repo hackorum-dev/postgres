@@ -249,11 +249,24 @@ find_inheritance_children_extended(Oid parentrelId, bool omit_detached,
  * then no locks are acquired, but caller must beware of race conditions
  * against possible DROPs of child relations.
  *
- * NB - No current callers of this routine are interested in children being
- * concurrently detached, so there's no provision to include them.
+ * Partitions marked as being detached are omitted as described in
+ * find_inheritance_children_extended().
  */
 List *
 find_all_inheritors(Oid parentrelId, LOCKMODE lockmode, List **numparents)
+{
+	return find_all_inheritors_extended(parentrelId, true, lockmode, numparents);
+}
+
+/*
+ * find_all_inheritors_extended
+ *
+ * Like find_all_inheritors(), but pass omit_detached down to
+ * find_inheritance_children_extended() at every level.
+ */
+List *
+find_all_inheritors_extended(Oid parentrelId, bool omit_detached,
+							 LOCKMODE lockmode, List **numparents)
 {
 	/* hash table for O(1) rel_oid -> rel_numparents cell lookup */
 	HTAB	   *seen_rels;
@@ -290,7 +303,9 @@ find_all_inheritors(Oid parentrelId, LOCKMODE lockmode, List **numparents)
 		ListCell   *lc;
 
 		/* Get the direct children of this rel */
-		currentchildren = find_inheritance_children(currentrel, lockmode);
+		currentchildren =
+			find_inheritance_children_extended(currentrel, omit_detached,
+											   lockmode, NULL, NULL);
 
 		/*
 		 * Add to the queue only those children not already seen. This avoids
