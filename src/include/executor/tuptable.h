@@ -138,9 +138,9 @@ typedef struct TupleTableSlot
 											 * when tts_flags does not contain
 											 * TTS_FLAG_OBEYS_NOT_NULL_CONSTRAINTS */
 
+	Oid			tts_tableOid;	/* table oid of tuple */
 	MemoryContext tts_mcxt;		/* slot itself is in this context */
 	ItemPointerData tts_tid;	/* stored tuple's tid */
-	Oid			tts_tableOid;	/* table oid of tuple */
 } TupleTableSlot;
 
 /* routines for a TupleTableSlot implementation */
