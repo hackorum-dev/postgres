@@ -1906,6 +1906,15 @@ omicron         bryanh                  guest1
         Password for user to bind to the directory with to perform the search
         when doing search+bind authentication.
        </para>
+       <warning>
+        <para>
+         When authentication fails, the complete text of the matching
+         <filename>pg_hba.conf</filename> record, including this password, is
+         written to the server log.  Access to the server log should therefore
+         be restricted as carefully as access to
+         <filename>pg_hba.conf</filename> itself.
+        </para>
+       </warning>
       </listitem>
       </varlistentry>
       <varlistentry>
