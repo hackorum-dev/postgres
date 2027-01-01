@@ -1239,6 +1239,11 @@ $node_subscriber->poll_query_until('postgres',
 	"SELECT count(*) = 0 FROM pg_stat_subscription WHERE subname = 'sub_2pc' AND pid IS NOT NULL"
 ) or die "Timed out while waiting for the apply worker to stop";
 
+# Restart the subscriber so that the launcher rereads the subscription list
+# and cannot start an apply worker for sub_2pc using a list read before the
+# subscription was disabled.
+$node_subscriber->restart;
+
 # Fail - prepared transactions exist
 ($cmdret, $stdout, $stderr) = $node_subscriber->psql('postgres',
 	"ALTER SUBSCRIPTION sub_2pc SET (conflict_log_destination = 'log')");
