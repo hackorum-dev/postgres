@@ -672,6 +672,8 @@ include_dir         <replaceable>directory</replaceable>
        the form <replaceable>name</replaceable><literal>=</literal><replaceable>value</replaceable> that
        specify options for the authentication method. Details about which
        options are available for which authentication methods appear below.
+       A separate file containing options can be specified by preceding the
+       file name with <literal>@</literal>.
       </para>
 
       <para>
@@ -750,8 +752,8 @@ openssl x509 -in myclient.crt -noout -subject -nameopt RFC2253 | sed "s/^subject
   </para>
 
   <para>
-   Files included by <literal>@</literal> constructs are read as lists of names,
-   which can be separated by either whitespace or commas.  Comments are
+   Files included by <literal>@</literal> constructs are read as lists of names
+   or options, which can be separated by either whitespace or commas.  Comments are
    introduced by <literal>#</literal>, just as in
    <filename>pg_hba.conf</filename>, and nested <literal>@</literal> constructs are
    allowed.  Unless the file name following <literal>@</literal> is an absolute
@@ -1915,6 +1917,20 @@ omicron         bryanh                  guest1
          <filename>pg_hba.conf</filename> itself.
         </para>
        </warning>
+       <tip>
+        <para>
+         To keep the password out of this log message, store the option in a
+         separate file and include that file with <literal>@</literal>.  For
+         example, if the file <filename>ldap_secret.conf</filename> contains
+<programlisting>
+ldapbindpasswd="secret"
+</programlisting>
+         then write <literal>@ldap_secret.conf</literal> in the
+         <filename>pg_hba.conf</filename> record in place of the
+         <literal>ldapbindpasswd</literal> option.  Only the file name is
+         then logged.
+        </para>
+       </tip>
       </listitem>
       </varlistentry>
       <varlistentry>
