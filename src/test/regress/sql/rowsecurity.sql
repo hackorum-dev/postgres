@@ -2663,6 +2663,29 @@ reset rls_test.blah;
 drop function rls_f(text);
 drop table rls_t, test_t;
 
+-- Numeric comparison operators and MinMaxExpr (LEAST/GREATEST) are leakproof,
+-- so they can be promoted to index quals and pushed below security barriers.
+RESET SESSION AUTHORIZATION;
+CREATE TABLE rls_num_t (n numeric PRIMARY KEY, owner name);
+INSERT INTO rls_num_t VALUES (10.0, 'regress_rls_alice'), (42.00, 'regress_rls_bob');
+ALTER TABLE rls_num_t ENABLE ROW LEVEL SECURITY;
+CREATE POLICY rls_num_p ON rls_num_t USING (owner = current_user);
+CREATE VIEW rls_num_sbv WITH (security_barrier = true) AS
+  SELECT n FROM rls_num_t WHERE owner = current_user;
+GRANT SELECT ON rls_num_t, rls_num_sbv TO regress_rls_alice;
+
+SET SESSION AUTHORIZATION regress_rls_alice;
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT * FROM rls_num_t WHERE n = 42;
+SELECT * FROM rls_num_t WHERE n = 42;
+RESET enable_seqscan;
+EXPLAIN (COSTS OFF) SELECT * FROM rls_num_sbv WHERE LEAST(n, 100) < 50;
+SELECT * FROM rls_num_sbv WHERE LEAST(n, 100) < 50;
+
+RESET SESSION AUTHORIZATION;
+DROP VIEW rls_num_sbv;
+DROP TABLE rls_num_t;
+
 --
 -- Clean up objects
 --
