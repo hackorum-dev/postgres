@@ -26,7 +26,7 @@ typedef enum
 	PROCESS_UTILITY_SUBCOMMAND, /* a portion of a query */
 } ProcessUtilityContext;
 
-/* Info needed when recursing from ALTER TABLE */
+/* Info needed when recursing from ALTER TABLE.  Initialize to zero. */
 typedef struct AlterTableUtilityContext
 {
 	PlannedStmt *pstmt;			/* PlannedStmt for outer ALTER TABLE command */
@@ -34,6 +34,9 @@ typedef struct AlterTableUtilityContext
 	Oid			relid;			/* OID of ALTER's target table */
 	ParamListInfo params;		/* any parameters available to ALTER TABLE */
 	QueryEnvironment *queryEnv; /* execution environment for ALTER TABLE */
+	bool		dry_run;		/* collect auxiliary statements instead of
+								 * executing */
+	List	   *beforeStmts;	/* auxiliary statements collected by a dry run */
 } AlterTableUtilityContext;
 
 /*

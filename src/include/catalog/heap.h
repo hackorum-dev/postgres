@@ -117,8 +117,8 @@ extern void InsertPgClassTuple(Relation pg_class_desc,
 							   Datum reloptions);
 
 extern bool NewDefaultMissingOk(Relation rel,
-								Node *raw_default,
-								const char *queryString);
+								Expr *defval, char generated,
+								bool has_domain_constraints);
 
 extern List *AddRelationNewConstraints(Relation rel,
 									   List *newColDefaults,

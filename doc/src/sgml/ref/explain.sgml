@@ -65,6 +65,43 @@ EXPLAIN [ ( <replaceable class="parameter">option</replaceable> [, ...] ) ] <rep
   </para>
 
   <para>
+   For <command>ALTER TABLE</command>, <command>EXPLAIN</command> shows
+   which lock the command requires on the target table and whether it
+   will rewrite the table.  It also reports possible constraint validation
+   scans, index creation and auxiliary statements.
+   <command>EXPLAIN</command> itself holds an <literal>ACCESS SHARE</literal>
+   lock on the target table until the end of the transaction.  Locks on
+   auxiliary objects are not listed.
+   <literal>FORMAT</literal> selects the output representation as usual.
+   <literal>ANALYZE</literal> is not supported for this form.
+  </para>
+
+  <para>
+   The report does not execute the alteration, create auxiliary objects or
+   evaluate per-row defaults.  As with other forms of
+   <command>EXPLAIN</command>, parse analysis and planning can invoke type
+   input functions and evaluate immutable expressions.  This is not a
+   substitute for validating a migration on a test database.
+  </para>
+
+  <para>
+   Preparation cannot determine every execution step.  Effects not yet
+   analyzed are reported as <literal>unknown</literal>, and validation scans
+   as <literal>possible</literal> when execution might avoid or combine them
+   after earlier catalog changes.  A rewrite itself reads the table, whether
+   or not an additional validation scan is reported.  An incomplete report
+   is marked as such even when some effects are known.  Dependent index
+   rebuilds and constraint revalidation after <literal>ALTER COLUMN TYPE</literal>
+   are not analyzed.  The report marks the analysis of descendants as
+   incomplete when recursion is deferred to execution, for example when
+   adding a unique constraint to a partitioned table.
+   For statements with multiple subcommands, only shared phase-1 decisions
+   are reported: later preparation can depend on earlier catalog changes.
+   The report does not simulate those changes or a migration script.  It does not
+   reserve the reported work or estimate lock waits or execution time.
+  </para>
+
+  <para>
    The most critical part of the display is the estimated statement execution
    cost, which is the planner's guess at how long it will take to run the
    statement (measured in cost units that are arbitrary, but conventionally
@@ -350,8 +387,9 @@ ROLLBACK;
       Any <command>SELECT</command>, <command>INSERT</command>, <command>UPDATE</command>,
       <command>DELETE</command>, <command>MERGE</command>,
       <command>VALUES</command>, <command>EXECUTE</command>,
-      <command>DECLARE</command>, <command>CREATE TABLE AS</command>, or
-      <command>CREATE MATERIALIZED VIEW AS</command> statement, whose execution
+      <command>DECLARE</command>, <command>CREATE TABLE AS</command>,
+      <command>CREATE MATERIALIZED VIEW AS</command>, or
+      <command>ALTER TABLE</command> statement, whose execution
       plan you wish to see.
      </para>
     </listitem>

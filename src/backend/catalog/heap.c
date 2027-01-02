@@ -2673,55 +2673,18 @@ StoreConstraints(Relation rel, List *cooked_constraints, bool is_internal)
 }
 
 /*
- * This is refactored out of AddRelationNewConstraints for the convenience of
- * EXPLAIN ALTER TABLE. It just returns true if the default expression is safe
- * for "missing mode". It tries to trigger the same errors that would occur
- * during a real add but there are cases it cannot check such as duplicate
- * check constraint names.
+ * Can an ADD COLUMN default be stored outside the heap?  Both execution and
+ * EXPLAIN must use this test on the assignment-coerced, planned expression.
+ * This does not evaluate the default to find its missing value.
  */
 
 bool
 NewDefaultMissingOk(Relation rel,
-					Node *raw_default,
-					const char *queryString)
+					Expr *defval, char generated, bool has_domain_constraints)
 {
-	ParseState *pstate;
-	ParseNamespaceItem *nsitem;
-	Node	   *expr;
-
-	/*
-	 * Create a dummy ParseState and insert the target relation as its sole
-	 * rangetable entry.  We need a ParseState for transformExpr.
-	 */
-	pstate = make_parsestate(NULL);
-	pstate->p_sourcetext = queryString;
-	nsitem = addRangeTableEntryForRelation(pstate,
-										   rel,
-										   AccessShareLock,
-										   NULL,
-										   false,
-										   true);
-	addNSItemToQuery(pstate, nsitem, true, true, true);
-
-	expr = transformExpr(pstate, raw_default, EXPR_KIND_COLUMN_DEFAULT);
-
-	if (expr == NULL ||
-		(IsA(expr, Const) && ((Const *) expr)->constisnull))
-		return true;
-
-	/*
-	 * Make sure default expr does not refer to any vars (we need this check
-	 * since the pstate includes the target table).
-	 */
-	if (contain_var_clause(expr))
-		ereport(ERROR,
-				(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
-				 errmsg("cannot use column references in default expression")));
-
-	if (contain_volatile_functions((Node *) expr))
-		return false;
-
-	return true;
+	return rel->rd_rel->relkind == RELKIND_RELATION &&
+		!generated && !has_domain_constraints &&
+		!contain_volatile_functions((Node *) defval);
 }
 
 

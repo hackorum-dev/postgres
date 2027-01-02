@@ -1304,7 +1304,7 @@ ProcessUtilitySlow(ParseState *pstate,
 
 					if (OidIsValid(relid))
 					{
-						AlterTableUtilityContext atcontext;
+						AlterTableUtilityContext atcontext = {0};
 
 						/* Set up info needed for recursive callbacks ... */
 						atcontext.pstmt = pstmt;
@@ -1976,6 +1976,13 @@ void
 ProcessUtilityForAlterTable(Node *stmt, AlterTableUtilityContext *context)
 {
 	PlannedStmt *wrapper;
+
+	/* EXPLAIN uses the same preparation path, but must not execute DDL. */
+	if (context->dry_run)
+	{
+		context->beforeStmts = lappend(context->beforeStmts, stmt);
+		return;
+	}
 
 	/*
 	 * For event triggers, we must "close" the current complex-command set,
